@@ -16,6 +16,7 @@ pub mod fs;
 pub mod gain;
 pub mod ids;
 pub mod pcm;
+pub mod processor;
 pub mod state;
 pub mod time;
 
@@ -26,4 +27,5 @@ pub use fs::{AUDIO_EXTENSIONS, scan_files};
 pub use gain::{Pan, Volume};
 pub use ids::{IdGen, PlaylistId, TrackId};
 pub use pcm::{AudioBuffer, MAX_CHANNELS, MAX_SAMPLE_RATE, MIN_SAMPLE_RATE, StreamFormat};
+pub use processor::AudioProcessor;
 pub use state::PlaybackState;

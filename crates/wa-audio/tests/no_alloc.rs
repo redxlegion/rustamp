@@ -140,3 +140,49 @@ fn channel_mixing_and_gain_do_not_allocate() {
         }
     });
 }
+
+#[test]
+fn the_audio_path_stays_allocation_free_with_a_processor() {
+    use wa_dsp::{Equalizer, EqualizerHandle, EqualizerSettings};
+
+    let output = StreamFormat::new(48_000, 2).expect("valid format");
+    let mut session = wa_audio::Session::new(
+        Box::new(ConstantDecoder::new(44_100, 2, 1_000_000)),
+        output,
+        0,
+    )
+    .expect("session");
+
+    let mut bands = [0.0_f32; 10];
+    bands[4] = 6.0;
+    let handle = EqualizerHandle::new(EqualizerSettings {
+        enabled: true,
+        preamp_db: -3.0,
+        bands_db: bands,
+    });
+    let mut equalizer = Equalizer::new(&handle);
+
+    let mut mix_buffer = vec![0.0_f32; 4_096 * 2];
+    let (mut producer, consumer) = audio_ring(16_384 * 2);
+    let mut source = RingPuller {
+        consumer,
+        channels: 2,
+    };
+    let mut callback_buffer = vec![0.0_f32; 1_024 * 2];
+    let (mut tap, _tap_consumer) = rtrb::RingBuffer::<f32>::new(48_000);
+    let gain = Gain::new(0.5, -0.25);
+
+    assert_no_alloc(|| {
+        for _ in 0..64 {
+            let frames = session.produce(&mut mix_buffer, gain).expect("produce");
+            let samples = &mut mix_buffer[..frames * 2];
+            equalizer.process(samples, output);
+            for frame in samples.as_chunks::<2>().0 {
+                // The tap drops samples when it is full; that must not allocate either.
+                let _ = tap.push(f32::midpoint(frame[0], frame[1]));
+            }
+            producer.push(samples);
+            source.fill(&mut callback_buffer);
+        }
+    });
+}

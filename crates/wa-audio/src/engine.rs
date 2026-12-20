@@ -9,19 +9,23 @@ use crate::error::AudioError;
 use crate::ring::{RingConsumer, RingProducer, audio_ring};
 use crate::session::Session;
 use crate::sink::{AudioSource, OutputSink, SinkConfig};
+use crate::tap::VisualizationTap;
 use crossbeam_channel::{Receiver, Sender, TryRecvError, bounded};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::thread::JoinHandle;
 use std::time::Duration;
 use wa_codec::Decoder;
-use wa_core::{Pan, StreamFormat, Volume};
+use wa_core::{AudioProcessor, Pan, StreamFormat, Volume};
 
 /// Frames produced per decode iteration.
 const DECODE_CHUNK_FRAMES: usize = 1_024;
 
 /// How long the decode thread sleeps when it has nothing to do.
 const IDLE_SLEEP: Duration = Duration::from_micros(500);
+
+/// Seconds of mono audio the visualisation tap can hold before it starts dropping.
+const VISUALIZATION_SECONDS: usize = 4;
 
 /// Commands accepted by the decode thread.
 pub enum EngineCommand {
@@ -37,6 +41,11 @@ pub enum EngineCommand {
         /// Target frame.
         frame: u64,
     },
+    /// Installs or removes the audio processor.
+    SetProcessor {
+        /// The processor, or `None` to remove it.
+        processor: Option<Box<dyn AudioProcessor>>,
+    },
     /// Stops producing audio; the output stream stays open.
     Stop,
     /// Ends the decode thread and releases the device.
@@ -51,6 +60,7 @@ impl std::fmt::Debug for EngineCommand {
                 .field("start_frame", start_frame)
                 .finish_non_exhaustive(),
             Self::Seek { frame } => f.debug_struct("Seek").field("frame", frame).finish(),
+            Self::SetProcessor { .. } => f.write_str("SetProcessor"),
             Self::Stop => f.write_str("Stop"),
             Self::Shutdown => f.write_str("Shutdown"),
         }
@@ -167,6 +177,7 @@ pub struct Engine {
     output: StreamFormat,
     description: String,
     latency_frames: u64,
+    visualization: Option<VisualizationTap>,
 }
 
 impl Engine {
@@ -185,6 +196,9 @@ impl Engine {
         let description = sink.description();
         let latency_frames = sink.latency_frames();
         let (producer, consumer) = audio_ring(config.ring_frames * usize::from(channels));
+        let tap_capacity =
+            usize::try_from(config.output.sample_rate()).unwrap_or(48_000) * VISUALIZATION_SECONDS;
+        let (tap_producer, tap_consumer) = rtrb::RingBuffer::<f32>::new(tap_capacity);
         let shared = Arc::new(Shared::new());
         let (control, control_rx) = bounded::<EngineCommand>(64);
         let (event_tx, events) = bounded::<EngineEvent>(256);
@@ -193,15 +207,16 @@ impl Engine {
         let thread = std::thread::Builder::new()
             .name("wa-audio-decode".to_owned())
             .spawn(move || {
-                decode_loop(
+                decode_loop(DecodeThreadInit {
                     sink,
                     producer,
                     consumer,
-                    thread_shared,
-                    control_rx,
-                    event_tx,
+                    tap: tap_producer,
+                    shared: thread_shared,
+                    control: control_rx,
+                    events: event_tx,
                     config,
-                );
+                });
             })
             .map_err(|err| AudioError::Config(format!("cannot start the decode thread: {err}")))?;
 
@@ -213,6 +228,7 @@ impl Engine {
             output: config.output,
             description,
             latency_frames,
+            visualization: Some(VisualizationTap::new(tap_consumer)),
         })
     }
 
@@ -264,6 +280,29 @@ impl Engine {
     /// Returns an error when the engine has stopped.
     pub fn seek(&self, frame: u64) -> Result<(), AudioError> {
         self.send(EngineCommand::Seek { frame })
+    }
+
+    /// Installs or removes the audio processor.
+    ///
+    /// The processor runs on the decode thread, after resampling, channel mixing and
+    /// gain. Replacing it does not interrupt playback; filter state is cleared when a
+    /// source is opened or seeked.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the engine has stopped.
+    pub fn set_processor(
+        &self,
+        processor: Option<Box<dyn AudioProcessor>>,
+    ) -> Result<(), AudioError> {
+        self.send(EngineCommand::SetProcessor { processor })
+    }
+
+    /// Takes the visualisation tap.
+    ///
+    /// The tap can only be taken once; later calls return `None`.
+    pub fn visualization_consumer(&mut self) -> Option<VisualizationTap> {
+        self.visualization.take()
     }
 
     /// Stops producing audio while keeping the output stream open.
@@ -405,15 +444,30 @@ fn idle() {
     std::thread::sleep(IDLE_SLEEP);
 }
 
+/// Publishes one mono sample per frame to the visualisation tap.
+fn publish_mono(tap: &mut rtrb::Producer<f32>, samples: &[f32], channels: usize) {
+    if channels == 0 {
+        return;
+    }
+
+    let scale = 1.0 / channels as f32;
+    for frame in samples.chunks_exact(channels) {
+        // A full tap drops samples: the visualisation is a hint, not a data path.
+        let _ = tap.push(frame.iter().sum::<f32>() * scale);
+    }
+}
+
 /// State owned by the decode thread.
 struct DecodeThread {
     sink: Box<dyn OutputSink>,
     producer: RingProducer,
+    tap: rtrb::Producer<f32>,
     shared: Arc<Shared>,
     control: Receiver<EngineCommand>,
     events: Sender<EngineEvent>,
     config: EngineConfig,
     session: Option<Session>,
+    processor: Option<Box<dyn AudioProcessor>>,
     chunk: Vec<f32>,
     reported_underruns: u64,
 }
@@ -435,6 +489,7 @@ impl DecodeThread {
                 start_frame,
             } => self.open(decoder, start_frame),
             EngineCommand::Seek { frame } => self.seek(frame),
+            EngineCommand::SetProcessor { processor } => self.processor = processor,
             EngineCommand::Stop => {
                 self.session = None;
                 self.shared.active.store(false, Ordering::Release);
@@ -446,6 +501,10 @@ impl DecodeThread {
     }
 
     fn open(&mut self, decoder: Box<dyn Decoder>, start_frame: u64) {
+        if let Some(processor) = self.processor.as_mut() {
+            processor.reset();
+        }
+
         match Session::new(decoder, self.config.output, start_frame) {
             Ok(session) => {
                 let scale = f64::from(session.source_format().sample_rate())
@@ -475,6 +534,10 @@ impl DecodeThread {
         let Some(session) = self.session.as_mut() else {
             return;
         };
+
+        if let Some(processor) = self.processor.as_mut() {
+            processor.reset();
+        }
 
         match session.seek(frame) {
             Ok(position) => self.shared.flush(position),
@@ -550,7 +613,13 @@ impl DecodeThread {
                 self.session = None;
             }
             Ok(written) => {
-                self.producer.push(&self.chunk[..written * channels]);
+                let output = self.config.output;
+                let samples = &mut self.chunk[..written * channels];
+                if let Some(processor) = self.processor.as_mut() {
+                    processor.process(samples, output);
+                }
+                publish_mono(&mut self.tap, samples, channels);
+                self.producer.push(samples);
             }
             Err(err) => {
                 self.emit(EngineEvent::Error {
@@ -597,27 +666,33 @@ impl DecodeThread {
     }
 }
 
-/// Starts the decode thread.
-fn decode_loop(
+/// Everything the decode thread needs to start.
+struct DecodeThreadInit {
     sink: Box<dyn OutputSink>,
     producer: RingProducer,
     consumer: RingConsumer,
+    tap: rtrb::Producer<f32>,
     shared: Arc<Shared>,
     control: Receiver<EngineCommand>,
     events: Sender<EngineEvent>,
     config: EngineConfig,
-) {
-    let channels = usize::from(config.output.channels());
+}
+
+/// Starts the decode thread.
+fn decode_loop(init: DecodeThreadInit) {
+    let channels = usize::from(init.config.output.channels());
     DecodeThread {
-        sink,
-        producer,
-        shared,
-        control,
-        events,
-        config,
+        sink: init.sink,
+        producer: init.producer,
+        tap: init.tap,
+        shared: init.shared,
+        control: init.control,
+        events: init.events,
+        config: init.config,
         session: None,
+        processor: None,
         chunk: vec![0.0_f32; DECODE_CHUNK_FRAMES * channels],
         reported_underruns: 0,
     }
-    .run(consumer);
+    .run(init.consumer);
 }

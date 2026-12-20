@@ -14,10 +14,12 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 use thiserror::Error;
-use wa_audio::{AudioError, Engine, EngineConfig, EngineEvent, OutputSink};
+use wa_audio::{AudioError, Engine, EngineConfig, EngineEvent, OutputSink, VisualizationTap};
 use wa_codec::open as open_decoder;
 use wa_core::time::{duration_to_frames, frames_to_duration};
-use wa_core::{Pan, PlaybackState, PlayerCommand, PlayerEvent, StreamFormat, TrackId, Volume};
+use wa_core::{
+    AudioProcessor, Pan, PlaybackState, PlayerCommand, PlayerEvent, StreamFormat, TrackId, Volume,
+};
 use wa_playlist::{Playlist, PlaylistError};
 
 /// How playback repeats once the playlist is exhausted.
@@ -59,7 +61,6 @@ pub enum PlayerError {
 }
 
 /// A request for the player.
-#[derive(Debug)]
 pub enum PlayerRequest {
     /// A transport or output command.
     Command(PlayerCommand),
@@ -97,8 +98,44 @@ pub enum PlayerRequest {
         /// Whether shuffle is on.
         enabled: bool,
     },
+    /// Install or remove the audio processor.
+    SetProcessor {
+        /// The processor, or `None` to remove it.
+        processor: Option<Box<dyn AudioProcessor>>,
+    },
+    /// Hand the visualisation tap to the caller.
+    TakeVisualization {
+        /// Channel that receives the tap, or `None` when it was already taken.
+        reply: Sender<Option<VisualizationTap>>,
+    },
     /// Stop the player and release the audio device.
     Shutdown,
+}
+
+impl std::fmt::Debug for PlayerRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Command(command) => f.debug_tuple("Command").field(command).finish(),
+            Self::AddTracks { paths } => f.debug_struct("AddTracks").field("paths", paths).finish(),
+            Self::LoadPlaylist { path } => {
+                f.debug_struct("LoadPlaylist").field("path", path).finish()
+            }
+            Self::SavePlaylist { path } => {
+                f.debug_struct("SavePlaylist").field("path", path).finish()
+            }
+            Self::ClearPlaylist => f.write_str("ClearPlaylist"),
+            Self::Enqueue { path } => f.debug_struct("Enqueue").field("path", path).finish(),
+            Self::ClearQueue => f.write_str("ClearQueue"),
+            Self::SetRepeat { mode } => f.debug_struct("SetRepeat").field("mode", mode).finish(),
+            Self::SetShuffle { enabled } => f
+                .debug_struct("SetShuffle")
+                .field("enabled", enabled)
+                .finish(),
+            Self::SetProcessor { .. } => f.write_str("SetProcessor"),
+            Self::TakeVisualization { .. } => f.write_str("TakeVisualization"),
+            Self::Shutdown => f.write_str("Shutdown"),
+        }
+    }
 }
 
 /// An event published by the player.
@@ -237,6 +274,25 @@ impl Player {
     /// Returns an error when the player has stopped.
     pub fn command(&self, command: PlayerCommand) -> Result<(), PlayerError> {
         self.send(PlayerRequest::Command(command))
+    }
+
+    /// Installs or removes the audio processor.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the player has stopped.
+    pub fn set_processor(
+        &self,
+        processor: Option<Box<dyn AudioProcessor>>,
+    ) -> Result<(), PlayerError> {
+        self.send(PlayerRequest::SetProcessor { processor })
+    }
+
+    /// Takes the visualisation tap, or returns `None` when it was already taken.
+    pub fn visualization_consumer(&self) -> Option<VisualizationTap> {
+        let (reply, response) = bounded(1);
+        self.send(PlayerRequest::TakeVisualization { reply }).ok()?;
+        response.recv_timeout(Duration::from_secs(1)).ok().flatten()
     }
 
     /// Receiver for player events.
@@ -543,18 +599,18 @@ impl Coordinator {
         }
     }
 
-    fn handle_request(&mut self, request: &PlayerRequest) -> bool {
+    fn handle_request(&mut self, request: PlayerRequest) -> bool {
         match request {
-            PlayerRequest::Command(command) => self.handle_command(command),
+            PlayerRequest::Command(command) => self.handle_command(&command),
             PlayerRequest::AddTracks { paths } => {
                 for path in paths {
-                    self.playlist.push(path.clone());
+                    self.playlist.push(path);
                 }
                 self.emit(PlayerEventKind::PlaylistChanged {
                     length: self.playlist.len(),
                 });
             }
-            PlayerRequest::LoadPlaylist { path } => match wa_playlist::load(path) {
+            PlayerRequest::LoadPlaylist { path } => match wa_playlist::load(&path) {
                 Ok(loaded) => {
                     self.stop();
                     self.playlist = loaded;
@@ -567,7 +623,7 @@ impl Coordinator {
                 }),
             },
             PlayerRequest::SavePlaylist { path } => {
-                if let Err(err) = wa_playlist::save(path, &self.playlist) {
+                if let Err(err) = wa_playlist::save(&path, &self.playlist) {
                     self.emit_core(PlayerEvent::Error {
                         message: err.to_string(),
                     });
@@ -579,7 +635,7 @@ impl Coordinator {
                 self.emit(PlayerEventKind::PlaylistChanged { length: 0 });
             }
             PlayerRequest::Enqueue { path } => {
-                self.queue.push_back(path.clone());
+                self.queue.push_back(path);
                 self.emit(PlayerEventKind::QueueChanged {
                     length: self.queue.len(),
                 });
@@ -589,12 +645,20 @@ impl Coordinator {
                 self.emit(PlayerEventKind::QueueChanged { length: 0 });
             }
             PlayerRequest::SetRepeat { mode } => {
-                self.repeat = *mode;
+                self.repeat = mode;
                 self.emit_mode();
             }
             PlayerRequest::SetShuffle { enabled } => {
-                self.shuffle = *enabled;
+                self.shuffle = enabled;
                 self.emit_mode();
+            }
+            PlayerRequest::SetProcessor { processor } => {
+                if let Err(err) = self.engine.set_processor(processor) {
+                    self.fail(err.to_string());
+                }
+            }
+            PlayerRequest::TakeVisualization { reply } => {
+                let _ = reply.try_send(self.engine.visualization_consumer());
             }
             PlayerRequest::Shutdown => return false,
         }
@@ -693,7 +757,7 @@ fn coordinate(
 
         match requests.recv_timeout(STATUS_INTERVAL) {
             Ok(request) => {
-                if !coordinator.handle_request(&request) {
+                if !coordinator.handle_request(request) {
                     break;
                 }
             }

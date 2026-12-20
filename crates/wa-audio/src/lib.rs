@@ -19,6 +19,7 @@ mod resample;
 mod ring;
 mod session;
 mod sink;
+mod tap;
 
 pub use dsp::{ChannelMix, Gain};
 pub use engine::{Engine, EngineCommand, EngineConfig, EngineEvent};
@@ -27,3 +28,5 @@ pub use resample::ResamplerStage;
 pub use ring::{RingConsumer, RingProducer, audio_ring};
 pub use session::Session;
 pub use sink::{AudioSource, NullPump, NullSink, OutputSink, Pacing, SinkConfig};
+pub use tap::VisualizationTap;
+pub use wa_core::AudioProcessor;

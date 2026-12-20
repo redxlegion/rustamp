@@ -1,9 +1,11 @@
 //! End-to-end tests for the player core, driven through a realtime null sink.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use wa_audio::NullSink;
-use wa_core::{PlaybackState, PlayerCommand, PlayerEvent, StreamFormat, Volume};
+use wa_core::{AudioProcessor, PlaybackState, PlayerCommand, PlayerEvent, StreamFormat, Volume};
 use wa_player::{Player, PlayerEventKind, PlayerRequest, RepeatMode};
 
 const TIMEOUT: Duration = Duration::from_secs(15);
@@ -454,6 +456,65 @@ fn shuffle_still_advances_through_the_playlist() {
     assert!(
         status.current_index.is_some(),
         "shuffle must still play playlist entries"
+    );
+
+    player.command(PlayerCommand::Stop).expect("stop");
+    player.shutdown().expect("shutdown");
+}
+
+/// Processor that only counts the frames it is given.
+struct CountingProcessor {
+    frames: Arc<AtomicU64>,
+}
+
+impl AudioProcessor for CountingProcessor {
+    fn process(&mut self, samples: &mut [f32], format: StreamFormat) {
+        let channels = usize::from(format.channels());
+        self.frames
+            .fetch_add((samples.len() / channels) as u64, Ordering::Relaxed);
+    }
+
+    fn reset(&mut self) {}
+}
+
+#[test]
+fn processor_and_visualization_requests_reach_the_engine() {
+    let player = player();
+    let frames = Arc::new(AtomicU64::new(0));
+
+    player
+        .set_processor(Some(Box::new(CountingProcessor {
+            frames: Arc::clone(&frames),
+        })))
+        .expect("install processor");
+
+    let mut tap = player
+        .visualization_consumer()
+        .expect("a visualisation tap");
+    assert!(
+        player.visualization_consumer().is_none(),
+        "the tap can only be taken once"
+    );
+
+    add_and_play(&player, &[fixture("chirp_44100_stereo.wav")]);
+    wait_until("the processor to see audio", || {
+        frames.load(Ordering::Relaxed) > 0
+    });
+
+    let mut drained = Vec::new();
+    let mut scratch = [0.0_f32; 4_096];
+    loop {
+        let count = tap.pop(&mut scratch);
+        if count == 0 {
+            break;
+        }
+        drained.extend_from_slice(&scratch[..count]);
+    }
+
+    assert!(!drained.is_empty(), "the tap produced no samples");
+    assert!(
+        drained.iter().all(|sample| sample.is_finite()),
+        "the tap produced a non-finite sample"
     );
 
     player.command(PlayerCommand::Stop).expect("stop");

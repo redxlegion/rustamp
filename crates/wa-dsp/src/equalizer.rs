@@ -9,9 +9,10 @@
 //! playing; the processor picks the new values up at the start of its next block.
 
 use std::f32::consts::TAU;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
-use wa_core::StreamFormat;
+use wa_core::{AudioProcessor, StreamFormat};
 
 /// Centre frequencies of the ten bands, in hertz.
 pub const EQ_BAND_HZ: [f32; 10] = [
@@ -52,10 +53,43 @@ impl EqualizerSettings {
     }
 }
 
+/// Settings published for the audio path.
+///
+/// The fields are atomics rather than a mutex-protected struct: the decode thread reads
+/// them once per block and must never block or allocate. Writers publish every field
+/// first and bump `version` last, so a reader that sees the same version before and after
+/// reading the fields holds a consistent snapshot.
 #[derive(Debug, Default)]
 struct Shared {
-    settings: EqualizerSettings,
-    version: u64,
+    enabled: AtomicBool,
+    preamp_bits: AtomicU32,
+    bands_bits: [AtomicU32; 10],
+    version: AtomicU64,
+}
+
+impl Shared {
+    fn store(&self, settings: EqualizerSettings) {
+        self.enabled.store(settings.enabled, Ordering::Relaxed);
+        self.preamp_bits
+            .store(settings.preamp_db.to_bits(), Ordering::Relaxed);
+        for (slot, band) in self.bands_bits.iter().zip(settings.bands_db) {
+            slot.store(band.to_bits(), Ordering::Relaxed);
+        }
+        self.version.fetch_add(1, Ordering::Release);
+    }
+
+    fn load(&self) -> EqualizerSettings {
+        let mut bands_db = [0.0_f32; 10];
+        for (slot, band) in self.bands_bits.iter().zip(&mut bands_db) {
+            *band = f32::from_bits(slot.load(Ordering::Relaxed));
+        }
+
+        EqualizerSettings {
+            enabled: self.enabled.load(Ordering::Relaxed),
+            preamp_db: f32::from_bits(self.preamp_bits.load(Ordering::Relaxed)),
+            bands_db,
+        }
+    }
 }
 
 /// Cloneable handle to the settings an [`Equalizer`] reads while it processes.
@@ -63,41 +97,39 @@ struct Shared {
 /// Clones share one set of values, so the UI and the audio path always agree.
 #[derive(Debug, Clone, Default)]
 pub struct EqualizerHandle {
-    shared: Arc<Mutex<Shared>>,
+    shared: Arc<Shared>,
 }
 
 impl EqualizerHandle {
     /// Creates a handle holding `settings`.
     #[must_use]
     pub fn new(settings: EqualizerSettings) -> Self {
-        Self {
-            shared: Arc::new(Mutex::new(Shared {
-                settings,
-                version: 0,
-            })),
-        }
+        let handle = Self::default();
+        handle.set(settings);
+        handle
     }
 
     /// Returns the current settings.
     #[must_use]
     pub fn settings(&self) -> EqualizerSettings {
-        // A poisoned lock still holds usable values; the audio path must not panic.
-        self.shared
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .settings
+        self.shared.load()
     }
 
     /// Replaces the settings; the equalizer picks them up on its next block.
     pub fn set(&self, settings: EqualizerSettings) {
-        let mut guard = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
-        guard.settings = settings;
-        guard.version = guard.version.wrapping_add(1);
+        self.shared.store(settings);
     }
 
+    /// Returns a consistent snapshot of the settings and the version it belongs to.
     fn snapshot(&self) -> (EqualizerSettings, u64) {
-        let guard = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
-        (guard.settings, guard.version)
+        loop {
+            let before = self.shared.version.load(Ordering::Acquire);
+            let settings = self.shared.load();
+            let after = self.shared.version.load(Ordering::Acquire);
+            if before == after {
+                return (settings, before);
+            }
+        }
     }
 }
 
@@ -290,4 +322,16 @@ fn clamp_db(db: f32) -> f32 {
 #[must_use]
 pub fn db_to_gain(db: f32) -> f32 {
     10.0_f32.powf(db / 20.0)
+}
+
+impl AudioProcessor for Equalizer {
+    fn process(&mut self, samples: &mut [f32], format: StreamFormat) {
+        // The inherent method has the same signature; call it explicitly so the trait
+        // implementation never recurses into itself.
+        Equalizer::process(self, samples, format);
+    }
+
+    fn reset(&mut self) {
+        Equalizer::reset(self);
+    }
 }
