@@ -25,6 +25,10 @@ mod exit {
     pub const USAGE: u8 = 2;
     /// Configuration or application directories could not be read or written.
     pub const CONFIG: u8 = 3;
+    /// An audio device or the audio engine failed.
+    pub const AUDIO: u8 = 4;
+    /// An input file could not be read, decoded or parsed.
+    pub const INPUT: u8 = 5;
 }
 
 fn main() -> ExitCode {
@@ -51,15 +55,28 @@ fn main() -> ExitCode {
 
 /// Maps an error to a process exit code.
 fn classify(err: &anyhow::Error) -> u8 {
-    let is_config = err.chain().any(|cause| {
-        cause.downcast_ref::<wa_config::ConfigError>().is_some()
+    let mut code = exit::FAILURE;
+    for cause in err.chain() {
+        if cause.downcast_ref::<wa_config::ConfigError>().is_some()
             || cause.downcast_ref::<wa_config::PathsError>().is_some()
-    });
-    if is_config {
-        exit::CONFIG
-    } else {
-        exit::FAILURE
+        {
+            code = exit::CONFIG;
+            break;
+        }
+        if cause.downcast_ref::<wa_audio::AudioError>().is_some()
+            || cause.downcast_ref::<wa_audio::OutputError>().is_some()
+        {
+            code = exit::AUDIO;
+            break;
+        }
+        if cause.downcast_ref::<wa_codec::CodecError>().is_some()
+            || cause.downcast_ref::<wa_playlist::PlaylistError>().is_some()
+        {
+            code = exit::INPUT;
+            break;
+        }
     }
+    code
 }
 
 #[cfg(test)]
@@ -85,5 +102,21 @@ mod tests {
     fn other_failures_map_to_the_generic_exit_code() {
         let err = anyhow::anyhow!("something else went wrong");
         assert_eq!(classify(&err), exit::FAILURE);
+    }
+
+    #[test]
+    fn input_and_audio_failures_map_to_their_codes() {
+        let err = anyhow::Error::new(wa_codec::CodecError::NoAudioTrack {
+            path: "/tmp/a.flac".into(),
+        });
+        assert_eq!(classify(&err), exit::INPUT);
+
+        let err = anyhow::Error::new(wa_playlist::PlaylistError::UnsupportedFormat {
+            path: "/tmp/a.xspf".into(),
+        });
+        assert_eq!(classify(&err), exit::INPUT);
+
+        let err = anyhow::Error::new(wa_audio::OutputError::NoDevice);
+        assert_eq!(classify(&err), exit::AUDIO);
     }
 }

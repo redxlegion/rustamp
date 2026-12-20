@@ -4,6 +4,17 @@ Feature-by-feature mapping from the existing Winamp desktop source to the Rust r
 
 **Status legend** — Source: `Exists` (implemented and built), `Partial`, `Absent`, `Non-goal` (deliberately out of scope). Rust: `Planned` (milestone), `Done` (verified in this repo), `Deferred`, `Rejected`.
 
+## Implementation status (updated 2026-12-20, end of Milestone 2)
+
+| Area | Verified now | Remaining |
+|---|---|---|
+| Core playback | play / pause / stop, sample-accurate seek, position clock, volume, pan, buffer and underrun handling, resampling, channel mixing, device selection plumbing | gapless, crossfade, playback speed, device-failure recovery, replay gain (M7) |
+| Codecs | MP3, WAV, FLAC, Ogg Vorbis, AAC (MP4), ALAC (MP4) — exact frame counts, accurate seeks | AIFF, MKV audio, ADPCM; Opus and WavPack decisions (M7) |
+| Output | cpal sink (enumeration, selection by id, latency reporting), null sink for tests | device-failure recovery (M7) |
+| Playlist | model and operations, M3U / M3U8 / PLS import and export, directory scan | XSPF, B4S / WPL / ASX import, library-backed persistence (M3) |
+| Player | transport state machine, playlist integration, events, status snapshot | play queue, repeat and shuffle (M3) |
+| Metadata, library, skins, plugins, UI, streaming | not started | M3–M7 |
+
 ## 1. Core playback
 
 | Feature | Source | Evidence | Rust equivalent | Milestone | Verification |

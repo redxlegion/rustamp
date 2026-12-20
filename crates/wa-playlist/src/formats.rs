@@ -1,0 +1,445 @@
+//! Playlist file formats and directory scanning.
+
+use crate::error::PlaylistError;
+use crate::playlist::Playlist;
+use std::fmt::Write as _;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+/// One entry while a PLS file is being parsed.
+struct PlsEntry {
+    index: u32,
+    file: Option<String>,
+    title: Option<String>,
+    length_ms: Option<u64>,
+}
+
+/// Reads a playlist file, choosing the format from its extension.
+///
+/// Relative entry paths are resolved against the directory holding the playlist.
+///
+/// # Errors
+///
+/// Returns an error when the file cannot be read, uses an unsupported extension, or is
+/// malformed.
+pub fn load(path: &Path) -> Result<Playlist, PlaylistError> {
+    let bytes = fs::read(path).map_err(|source| PlaylistError::Io {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    let text = String::from_utf8(bytes).map_err(|err| PlaylistError::Malformed {
+        path: path.to_path_buf(),
+        reason: format!("the file is not valid UTF-8 ({err})"),
+    })?;
+
+    let base = path.parent().unwrap_or_else(|| Path::new(""));
+    match extension(path).as_deref() {
+        Some("m3u" | "m3u8") => parse_m3u(&text, base, path),
+        Some("pls") => parse_pls(&text, base, path),
+        _ => Err(PlaylistError::UnsupportedFormat {
+            path: path.to_path_buf(),
+        }),
+    }
+}
+
+/// Writes `playlist` to `path`, choosing the format from its extension.
+///
+/// # Errors
+///
+/// Returns an error when the extension is unsupported or the file cannot be written.
+pub fn save(path: &Path, playlist: &Playlist) -> Result<(), PlaylistError> {
+    let text = match extension(path).as_deref() {
+        Some("m3u" | "m3u8") => write_m3u(playlist),
+        Some("pls") => write_pls(playlist),
+        _ => {
+            return Err(PlaylistError::UnsupportedFormat {
+                path: path.to_path_buf(),
+            });
+        }
+    };
+
+    fs::write(path, text).map_err(|source| PlaylistError::Io {
+        path: path.to_path_buf(),
+        source,
+    })
+}
+
+/// Parses M3U or M3U8 content.
+fn parse_m3u(text: &str, base: &Path, origin: &Path) -> Result<Playlist, PlaylistError> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let mut playlist = Playlist::new();
+    let mut pending: Option<(Option<String>, Option<u64>)> = None;
+
+    for (number, raw_line) in text.lines().enumerate() {
+        let line = raw_line.trim();
+        if line.is_empty() {
+            continue;
+        }
+
+        if let Some(rest) = line.strip_prefix("#EXTINF:") {
+            let (duration, title) = rest.split_once(',').unwrap_or((rest, ""));
+            let seconds: u64 = duration
+                .trim()
+                .parse()
+                .map_err(|_| PlaylistError::Malformed {
+                    path: origin.to_path_buf(),
+                    reason: format!(
+                        "line {}: #EXTINF duration {duration:?} is not a number",
+                        number + 1
+                    ),
+                })?;
+            let title = title.trim();
+            pending = Some((
+                (!title.is_empty()).then(|| title.to_owned()),
+                Some(seconds * 1_000),
+            ));
+            continue;
+        }
+
+        if line.starts_with('#') {
+            continue;
+        }
+
+        let (title, length_ms) = pending.take().unwrap_or((None, None));
+        playlist.push_entry(resolve(base, line), title, length_ms);
+    }
+
+    Ok(playlist)
+}
+
+/// Renders a playlist as M3U content.
+fn write_m3u(playlist: &Playlist) -> String {
+    let mut text = String::from("#EXTM3U\n");
+    for entry in playlist.iter() {
+        if entry.length_ms.is_some() || entry.title.is_some() {
+            let seconds = entry.length_ms.unwrap_or(0) / 1_000;
+            let title = entry.title.clone().unwrap_or_default();
+            writeln!(text, "#EXTINF:{seconds},{title}").expect("writing to a String cannot fail");
+        }
+        writeln!(text, "{}", entry.path.to_string_lossy())
+            .expect("writing to a String cannot fail");
+    }
+    text
+}
+
+/// Parses PLS content.
+fn parse_pls(text: &str, base: &Path, origin: &Path) -> Result<Playlist, PlaylistError> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let mut entries: Vec<PlsEntry> = Vec::new();
+
+    for (number, raw_line) in text.lines().enumerate() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('[') || line.starts_with(';') {
+            continue;
+        }
+
+        let Some((key, value)) = line.split_once('=') else {
+            return Err(PlaylistError::Malformed {
+                path: origin.to_path_buf(),
+                reason: format!("line {}: expected key=value, found {line:?}", number + 1),
+            });
+        };
+
+        let key = key.trim();
+        let value = value.trim();
+        let Some(digits) = key
+            .strip_prefix("File")
+            .or_else(|| key.strip_prefix("Title"))
+            .or_else(|| key.strip_prefix("Length"))
+        else {
+            continue;
+        };
+        let index: u32 = digits.parse().map_err(|_| PlaylistError::Malformed {
+            path: origin.to_path_buf(),
+            reason: format!(
+                "line {}: {key:?} does not end in an entry number",
+                number + 1
+            ),
+        })?;
+
+        if !entries.iter().any(|entry| entry.index == index) {
+            entries.push(PlsEntry {
+                index,
+                file: None,
+                title: None,
+                length_ms: None,
+            });
+        }
+        let slot = entries
+            .iter_mut()
+            .find(|entry| entry.index == index)
+            .expect("the entry was just inserted");
+
+        if key.starts_with("File") {
+            if value.is_empty() {
+                return Err(PlaylistError::Malformed {
+                    path: origin.to_path_buf(),
+                    reason: format!("line {}: {key} has no value", number + 1),
+                });
+            }
+            slot.file = Some(value.to_owned());
+        } else if key.starts_with("Title") {
+            slot.title = Some(value.to_owned());
+        } else if let Ok(seconds) = value.parse::<u64>() {
+            slot.length_ms = Some(seconds * 1_000);
+        }
+    }
+
+    entries.sort_by_key(|entry| entry.index);
+
+    let mut playlist = Playlist::new();
+    for entry in entries {
+        let Some(file) = entry.file else {
+            continue;
+        };
+        playlist.push_entry(resolve(base, &file), entry.title, entry.length_ms);
+    }
+
+    Ok(playlist)
+}
+
+/// Renders a playlist as PLS content.
+fn write_pls(playlist: &Playlist) -> String {
+    let mut text = String::from("[playlist]\n");
+    for (index, entry) in playlist.iter().enumerate() {
+        let number = index + 1;
+        writeln!(text, "File{number}={}", entry.path.to_string_lossy())
+            .expect("writing to a String cannot fail");
+        if let Some(title) = &entry.title {
+            writeln!(text, "Title{number}={title}").expect("writing to a String cannot fail");
+        }
+        if let Some(length_ms) = entry.length_ms {
+            writeln!(text, "Length{number}={}", length_ms / 1_000)
+                .expect("writing to a String cannot fail");
+        }
+    }
+    writeln!(text, "NumberOfEntries={}\nVersion=2", playlist.len())
+        .expect("writing to a String cannot fail");
+    text
+}
+
+/// Collects audio files below `directory`.
+///
+/// # Errors
+///
+/// Returns an error when a directory cannot be read.
+pub fn scan_directory(
+    directory: &Path,
+    recursive: bool,
+    extensions: &[&str],
+) -> Result<Vec<PathBuf>, PlaylistError> {
+    let mut found = Vec::new();
+    let mut pending = vec![directory.to_path_buf()];
+
+    while let Some(current) = pending.pop() {
+        let entries = fs::read_dir(&current).map_err(|source| PlaylistError::Io {
+            path: current.clone(),
+            source,
+        })?;
+
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                if recursive {
+                    pending.push(path);
+                }
+                continue;
+            }
+
+            let matches = path
+                .extension()
+                .and_then(|extension| extension.to_str())
+                .is_some_and(|extension| {
+                    extensions
+                        .iter()
+                        .any(|wanted| extension.eq_ignore_ascii_case(wanted))
+                });
+            if matches {
+                found.push(path);
+            }
+        }
+    }
+
+    found.sort();
+    Ok(found)
+}
+
+fn extension(path: &Path) -> Option<String> {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .map(str::to_ascii_lowercase)
+}
+
+/// Resolves an entry path against the directory holding the playlist.
+fn resolve(base: &Path, entry: &str) -> PathBuf {
+    let path = Path::new(entry);
+    if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        base.join(path)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{load, parse_m3u, parse_pls, save, scan_directory, write_m3u, write_pls};
+    use crate::error::PlaylistError;
+    use std::fs;
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn m3u_round_trips_titles_and_lengths() {
+        let mut playlist = crate::playlist::Playlist::new();
+        playlist.push_entry("/music/a.flac", Some("First".to_owned()), Some(210_000));
+        playlist.push("/music/b.flac");
+
+        let text = write_m3u(&playlist);
+        let parsed = parse_m3u(&text, Path::new("/music"), Path::new("test.m3u")).expect("parse");
+
+        assert_eq!(parsed.len(), 2);
+        let first = parsed.get(0).expect("entry");
+        assert_eq!(first.path, PathBuf::from("/music/a.flac"));
+        assert_eq!(first.title.as_deref(), Some("First"));
+        assert_eq!(first.length_ms, Some(210_000));
+        assert_eq!(parsed.get(1).expect("entry").title, None);
+    }
+
+    #[test]
+    fn m3u_resolves_relative_paths_and_skips_comments() {
+        let text = "#EXTM3U\n# a comment\n\n#EXTINF:90,Relative\nsub/track.ogg\n/abs/track.ogg\n";
+        let parsed = parse_m3u(text, Path::new("/base"), Path::new("test.m3u")).expect("parse");
+
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(
+            parsed.get(0).expect("entry").path,
+            PathBuf::from("/base/sub/track.ogg")
+        );
+        assert_eq!(parsed.get(0).expect("entry").length_ms, Some(90_000));
+        assert_eq!(
+            parsed.get(1).expect("entry").path,
+            PathBuf::from("/abs/track.ogg")
+        );
+    }
+
+    #[test]
+    fn m3u_tolerates_a_utf8_byte_order_mark() {
+        let text = "\u{feff}#EXTM3U\ntrack.flac\n";
+        let parsed = parse_m3u(text, Path::new(""), Path::new("test.m3u")).expect("parse");
+
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(
+            parsed.get(0).expect("entry").path,
+            PathBuf::from("track.flac")
+        );
+    }
+
+    #[test]
+    fn m3u_rejects_a_broken_extinf() {
+        let err = parse_m3u(
+            "#EXTINF:not-a-number,Title\ntrack.flac\n",
+            Path::new(""),
+            Path::new("test.m3u"),
+        )
+        .expect_err("must fail");
+
+        assert!(matches!(err, PlaylistError::Malformed { .. }), "{err}");
+        assert!(err.to_string().contains("#EXTINF"));
+    }
+
+    #[test]
+    fn pls_round_trips_and_orders_entries() {
+        let mut playlist = crate::playlist::Playlist::new();
+        playlist.push_entry("/music/a.flac", Some("First".to_owned()), Some(120_000));
+        playlist.push("/music/b.flac");
+
+        let text = write_pls(&playlist);
+        let parsed = parse_pls(&text, Path::new("/music"), Path::new("test.pls")).expect("parse");
+
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(
+            parsed.get(0).expect("entry").title.as_deref(),
+            Some("First")
+        );
+        assert_eq!(parsed.get(0).expect("entry").length_ms, Some(120_000));
+        assert_eq!(
+            parsed.get(1).expect("entry").path,
+            PathBuf::from("/music/b.flac")
+        );
+    }
+
+    #[test]
+    fn pls_rejects_malformed_lines() {
+        let err = parse_pls(
+            "[playlist]\nthis is not a pair\n",
+            Path::new(""),
+            Path::new("test.pls"),
+        )
+        .expect_err("must fail");
+        assert!(matches!(err, PlaylistError::Malformed { .. }), "{err}");
+
+        let err = parse_pls("[playlist]\nFile1=\n", Path::new(""), Path::new("test.pls"))
+            .expect_err("must fail");
+        assert!(err.to_string().contains("has no value"));
+    }
+
+    #[test]
+    fn files_round_trip_through_disk() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("playlist.m3u");
+
+        let mut playlist = crate::playlist::Playlist::new();
+        playlist.push_entry("a.flac", Some("A".to_owned()), Some(1_000));
+        save(&path, &playlist).expect("save");
+
+        let loaded = load(&path).expect("load");
+
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(
+            loaded.get(0).expect("entry").path,
+            dir.path().join("a.flac")
+        );
+        assert_eq!(loaded.get(0).expect("entry").title.as_deref(), Some("A"));
+    }
+
+    #[test]
+    fn unsupported_extensions_are_rejected() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("playlist.xspf");
+        fs::write(&path, "<playlist/>").expect("write");
+
+        assert!(matches!(
+            load(&path),
+            Err(PlaylistError::UnsupportedFormat { .. })
+        ));
+        assert!(matches!(
+            save(&path, &crate::playlist::Playlist::new()),
+            Err(PlaylistError::UnsupportedFormat { .. })
+        ));
+    }
+
+    #[test]
+    fn non_utf8_content_is_malformed() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("playlist.m3u");
+        fs::write(&path, [0xff, 0xfe, 0x00]).expect("write");
+
+        assert!(matches!(load(&path), Err(PlaylistError::Malformed { .. })));
+    }
+
+    #[test]
+    fn scanning_finds_files_by_extension() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let nested = dir.path().join("nested");
+        fs::create_dir(&nested).expect("create dir");
+        fs::write(dir.path().join("a.flac"), b"").expect("write");
+        fs::write(dir.path().join("b.txt"), b"").expect("write");
+        fs::write(nested.join("c.FLAC"), b"").expect("write");
+
+        let flat = scan_directory(dir.path(), false, &["flac"]).expect("scan");
+        assert_eq!(flat.len(), 1);
+
+        let deep = scan_directory(dir.path(), true, &["flac"]).expect("scan");
+        assert_eq!(deep.len(), 2);
+        assert!(deep.iter().all(|path| path.extension().is_some()));
+    }
+}

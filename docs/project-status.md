@@ -8,16 +8,16 @@
 | Upstream reference | `alexfreud/winamp` `community` @ `0954e03b3acbc11b6c90298598db6b6469568d72` (read-only) |
 | Rewrite root | `/Users/redlegion/Documents/rustrewrite/winamp-rs` (separate git repository) |
 | Last update | 2026-12-20 |
-| Current milestone | **M2 — Audio playback (vertical slice)** (next) |
+| Current milestone | **M3 — Media management** (next) |
 
 ## Milestone status
 
 | Milestone | Status | Verified by |
 |---|---|---|
-| M0 — Discovery and architecture | ✅ complete | Documentation set below; upstream tree confirmed unmodified |
-| M1 — Rust foundation | ✅ complete | `cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo check --all-targets`, `cargo test --workspace` (72 tests) |
-| M2 — Audio playback (vertical slice) | 🔄 next | — |
-| M3 — Media management | ⬜ not started | — |
+| M0 — Discovery and architecture | ✅ complete | Documentation set; upstream tree confirmed unmodified |
+| M1 — Rust foundation | ✅ complete | fmt / clippy `-D warnings` / check / 72 tests |
+| M2 — Audio playback (vertical slice) | ✅ complete | fmt / clippy `-D warnings` / check / **171 tests**, including a no-allocation proof |
+| M3 — Media management | 🔄 next | — |
 | M4 — User interface | ⬜ not started | — |
 | M5 — Skinning | ⬜ not started | — |
 | M6 — DSP and plugins | ⬜ not started | — |
@@ -28,33 +28,61 @@
 
 ### 2026-12-20 — M0: discovery and architecture
 
-- Surveyed the upstream repository read-only: branch `community`, commit `0954e03b`, clean working tree, 150 buildable projects + 41 solution folders, 6,704 source files (~1.56 M lines) outside `Src/external_dependencies` (1.5 GB vendored).
-- Mapped the audio pipeline (decoder-driven push; `In_Module`/`Out_Module` contracts; `out_ds`-only crossfade/gapless; Windows ACM resampling), both plugin generations (classic C ABI + Wasabi/Agave services), playlist/NDE/media library, both skin systems (classic `.wsz` + Wasabi XML with Maki scripts), networking, configuration, and the OS-specific surface.
-- Verified the *absence* of tests, CI and contributor documentation upstream; verified the *presence* of the Wasabi skin/window engine with `win32`/`osx` backends.
-- Wrote the documentation set: `docs/architecture/{current-state,component-inventory,assessment,migration-roadmap}.md`, `docs/compatibility/feature-matrix.md`, `docs/architecture/adr/0001…0012`, `docs/project-status.md`.
+- Surveyed the upstream repository read-only: 150 buildable projects + 41 solution folders, 6,704 source files (~1.56 M lines) outside `Src/external_dependencies` (1.5 GB vendored), no tests, no CI.
+- Mapped the audio pipeline (decoder-driven push; `In_Module`/`Out_Module`; `out_ds`-only crossfade/gapless; Windows ACM resampling), both plugin generations, playlist/NDE/media library, both skin systems (classic `.wsz` + Wasabi XML with Maki scripts), networking, configuration, and the OS-specific surface.
+- Wrote `docs/architecture/{current-state,component-inventory,assessment,migration-roadmap}.md`, `docs/compatibility/feature-matrix.md`, ADRs 0001–0012, and this status file.
 
 ### 2026-12-20 — M1: Rust foundation
 
-- Workspace scaffolded: root manifest (resolver 3, edition 2024, MSRV 1.89, workspace lints, release/dev profiles), `rust-toolchain.toml`, `deny.toml`, `.gitignore`, CI workflow.
-- `wa-core`: `TrackId`/`PlaylistId`/`IdGen`, `StreamFormat`, `AudioBuffer`, `Volume`/`Pan` (with Winamp scale conversions), frame/duration conversions, `PlaybackState`, `PlayerCommand`, `PlayerEvent`, `CoreError`.
-- `wa-config`: typed schema with defaults and validation, TOML load/save with **unknown-key preservation**, corrupt-file backup and recovery, atomic writes, platform paths with environment overrides.
-- `wa-app`: `winamp-rs` binary with `version`, `config path`, `config show`, `doctor`; `tracing` diagnostics on stderr with `--log-level` / `WINAMP_RS_LOG` / configured level precedence; documented exit codes (0/1/2/3).
-- Documentation: `README.md`, `CONTRIBUTING.md`, `docs/development/conventions.md`, `docs/testing/strategy.md`.
-- **Bug found and fixed by a test during this milestone:** `frames_to_duration` truncated to nanoseconds, so `duration_to_frames(frames_to_duration(n))` returned `n − 1` at rates such as 22.05 kHz — a position read from the clock could not be fed back into a seek. The conversion now rounds up, and a test asserts exact round-trips across seven sample rates.
+- Workspace, toolchain pin, dependency policy, CI workflow; `wa-core` (ids, PCM types, gain with Winamp scale conversions, time conversions, state/command/event vocabulary), `wa-config` (TOML with unknown-key preservation, corrupt-file recovery, platform paths), `wa-app` (version/config/doctor, tracing, exit codes).
+- **Bug found by a test:** `frames_to_duration` truncated, so `duration_to_frames(frames_to_duration(n))` returned `n − 1` at 22.05 kHz; the conversion now rounds up and round-trips exactly across seven sample rates.
 
-**Verification (run on macOS 27.2.1, rustc/cargo 1.100.1):**
+### 2026-12-20 — M2: audio playback (vertical slice)
+
+**Crates added:** `wa-codec`, `wa-audio`, `wa-output-cpal`, `wa-playlist`, `wa-player`; `wa-app` gained `probe`, `devices`, `play` and `playlist` commands.
+
+- **`wa-codec`** — `Decoder` trait plus a symphonia implementation for MP3, WAV, FLAC, Ogg Vorbis, AAC and ALAC (MP4). Gapless trimming is enabled, decoded frame counts match the container exactly, and seeks land on the requested frame for every fixture.
+- **`wa-audio`** — engine with a decode thread, preallocated SPSC ring (`rtrb`), `rubato` resampling, channel mixing, gain/pan, position clock, epoch-based flush protocol, underrun accounting, `OutputSink` trait, `NullSink` (realtime and manual pacing), and a no-allocation proof.
+- **`wa-output-cpal`** — device enumeration and selection by stable id, f32 stream negotiation, device-latency reporting from callback timestamps, error codes recorded as atomics (no allocation on the callback thread).
+- **`wa-playlist`** — entry model with stable ids, add/insert/remove/move/sort/reverse/shuffle, M3U/M3U8/PLS import and export, directory scanning.
+- **`wa-player`** — coordinator thread with transport state machine, playlist integration, event forwarding and a published status snapshot.
+- **CLI** — `probe` (decode + verify + optional seek), `devices`, `play` (device or null sink, volume, time limit, stdin transport commands), `playlist show|create`.
+
+**Verified acceptance criteria (vertical slice):**
+
+| Requirement | Evidence |
+|---|---|
+| Application starts | `winamp-rs doctor`, `version`, `config …` tests |
+| Loads a local audio file | `wa-codec` fixtures; `probe` CLI test |
+| Decodes to PCM | exact frame counts for 5 formats; `probe` prints decoded frames |
+| Sends audio to an output device | cpal sink + null sink; engine and player tests verify sample-exact output |
+| Play and pause | engine pause test (silence, frozen position); player pause/resume test |
+| Track position and seeking | engine position/seek tests; codec seek tests (±0 frames, exact for lossless) |
+| Basic playback controls | next/previous/stop/volume/pan through the player |
+| Initial playlist | playlist model + M3U/PLS round-trips; player playlist tests |
+| Useful error reporting | typed errors, exit codes 0/1/2/3/4/5, CLI tests for unreadable input |
+| Malformed input | truncated, empty, garbage, header-only fixtures |
+| No allocation on the audio path | `crates/wa-audio/tests/no_alloc.rs` (allocation guard) |
+
+**Verification (macOS 27.2.1, rustc/cargo 1.100.1):**
 
 ```
-cargo fmt --all -- --check                                  → clean
-cargo clippy --workspace --all-targets -- -D warnings        → clean
-cargo check --workspace --all-targets                        → clean
-cargo test --workspace                                       → 72 passed, 0 failed
-    wa-core 30 · wa-config 17 · wa-app unit 12 · wa-app CLI 13
-./target/debug/winamp-rs version / doctor                    → correct output, exit 0
-cargo metadata → highest dependency rust-version is 1.85 (≤ declared MSRV 1.89)
+cargo fmt --all -- --check                              → clean
+cargo clippy --workspace --all-targets -- -D warnings   → clean
+cargo check --workspace --all-targets                   → clean
+cargo test --workspace                                  → 171 passed, 0 failed
+git -C <upstream> status --porcelain                    → empty (upstream untouched)
 ```
 
-**Not yet verified:** the GitHub Actions workflow has not been executed (no remote repository yet); the MSRV and `cargo deny` jobs are intentionally non-blocking until the dependency graph is proven on CI.
+**Bugs found and fixed during M2** (each caught by a test):
+
+1. Seek anchor off by one frame — float seconds conversion; replaced with exact integer arithmetic.
+2. Seek anchor off by one packet in Ogg — the reader lands on a pre-roll packet that decodes to no audio; the anchor now comes from the first packet that produces frames.
+3. Seeks near the end of an Ogg stream were refused — solved by the pre-roll backoff retry.
+4. Vorbis artifacts after a seek — solved by the same pre-roll (decoders get overlap context).
+5. Position ran ahead of the audio when resampling — the clock now subtracts the resampler delay and scales output frames back to source frames.
+6. A failed playback start never announced "stopped", so a front end waiting for a state change hung — the player now always publishes the stopped state after a failure.
+7. Test fixtures used pure tones, which made a misaligned seek look correct (period aliasing) — fixtures are now chirps.
 
 ## Decisions log
 
@@ -72,35 +100,28 @@ cargo metadata → highest dependency rust-version is 1.85 (≤ declared MSRV 1.
 | 0010 | TOML config + `winamp.ini` import; thiserror/anyhow; tracing, no RT logging | Accepted |
 | 0011 | Classic skins full fidelity; modern subset; Maki out of scope | Accepted |
 | 0012 | rubato resampling; classic EQ/DSP contracts preserved | Accepted |
+| 0013 | Seek and flush protocol: epoch counter with pre-roll | Accepted |
 
-Smaller decisions made during M1 (no ADR required, recorded here):
-
-- `clap` 4.6 for argument parsing; usage errors exit with code 2 via `try_parse` + `err.exit_code()`.
-- `serde_json` as a `wa-core` dev-dependency only (identifier serialization test).
-- Declared MSRV is 1.89 by policy (matches upcoming `lofty`/`rusqlite`); current dependencies need at most 1.85.
-- `cargo deny` and MSRV CI jobs are non-blocking for now; both become blocking once proven.
+Smaller decisions (no ADR): `clap` for arguments; `rtrb` for the ring; `crossbeam-channel` for bounded channels; `assert_no_alloc` as a dev-dependency for the allocation proof; chirp-based fixtures.
 
 ## Known limitations and open items
 
-- **Legal:** the upstream licence forbids distributing modified versions and forking; this project is private and clean-room. Publishing requires legal review and renaming (ADR-0001).
-- **Modern skins:** full fidelity is blocked by the Maki VM (out of scope, ADR-0011).
-- **Legacy plugins:** no binary-compatibility promise; feasibility study scheduled in M6 (ADR-0007).
-- **Codec gaps:** Opus, WavPack and tracker modules are not covered by the pure-Rust decoder; each needs a decision (FFI vs defer) in M7.
-- **NDE library data:** not importable without reverse-engineering the format; playlists and INI settings are importable.
-- **Upstream gaps confirmed:** no playback-speed/pitch feature, no crossfade outside `out_ds`, no test suite or CI.
-- **CI unexecuted:** the workflow file exists but has not run on a remote.
+- **Gapless and crossfade are not implemented yet** (M7). The engine keeps one stream open and swaps sources, so the architecture supports both.
+- **Device-failure recovery is not implemented** (M7); device errors are reported as events and playback stops.
+- **Playback speed, replay gain, EQ and visualisation** are M4/M7 work.
+- **Library, metadata, skins, plugins, UI, streaming** are M3–M7 work.
+- **CI has not run on a remote** — the workflow exists but no remote repository is configured. The MSRV and `cargo deny` jobs remain non-blocking until proven.
+- **Linux CI needs audio headers** (`libasound2-dev`, `pkg-config`) for cpal's ALSA backend; the workflow must install them before the Linux job can build `wa-output-cpal`.
+- **Legal:** private, clean-room project; publishing requires legal review and renaming (ADR-0001).
+- **Modern skins:** full fidelity blocked by the Maki VM (ADR-0011). **Legacy plugins:** no binary-compatibility promise (ADR-0007). **Codec gaps:** Opus, WavPack, tracker modules need decisions in M7. **NDE library data** is not importable.
 
-## Next highest-priority tasks (M2 — audio playback vertical slice)
+## Next highest-priority tasks (M3 — media management)
 
-1. Fixture generation script and committed fixtures (WAV, FLAC, Ogg Vorbis, MP3, M4A + malformed variants).
-2. `wa-codec`: `Decoder` trait, symphonia probe/open/read/seek, exact frame counts, error taxonomy; per-format tests.
-3. `wa-audio`: SPSC ring buffer, `OutputSink` trait, `NullSink`, underrun semantics.
-4. `wa-audio`: decode thread, session lifecycle, position clock, pause/stop, seek protocol, volume/pan; resampling via `rubato` with preallocated buffers.
-5. `wa-output-cpal`: device enumeration/selection, stream lifecycle, error callback → engine event.
-6. `wa-playlist`: model, operations, M3U/M3U8/PLS import+export, directory scan; property tests.
-7. `wa-player`: state machine, command/event channels, playlist integration, error propagation.
-8. `wa-app`: `play`, `pause`, `resume`, `stop`, `seek`, `next`, `prev`, `status`, `playlist …`, `devices`.
-9. Audio regression suite (decode exactness, seek accuracy, pause silence, underrun recovery, malformed inputs, no-device path) plus the no-allocation proof.
+1. `wa-metadata` (lofty): tags for ID3v1/v2, APEv2, Vorbis comments, MP4 `ilst`, RIFF INFO; artwork extraction.
+2. `wa-library`: SQLite schema + migrations, incremental indexing, FTS5 search, artwork cache.
+3. Playlist persistence and importers: XSPF; B4S/WPL/ASX read support; play queue.
+4. `winamp.ini` importer for user settings.
+5. Extend the CLI (`library scan|search`, `playlist` import/export) and add integration tests.
 
 ## Verification commands
 

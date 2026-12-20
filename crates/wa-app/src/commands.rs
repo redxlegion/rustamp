@@ -1,14 +1,24 @@
 //! Command implementations.
 
-use crate::cli::{Cli, Command, ConfigAction};
+use crate::cli::{Cli, Command, ConfigAction, PlaylistAction};
 use crate::logging;
-use anyhow::Context;
-use std::path::Path;
-use wa_config::{ConfigSource, Loaded, Paths};
+use anyhow::{Context, bail};
+use crossbeam_channel::{RecvTimeoutError, Sender};
+use std::io::BufRead;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+use wa_audio::{NullSink, OutputSink};
+use wa_codec::SeekMode;
+use wa_core::time::format_mmss;
+use wa_core::{PlaybackState, PlayerCommand, PlayerEvent, StreamFormat, Volume};
+use wa_output_cpal::{CpalSink, DeviceSelector};
+use wa_player::{Player, PlayerEventKind, PlayerRequest};
+use wa_playlist::Playlist;
 
 /// Runs the command selected on the command line.
 pub fn run(cli: &Cli) -> anyhow::Result<()> {
-    let paths = Paths::discover().context("failed to determine application directories")?;
+    let paths =
+        wa_config::Paths::discover().context("failed to determine application directories")?;
     let config_path = cli.config.clone().unwrap_or_else(|| paths.config_file());
 
     let loaded = wa_config::load(&config_path).with_context(|| {
@@ -42,6 +52,27 @@ pub fn run(cli: &Cli) -> anyhow::Result<()> {
             }
         },
         Command::Doctor => doctor(&paths, &config_path, &loaded),
+        Command::Probe { path, seek } => probe(path, *seek)?,
+        Command::Devices => devices()?,
+        Command::Play {
+            paths,
+            null,
+            device,
+            volume,
+            max_seconds,
+            stdin,
+        } => play(PlayArgs {
+            paths: paths.clone(),
+            null: *null,
+            device: device.clone(),
+            volume: *volume,
+            max_seconds: *max_seconds,
+            stdin: *stdin,
+        })?,
+        Command::Playlist { action } => match action {
+            PlaylistAction::Show { path } => playlist_show(path)?,
+            PlaylistAction::Create { output, paths } => playlist_create(output, paths)?,
+        },
     }
 
     Ok(())
@@ -53,11 +84,11 @@ fn print_version() {
 }
 
 /// Prints environment, configuration and runtime status.
-fn doctor(paths: &Paths, config_path: &Path, loaded: &Loaded) {
+fn doctor(paths: &wa_config::Paths, config_path: &Path, loaded: &wa_config::Loaded) {
     let source = match loaded.source {
-        ConfigSource::Defaults => "defaults (no file yet)",
-        ConfigSource::File => "file",
-        ConfigSource::Recovered => "recovered (file was unusable)",
+        wa_config::ConfigSource::Defaults => "defaults (no file yet)",
+        wa_config::ConfigSource::File => "file",
+        wa_config::ConfigSource::Recovered => "recovered (file was unusable)",
     };
     let config = loaded.file.config();
     let unknown = loaded.file.unknown_keys();
@@ -69,6 +100,349 @@ fn doctor(paths: &Paths, config_path: &Path, loaded: &Loaded) {
     println!("data dir: {}", paths.data_dir().display());
     println!("cache dir: {}", paths.cache_dir().display());
     println!("log level: {}", config.logging.level);
-    println!("audio output: not implemented (milestone M2)");
-    println!("playback: not implemented (milestone M2)");
+
+    match wa_output_cpal::list_devices() {
+        Ok(devices) => println!("audio output: {} device(s) available", devices.len()),
+        Err(err) => println!("audio output: unavailable ({err})"),
+    }
+}
+
+/// Decodes a file completely and reports what it contains.
+fn probe(path: &Path, seek: Option<u64>) -> anyhow::Result<()> {
+    let mut decoder =
+        wa_codec::open(path).with_context(|| format!("cannot open {}", path.display()))?;
+    let format = decoder.format();
+    let info = decoder.info();
+    let channels = usize::from(format.channels());
+
+    println!("file: {}", path.display());
+    println!("container: {}", info.container);
+    println!("codec: {}", info.codec);
+    println!("sample rate: {} Hz", format.sample_rate());
+    println!("channels: {}", format.channels());
+    println!(
+        "frames: {}",
+        format
+            .frames()
+            .map_or_else(|| "unknown".to_owned(), |frames| frames.to_string())
+    );
+    println!(
+        "duration: {}",
+        format
+            .duration()
+            .map_or_else(|| "unknown".to_owned(), format_mmss)
+    );
+
+    let mut chunk = vec![0.0_f32; channels * 4_096];
+    let mut frames_decoded = 0_u64;
+    let mut peak = 0.0_f32;
+    loop {
+        let frames = decoder
+            .read(&mut chunk)
+            .with_context(|| format!("cannot decode {}", path.display()))?;
+        if frames == 0 {
+            break;
+        }
+        frames_decoded += frames as u64;
+        for sample in &chunk[..frames * channels] {
+            peak = peak.max(sample.abs());
+        }
+    }
+
+    println!("decoded frames: {frames_decoded}");
+    println!("peak: {peak:.4}");
+
+    if let Some(expected) = format.frames()
+        && frames_decoded != expected
+    {
+        bail!("decoded {frames_decoded} frames but the container reports {expected}");
+    }
+
+    if let Some(target) = seek {
+        let position = decoder
+            .seek(target, SeekMode::Accurate)
+            .with_context(|| format!("cannot seek in {}", path.display()))?;
+        println!("seek to {target}: landed at {position}");
+    }
+
+    Ok(())
+}
+
+/// Lists the available output devices.
+fn devices() -> anyhow::Result<()> {
+    let devices = wa_output_cpal::list_devices().context("cannot list audio devices")?;
+
+    if devices.is_empty() {
+        println!("no audio output devices are available");
+        return Ok(());
+    }
+
+    for device in devices {
+        let marker = if device.is_default { " (default)" } else { "" };
+        println!("{}{marker}", device.id);
+        println!("    {}", device.name);
+    }
+
+    Ok(())
+}
+
+/// Arguments of the `play` command.
+struct PlayArgs {
+    paths: Vec<PathBuf>,
+    null: bool,
+    device: Option<String>,
+    volume: Option<f32>,
+    max_seconds: Option<f64>,
+    stdin: bool,
+}
+
+/// Plays files and prints what happens.
+fn play(args: PlayArgs) -> anyhow::Result<()> {
+    let (sink, output) = build_output(args.null, args.device.as_deref())?;
+    let player = Player::start(sink, output).context("cannot start the player")?;
+
+    player
+        .send(PlayerRequest::AddTracks { paths: args.paths })
+        .context("cannot add tracks")?;
+
+    if let Some(volume) = args.volume {
+        player
+            .command(PlayerCommand::SetVolume {
+                volume: Volume::new(volume),
+            })
+            .context("cannot set the volume")?;
+    }
+
+    if args.stdin {
+        spawn_stdin_reader(player.sender());
+    }
+
+    player
+        .command(PlayerCommand::Play)
+        .context("cannot start playback")?;
+
+    let deadline = args
+        .max_seconds
+        .map(|seconds| Instant::now() + Duration::from_secs_f64(seconds.max(0.0)));
+    let mut failure: Option<String> = None;
+
+    loop {
+        match player.events().recv_timeout(Duration::from_millis(100)) {
+            Ok(PlayerEventKind::Core(event)) => {
+                print_event(&event);
+                match event {
+                    PlayerEvent::Error { message } => failure = Some(message),
+                    PlayerEvent::StateChanged {
+                        state: PlaybackState::Stopped,
+                    } => break,
+                    _ => {}
+                }
+            }
+            Ok(PlayerEventKind::PlaylistChanged { length }) => {
+                println!("playlist: {length} track(s)");
+            }
+            Ok(PlayerEventKind::Stopped) | Err(RecvTimeoutError::Disconnected) => break,
+            Err(RecvTimeoutError::Timeout) => {}
+        }
+
+        if let Some(deadline) = deadline
+            && Instant::now() >= deadline
+        {
+            println!("time limit reached");
+            break;
+        }
+
+        // Never wait forever: a failed start reports an error and stops the player, and an
+        // event can be dropped if the queue is full.
+        if failure.is_some() && player.status().state == PlaybackState::Stopped {
+            break;
+        }
+    }
+
+    player.shutdown().context("cannot stop the player")?;
+
+    if let Some(message) = failure {
+        bail!("playback failed: {message}");
+    }
+
+    Ok(())
+}
+
+/// Builds the output backend and the format the engine should produce.
+fn build_output(
+    null: bool,
+    device: Option<&str>,
+) -> anyhow::Result<(Box<dyn OutputSink>, StreamFormat)> {
+    if null {
+        let output = StreamFormat::new(48_000, 2).context("invalid null output format")?;
+        return Ok((Box::new(NullSink::realtime()), output));
+    }
+
+    let selector = device.map_or(DeviceSelector::Default, |id| {
+        DeviceSelector::Id(id.to_owned())
+    });
+    let config = wa_output_cpal::preferred_config(&selector)
+        .context("cannot determine the output format")?;
+    let output = StreamFormat::new(config.sample_rate, config.channels)
+        .context("the device reports an unusable format")?;
+
+    Ok((Box::new(CpalSink::new(selector)), output))
+}
+
+/// What a line of standard input asks the player to do.
+#[derive(Debug, Clone, PartialEq)]
+enum ControlAction {
+    /// Apply a transport command.
+    Command(PlayerCommand),
+    /// Stop the player.
+    Quit,
+    /// The line was not understood.
+    Unknown,
+}
+
+/// Parses one line of standard input.
+fn parse_control(line: &str) -> ControlAction {
+    match line {
+        "pause" => ControlAction::Command(PlayerCommand::Pause),
+        "play" | "resume" => ControlAction::Command(PlayerCommand::Play),
+        "stop" => ControlAction::Command(PlayerCommand::Stop),
+        "next" => ControlAction::Command(PlayerCommand::Next),
+        "prev" | "previous" => ControlAction::Command(PlayerCommand::Previous),
+        "quit" | "exit" => ControlAction::Quit,
+        other => match other
+            .strip_prefix("seek ")
+            .and_then(|seconds| seconds.trim().parse::<f64>().ok())
+        {
+            Some(seconds) => ControlAction::Command(PlayerCommand::Seek {
+                position: Duration::from_secs_f64(seconds.max(0.0)),
+            }),
+            None => ControlAction::Unknown,
+        },
+    }
+}
+
+/// Reads transport commands from standard input and forwards them to the player.
+fn spawn_stdin_reader(sender: Sender<PlayerRequest>) {
+    std::thread::spawn(move || {
+        for line in std::io::stdin().lock().lines() {
+            let Ok(line) = line else {
+                return;
+            };
+            let line = line.trim();
+            if line.is_empty() {
+                continue;
+            }
+
+            match parse_control(line) {
+                ControlAction::Command(command) => {
+                    if sender.send(PlayerRequest::Command(command)).is_err() {
+                        return;
+                    }
+                }
+                ControlAction::Quit => {
+                    let _ = sender.send(PlayerRequest::Shutdown);
+                    return;
+                }
+                ControlAction::Unknown => eprintln!("unknown command: {line}"),
+            }
+        }
+    });
+}
+
+/// Prints a playback event.
+fn print_event(event: &PlayerEvent) {
+    match event {
+        PlayerEvent::StateChanged { state } => println!("state: {state:?}"),
+        PlayerEvent::TrackStarted { track } => println!("track started: {track}"),
+        PlayerEvent::TrackEnded { track } => println!("track ended: {track}"),
+        PlayerEvent::Position { position } => println!("position: {}", format_mmss(*position)),
+        PlayerEvent::VolumeChanged { volume } => println!("volume: {:.2}", volume.get()),
+        PlayerEvent::PanChanged { pan } => println!("pan: {:.2}", pan.get()),
+        PlayerEvent::Underrun { frames } => println!("underrun: {frames} frame(s)"),
+        PlayerEvent::DeviceLost { reason } => println!("device lost: {reason}"),
+        PlayerEvent::Error { message } => eprintln!("error: {message}"),
+    }
+}
+
+/// Prints the entries of a playlist file.
+fn playlist_show(path: &Path) -> anyhow::Result<()> {
+    let playlist = wa_playlist::load(path)
+        .with_context(|| format!("cannot read playlist {}", path.display()))?;
+
+    println!("{} track(s)", playlist.len());
+    for (index, entry) in playlist.iter().enumerate() {
+        let title = entry.title.as_deref().unwrap_or("-");
+        let length = entry.length_ms.map_or_else(
+            || "-".to_owned(),
+            |ms| format_mmss(Duration::from_millis(ms)),
+        );
+        println!("{index}: {length} {title} {}", entry.path.display());
+    }
+
+    Ok(())
+}
+
+/// Writes a playlist file containing the given tracks.
+fn playlist_create(output: &Path, paths: &[PathBuf]) -> anyhow::Result<()> {
+    let mut playlist = Playlist::new();
+    for path in paths {
+        playlist.push(path);
+    }
+
+    wa_playlist::save(output, &playlist)
+        .with_context(|| format!("cannot write playlist {}", output.display()))?;
+
+    println!("wrote {} track(s) to {}", playlist.len(), output.display());
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ControlAction, parse_control};
+    use std::time::Duration;
+    use wa_core::PlayerCommand;
+
+    #[test]
+    fn transport_commands_are_recognised() {
+        assert_eq!(
+            parse_control("pause"),
+            ControlAction::Command(PlayerCommand::Pause)
+        );
+        assert_eq!(
+            parse_control("resume"),
+            ControlAction::Command(PlayerCommand::Play)
+        );
+        assert_eq!(
+            parse_control("next"),
+            ControlAction::Command(PlayerCommand::Next)
+        );
+        assert_eq!(
+            parse_control("previous"),
+            ControlAction::Command(PlayerCommand::Previous)
+        );
+        assert_eq!(parse_control("quit"), ControlAction::Quit);
+        assert_eq!(parse_control("exit"), ControlAction::Quit);
+    }
+
+    #[test]
+    fn seek_parses_seconds_and_clamps_negatives() {
+        assert_eq!(
+            parse_control("seek 1.5"),
+            ControlAction::Command(PlayerCommand::Seek {
+                position: Duration::from_millis(1_500)
+            })
+        );
+        assert_eq!(
+            parse_control("seek -3"),
+            ControlAction::Command(PlayerCommand::Seek {
+                position: Duration::ZERO
+            })
+        );
+    }
+
+    #[test]
+    fn unknown_input_is_reported() {
+        assert_eq!(parse_control("frobnicate"), ControlAction::Unknown);
+        assert_eq!(parse_control("seek later"), ControlAction::Unknown);
+    }
 }

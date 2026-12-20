@@ -1,0 +1,23 @@
+[package]
+name = "wa-audio"
+description = "Audio engine: decode loop, ring buffer, resampling, mixing and output abstraction"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+wa-core = { workspace = true }
+wa-codec = { workspace = true }
+rubato = { workspace = true }
+rtrb = { workspace = true }
+crossbeam-channel = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+assert_no_alloc = "1.1"
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

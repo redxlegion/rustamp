@@ -41,6 +41,53 @@ pub enum Command {
 
     /// Report environment, configuration and runtime status.
     Doctor,
+
+    /// Decode a file and report what it contains.
+    Probe {
+        /// Audio file to inspect.
+        path: PathBuf,
+
+        /// Also seek to this frame and report where the decoder landed.
+        #[arg(long, value_name = "FRAME")]
+        seek: Option<u64>,
+    },
+
+    /// List audio output devices.
+    Devices,
+
+    /// Play audio files.
+    Play {
+        /// Files to play, in order.
+        #[arg(required = true)]
+        paths: Vec<PathBuf>,
+
+        /// Play through a null sink instead of an audio device.
+        #[arg(long)]
+        null: bool,
+
+        /// Output device identifier, as printed by `devices`.
+        #[arg(long, value_name = "ID")]
+        device: Option<String>,
+
+        /// Output volume between 0.0 and 1.0.
+        #[arg(long, value_name = "GAIN")]
+        volume: Option<f32>,
+
+        /// Stop after this many seconds.
+        #[arg(long, value_name = "SECONDS")]
+        max_seconds: Option<f64>,
+
+        /// Read transport commands from standard input.
+        #[arg(long)]
+        stdin: bool,
+    },
+
+    /// Work with playlist files.
+    Playlist {
+        /// What to do.
+        #[command(subcommand)]
+        action: PlaylistAction,
+    },
 }
 
 /// Configuration subcommands.
@@ -53,9 +100,29 @@ pub enum ConfigAction {
     Show,
 }
 
+/// Playlist subcommands.
+#[derive(Debug, Subcommand)]
+pub enum PlaylistAction {
+    /// Print the entries of a playlist file.
+    Show {
+        /// Playlist file to read (`.m3u`, `.m3u8` or `.pls`).
+        path: PathBuf,
+    },
+
+    /// Write a playlist file containing the given tracks.
+    Create {
+        /// Playlist file to write.
+        output: PathBuf,
+
+        /// Tracks to include, in order.
+        #[arg(required = true)]
+        paths: Vec<PathBuf>,
+    },
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Cli, Command, ConfigAction};
+    use super::{Cli, Command, ConfigAction, PlaylistAction};
     use clap::Parser;
 
     #[test]
@@ -78,6 +145,48 @@ mod tests {
             cli.command,
             Command::Config {
                 action: ConfigAction::Show
+            }
+        ));
+    }
+
+    #[test]
+    fn play_requires_at_least_one_path() {
+        assert!(Cli::try_parse_from(["winamp-rs", "play"]).is_err());
+
+        let cli = Cli::try_parse_from(["winamp-rs", "play", "a.flac", "--null"]).expect("parse");
+        assert!(matches!(cli.command, Command::Play { null: true, .. }));
+    }
+
+    #[test]
+    fn probe_accepts_an_optional_seek_target() {
+        let cli =
+            Cli::try_parse_from(["winamp-rs", "probe", "a.flac", "--seek", "1000"]).expect("parse");
+        assert!(matches!(
+            cli.command,
+            Command::Probe {
+                seek: Some(1_000),
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn playlist_subcommands_parse() {
+        let cli =
+            Cli::try_parse_from(["winamp-rs", "playlist", "show", "list.m3u"]).expect("parse");
+        assert!(matches!(
+            cli.command,
+            Command::Playlist {
+                action: PlaylistAction::Show { .. }
+            }
+        ));
+
+        let cli = Cli::try_parse_from(["winamp-rs", "playlist", "create", "out.m3u", "a.flac"])
+            .expect("parse");
+        assert!(matches!(
+            cli.command,
+            Command::Playlist {
+                action: PlaylistAction::Create { .. }
             }
         ));
     }

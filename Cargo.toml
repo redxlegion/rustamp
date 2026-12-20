@@ -3,6 +3,11 @@ resolver = "3"
 members = [
     "crates/wa-core",
     "crates/wa-config",
+    "crates/wa-codec",
+    "crates/wa-audio",
+    "crates/wa-output-cpal",
+    "crates/wa-playlist",
+    "crates/wa-player",
     "crates/wa-app",
 ]
 
@@ -18,6 +23,11 @@ publish = false
 # Internal crates
 wa-core = { path = "crates/wa-core" }
 wa-config = { path = "crates/wa-config" }
+wa-codec = { path = "crates/wa-codec" }
+wa-audio = { path = "crates/wa-audio" }
+wa-output-cpal = { path = "crates/wa-output-cpal" }
+wa-playlist = { path = "crates/wa-playlist" }
+wa-player = { path = "crates/wa-player" }
 
 # Third-party (each addition requires a note in docs/development/conventions.md)
 serde = { version = "1.0", features = ["derive"] }
@@ -28,6 +38,15 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 directories = "6.0"
 clap = { version = "4.6", features = ["derive"] }
+
+# Audio (Milestone 2) — see ADRs 0004, 0005, 0012
+# Default features cover WAV/FLAC/OGG/Vorbis/PCM/ADPCM/MKV plus SIMD and metadata readers;
+# the extras add MPEG audio (MP1/2/3), MP4 with AAC and ALAC, and AIFF.
+symphonia = { version = "0.6", features = ["mpa", "isomp4", "aac", "alac", "aiff"] }
+cpal = "0.18"
+rubato = "5.1"
+rtrb = "0.3"
+crossbeam-channel = "0.5"
 
 # Dev-only
 tempfile = "3"

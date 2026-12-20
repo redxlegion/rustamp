@@ -6,7 +6,7 @@ The goal is a modern, modular, cross-platform player that keeps what made Winamp
 
 | | |
 |---|---|
-| Status | Milestone 1 (Rust foundation) complete; Milestone 2 (audio playback) next |
+| Status | Milestones 0–2 complete: architecture, Rust foundation and the audio playback vertical slice |
 | Progress record | [`docs/project-status.md`](docs/project-status.md) |
 | Roadmap | [`docs/architecture/migration-roadmap.md`](docs/architecture/migration-roadmap.md) |
 | Feature compatibility | [`docs/compatibility/feature-matrix.md`](docs/compatibility/feature-matrix.md) |
@@ -17,18 +17,31 @@ The goal is a modern, modular, cross-platform player that keeps what made Winamp
 ```bash
 cargo build --workspace
 cargo test --workspace
-cargo run --bin winamp-rs -- doctor
 ```
 
-The current binary exposes configuration and diagnostics only; audio playback arrives with Milestone 2.
+## Commands
 
 ```bash
-winamp-rs version            # name and version
-winamp-rs config path        # where configuration lives
-winamp-rs config show        # effective configuration as TOML
-winamp-rs doctor             # environment, paths and runtime status
-winamp-rs --log-level debug doctor
+winamp-rs version                      # name and version
+winamp-rs doctor                       # environment, paths, audio devices
+winamp-rs config path | show           # configuration
+
+winamp-rs probe track.flac             # decode a file and report what it contains
+winamp-rs probe track.flac --seek 22050
+winamp-rs devices                      # list output devices
+
+winamp-rs play track.flac              # play through the default device
+winamp-rs play --null a.flac b.flac    # play without an audio device
+winamp-rs play --stdin track.flac      # read transport commands from stdin
+winamp-rs playlist create out.m3u a.flac b.flac
+winamp-rs playlist show out.m3u
 ```
+
+With `--stdin`, the player accepts `pause`, `play`/`resume`, `stop`, `next`, `prev`,
+`seek <seconds>` and `quit` on standard input while printing playback events.
+
+Exit codes: `0` success, `1` runtime failure, `2` usage error, `3` configuration error,
+`4` audio device error, `5` input file error.
 
 ## Workspace layout
 
@@ -36,9 +49,14 @@ winamp-rs --log-level debug doctor
 |---|---|
 | `wa-core` | Leaf crate: identifiers, PCM types, gain controls, playback state, command/event vocabulary |
 | `wa-config` | Configuration schema, TOML persistence with unknown-key preservation, platform paths |
+| `wa-codec` | `Decoder` trait and symphonia-backed decoders (MP3, WAV, FLAC, Ogg Vorbis, AAC, ALAC) |
+| `wa-audio` | Engine: decode thread, ring buffer, resampler, mixer, gain, position clock, `OutputSink` |
+| `wa-output-cpal` | cpal output backend (device enumeration and selection, latency reporting) |
+| `wa-playlist` | Playlist model, operations, M3U/M3U8/PLS formats, directory scanning |
+| `wa-player` | Transport state machine, playlist integration, event and status publication |
 | `wa-app` | Binary: argument parsing, diagnostics, command dispatch |
 
-Crates for codecs, the audio engine, output backends, playlists, the media library, plugins, skins and the user interface are added by the milestones that need them — see [ADR-0002](docs/architecture/adr/0002-workspace-and-crate-boundaries.md).
+Crates for metadata, the media library, plugins, skins and the user interface arrive with the milestones that need them — see [ADR-0002](docs/architecture/adr/0002-workspace-and-crate-boundaries.md).
 
 ## Documentation
 

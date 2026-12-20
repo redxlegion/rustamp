@@ -83,6 +83,7 @@ Approved direct dependencies (additions require justification and an ADR note):
 | Errors | `thiserror` (libraries), `anyhow` (binary) |
 | Diagnostics | `tracing`, `tracing-subscriber` |
 | CLI | `clap` |
+| Concurrency | `rtrb` (single-producer ring), `crossbeam-channel` (bounded channels) |
 | Plugin loading | `libloading` |
 | Windowing / rendering | `winit`, `wgpu`, `cosmic-text` |
 | Networking | `tokio`, `reqwest` |

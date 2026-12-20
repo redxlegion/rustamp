@@ -1,0 +1,623 @@
+//! The audio engine: decode thread, control and event channels, and the real-time source.
+//!
+//! The engine keeps one output stream open for its whole lifetime. Sources are swapped by
+//! command, so the device is never restarted between tracks; gapless playback builds on the
+//! same mechanism ([ADR-0003](../../../docs/architecture/adr/0003-audio-pipeline-ownership.md)).
+
+use crate::dsp::{ChannelMix, Gain};
+use crate::error::AudioError;
+use crate::ring::{RingConsumer, RingProducer, audio_ring};
+use crate::session::Session;
+use crate::sink::{AudioSource, OutputSink, SinkConfig};
+use crossbeam_channel::{Receiver, Sender, TryRecvError, bounded};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::thread::JoinHandle;
+use std::time::Duration;
+use wa_codec::Decoder;
+use wa_core::{Pan, StreamFormat, Volume};
+
+/// Frames produced per decode iteration.
+const DECODE_CHUNK_FRAMES: usize = 1_024;
+
+/// How long the decode thread sleeps when it has nothing to do.
+const IDLE_SLEEP: Duration = Duration::from_micros(500);
+
+/// Commands accepted by the decode thread.
+pub enum EngineCommand {
+    /// Replaces the current source and starts it at `start_frame`.
+    Open {
+        /// Decoder for the new source.
+        decoder: Box<dyn Decoder>,
+        /// Frame to start from.
+        start_frame: u64,
+    },
+    /// Seeks the current source.
+    Seek {
+        /// Target frame.
+        frame: u64,
+    },
+    /// Stops producing audio; the output stream stays open.
+    Stop,
+    /// Ends the decode thread and releases the device.
+    Shutdown,
+}
+
+impl std::fmt::Debug for EngineCommand {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Open { start_frame, .. } => f
+                .debug_struct("Open")
+                .field("start_frame", start_frame)
+                .finish_non_exhaustive(),
+            Self::Seek { frame } => f.debug_struct("Seek").field("frame", frame).finish(),
+            Self::Stop => f.write_str("Stop"),
+            Self::Shutdown => f.write_str("Shutdown"),
+        }
+    }
+}
+
+/// Events published by the decode thread.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EngineEvent {
+    /// The current source reached its end.
+    SourceEnded,
+    /// The output device ran out of audio.
+    Underrun {
+        /// Frames of silence that were inserted.
+        frames: u64,
+    },
+    /// The output device reported a failure.
+    DeviceLost {
+        /// Human-readable reason.
+        reason: String,
+    },
+    /// The engine could not continue with the current source.
+    Error {
+        /// Human-readable description.
+        message: String,
+    },
+}
+
+/// Engine configuration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EngineConfig {
+    /// Format the output device plays.
+    pub output: StreamFormat,
+    /// Capacity of the ring between the decode thread and the device, in frames.
+    pub ring_frames: usize,
+    /// Frames that must be queued before playback starts, in frames.
+    pub prebuffer_frames: usize,
+}
+
+impl EngineConfig {
+    /// Creates a configuration with defaults suited to interactive playback.
+    pub fn new(output: StreamFormat) -> Self {
+        Self {
+            output,
+            ring_frames: 16_384,
+            prebuffer_frames: 1_024,
+        }
+    }
+}
+
+/// State shared between the decode thread, the output callback and the engine handle.
+///
+/// Everything here is a single atomic: the real-time side never takes a lock.
+#[derive(Debug)]
+struct Shared {
+    paused: AtomicBool,
+    ready: AtomicBool,
+    active: AtomicBool,
+    epoch: AtomicU64,
+    ack_epoch: AtomicU64,
+    base_frames: AtomicU64,
+    frames_since_epoch: AtomicU64,
+    delay_frames: AtomicU64,
+    position_scale_bits: AtomicU64,
+    underrun_frames: AtomicU64,
+    volume_bits: AtomicU32,
+    pan_bits: AtomicU32,
+}
+
+impl Shared {
+    fn new() -> Self {
+        Self {
+            paused: AtomicBool::new(false),
+            ready: AtomicBool::new(false),
+            active: AtomicBool::new(false),
+            epoch: AtomicU64::new(0),
+            ack_epoch: AtomicU64::new(0),
+            base_frames: AtomicU64::new(0),
+            frames_since_epoch: AtomicU64::new(0),
+            delay_frames: AtomicU64::new(0),
+            position_scale_bits: AtomicU64::new(1.0_f64.to_bits()),
+            underrun_frames: AtomicU64::new(0),
+            volume_bits: AtomicU32::new(Volume::UNITY.get().to_bits()),
+            pan_bits: AtomicU32::new(Pan::CENTER.get().to_bits()),
+        }
+    }
+
+    fn volume(&self) -> f32 {
+        f32::from_bits(self.volume_bits.load(Ordering::Relaxed))
+    }
+
+    fn pan(&self) -> f32 {
+        f32::from_bits(self.pan_bits.load(Ordering::Relaxed))
+    }
+
+    /// Invalidates queued audio and rebases the position clock.
+    ///
+    /// The decode thread must not push audio until the output callback has acknowledged the
+    /// new epoch, which it does after draining the ring.
+    fn flush(&self, base_frames: u64) {
+        self.base_frames.store(base_frames, Ordering::Release);
+        self.ready.store(false, Ordering::Release);
+        self.epoch.fetch_add(1, Ordering::AcqRel);
+    }
+}
+
+/// Handle to a running audio engine.
+#[derive(Debug)]
+pub struct Engine {
+    shared: Arc<Shared>,
+    control: Sender<EngineCommand>,
+    events: Receiver<EngineEvent>,
+    thread: Option<JoinHandle<()>>,
+    output: StreamFormat,
+    description: String,
+    latency_frames: u64,
+}
+
+impl Engine {
+    /// Starts an engine that plays through `sink`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the device cannot be opened or the decode thread cannot start.
+    pub fn start(mut sink: Box<dyn OutputSink>, config: EngineConfig) -> Result<Self, AudioError> {
+        let channels = config.output.channels();
+        sink.open(SinkConfig {
+            sample_rate: config.output.sample_rate(),
+            channels,
+        })?;
+
+        let description = sink.description();
+        let latency_frames = sink.latency_frames();
+        let (producer, consumer) = audio_ring(config.ring_frames * usize::from(channels));
+        let shared = Arc::new(Shared::new());
+        let (control, control_rx) = bounded::<EngineCommand>(64);
+        let (event_tx, events) = bounded::<EngineEvent>(256);
+
+        let thread_shared = Arc::clone(&shared);
+        let thread = std::thread::Builder::new()
+            .name("wa-audio-decode".to_owned())
+            .spawn(move || {
+                decode_loop(
+                    sink,
+                    producer,
+                    consumer,
+                    thread_shared,
+                    control_rx,
+                    event_tx,
+                    config,
+                );
+            })
+            .map_err(|err| AudioError::Config(format!("cannot start the decode thread: {err}")))?;
+
+        Ok(Self {
+            shared,
+            control,
+            events,
+            thread: Some(thread),
+            output: config.output,
+            description,
+            latency_frames,
+        })
+    }
+
+    /// Format the engine plays.
+    pub const fn output_format(&self) -> StreamFormat {
+        self.output
+    }
+
+    /// Description of the output backend and device.
+    pub fn description(&self) -> &str {
+        &self.description
+    }
+
+    /// Latency reported by the output backend, in frames.
+    pub const fn latency_frames(&self) -> u64 {
+        self.latency_frames
+    }
+
+    /// Warm-up delay of the resampler for the current source, in output frames.
+    ///
+    /// Zero when the source rate already matches the output rate.
+    pub fn output_delay_frames(&self) -> u64 {
+        self.shared.delay_frames.load(Ordering::Relaxed)
+    }
+
+    /// Receiver for engine events.
+    pub fn events(&self) -> &Receiver<EngineEvent> {
+        &self.events
+    }
+
+    /// Replaces the current source.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the decoder's channel count cannot be converted, or when the
+    /// engine has stopped.
+    pub fn open(&self, decoder: Box<dyn Decoder>, start_frame: u64) -> Result<(), AudioError> {
+        ChannelMix::new(decoder.format().channels(), self.output.channels())?;
+        self.send(EngineCommand::Open {
+            decoder,
+            start_frame,
+        })
+    }
+
+    /// Seeks the current source to `frame`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the engine has stopped.
+    pub fn seek(&self, frame: u64) -> Result<(), AudioError> {
+        self.send(EngineCommand::Seek { frame })
+    }
+
+    /// Stops producing audio while keeping the output stream open.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the engine has stopped.
+    pub fn stop(&self) -> Result<(), AudioError> {
+        self.send(EngineCommand::Stop)
+    }
+
+    /// Pauses or resumes playback.
+    pub fn set_paused(&self, paused: bool) {
+        self.shared.paused.store(paused, Ordering::Release);
+    }
+
+    /// Returns `true` while playback is paused.
+    pub fn is_paused(&self) -> bool {
+        self.shared.paused.load(Ordering::Acquire)
+    }
+
+    /// Sets the output volume.
+    pub fn set_volume(&self, volume: Volume) {
+        self.shared
+            .volume_bits
+            .store(volume.get().to_bits(), Ordering::Relaxed);
+    }
+
+    /// Sets the stereo balance.
+    pub fn set_pan(&self, pan: Pan) {
+        self.shared
+            .pan_bits
+            .store(pan.get().to_bits(), Ordering::Relaxed);
+    }
+
+    /// Current playback position in frames of the source.
+    ///
+    /// The value is derived from the frames the device actually consumed: the resampler
+    /// delay is removed, the count is scaled from the output rate back to the source rate,
+    /// and the position the current source started from is added. Reading it while a seek
+    /// is in flight can briefly mix the old base with the new counter, which is why callers
+    /// treat it as a display value rather than an exact index.
+    pub fn position_frames(&self) -> u64 {
+        let base = self.shared.base_frames.load(Ordering::Acquire);
+        let played = self.shared.frames_since_epoch.load(Ordering::Acquire);
+        let delay = self.shared.delay_frames.load(Ordering::Relaxed);
+        let scale = f64::from_bits(self.shared.position_scale_bits.load(Ordering::Relaxed));
+
+        // Both operands are non-negative and bounded by the stream length.
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let advanced = (played.saturating_sub(delay) as f64 * scale) as u64;
+
+        base.saturating_add(advanced)
+    }
+
+    /// Stops the engine and releases the device.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the decode thread could not be joined.
+    pub fn shutdown(mut self) -> Result<(), AudioError> {
+        self.stop_thread()
+    }
+
+    fn send(&self, command: EngineCommand) -> Result<(), AudioError> {
+        self.control.send(command).map_err(|_| AudioError::Stopped)
+    }
+
+    fn stop_thread(&mut self) -> Result<(), AudioError> {
+        let _ = self.control.send(EngineCommand::Shutdown);
+        if let Some(thread) = self.thread.take() {
+            thread
+                .join()
+                .map_err(|_| AudioError::Config("the decode thread panicked".to_owned()))?;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Engine {
+    fn drop(&mut self) {
+        let _ = self.stop_thread();
+    }
+}
+
+/// The real-time side of the engine: reads the ring on the device callback thread.
+struct RingSource {
+    consumer: RingConsumer,
+    shared: Arc<Shared>,
+    channels: u16,
+    seen_epoch: u64,
+}
+
+impl AudioSource for RingSource {
+    fn channels(&self) -> u16 {
+        self.channels
+    }
+
+    fn fill(&mut self, out: &mut [f32]) -> usize {
+        let channels = usize::from(self.channels);
+
+        let epoch = self.shared.epoch.load(Ordering::Acquire);
+        if epoch != self.seen_epoch {
+            // A seek or a source change invalidated everything that is queued.
+            self.consumer.discard();
+            self.seen_epoch = epoch;
+            self.shared.frames_since_epoch.store(0, Ordering::Release);
+            self.shared.ack_epoch.store(epoch, Ordering::Release);
+        }
+
+        if self.shared.paused.load(Ordering::Acquire) || !self.shared.ready.load(Ordering::Acquire)
+        {
+            out.fill(0.0);
+            return 0;
+        }
+
+        let popped = self.consumer.pop(out);
+        out[popped..].fill(0.0);
+
+        let frames = popped / channels;
+        if frames > 0 {
+            self.shared
+                .frames_since_epoch
+                .fetch_add(frames as u64, Ordering::Release);
+        }
+
+        if popped < out.len() && self.shared.active.load(Ordering::Acquire) {
+            self.shared
+                .underrun_frames
+                .fetch_add(((out.len() - popped) / channels) as u64, Ordering::Relaxed);
+        }
+
+        frames
+    }
+}
+
+/// Sleeps briefly when the decode thread has nothing to do.
+fn idle() {
+    std::thread::sleep(IDLE_SLEEP);
+}
+
+/// State owned by the decode thread.
+struct DecodeThread {
+    sink: Box<dyn OutputSink>,
+    producer: RingProducer,
+    shared: Arc<Shared>,
+    control: Receiver<EngineCommand>,
+    events: Sender<EngineEvent>,
+    config: EngineConfig,
+    session: Option<Session>,
+    chunk: Vec<f32>,
+    reported_underruns: u64,
+}
+
+impl DecodeThread {
+    fn emit(&self, event: EngineEvent) {
+        let _ = self.events.try_send(event);
+    }
+
+    fn channels(&self) -> usize {
+        usize::from(self.config.output.channels())
+    }
+
+    /// Applies one command; returns `false` when the thread must stop.
+    fn handle_command(&mut self, command: EngineCommand) -> bool {
+        match command {
+            EngineCommand::Open {
+                decoder,
+                start_frame,
+            } => self.open(decoder, start_frame),
+            EngineCommand::Seek { frame } => self.seek(frame),
+            EngineCommand::Stop => {
+                self.session = None;
+                self.shared.active.store(false, Ordering::Release);
+                self.shared.flush(0);
+            }
+            EngineCommand::Shutdown => return false,
+        }
+        true
+    }
+
+    fn open(&mut self, decoder: Box<dyn Decoder>, start_frame: u64) {
+        match Session::new(decoder, self.config.output, start_frame) {
+            Ok(session) => {
+                let scale = f64::from(session.source_format().sample_rate())
+                    / f64::from(self.config.output.sample_rate());
+                self.shared
+                    .position_scale_bits
+                    .store(scale.to_bits(), Ordering::Relaxed);
+                self.shared
+                    .delay_frames
+                    .store(session.delay_frames(), Ordering::Relaxed);
+                self.shared.active.store(true, Ordering::Release);
+                self.shared.flush(start_frame);
+                self.session = Some(session);
+            }
+            Err(err) => {
+                self.emit(EngineEvent::Error {
+                    message: err.to_string(),
+                });
+                self.shared.active.store(false, Ordering::Release);
+                self.shared.flush(0);
+                self.session = None;
+            }
+        }
+    }
+
+    fn seek(&mut self, frame: u64) {
+        let Some(session) = self.session.as_mut() else {
+            return;
+        };
+
+        match session.seek(frame) {
+            Ok(position) => self.shared.flush(position),
+            Err(err) => {
+                self.emit(EngineEvent::Error {
+                    message: err.to_string(),
+                });
+                self.shared.active.store(false, Ordering::Release);
+                self.shared.flush(0);
+                self.session = None;
+            }
+        }
+    }
+
+    /// Turns device errors and underrun counters into events.
+    fn poll_device(&mut self) {
+        if let Some(err) = self.sink.take_error() {
+            self.emit(EngineEvent::DeviceLost {
+                reason: err.to_string(),
+            });
+        }
+
+        let underruns = self.shared.underrun_frames.load(Ordering::Relaxed);
+        if underruns > self.reported_underruns {
+            self.emit(EngineEvent::Underrun {
+                frames: underruns - self.reported_underruns,
+            });
+            self.reported_underruns = underruns;
+        }
+    }
+
+    /// Produces one chunk of audio when the ring has room and playback is active.
+    fn produce(&mut self) {
+        // Never push audio that a pending flush would discard.
+        if self.shared.ack_epoch.load(Ordering::Acquire) < self.shared.epoch.load(Ordering::Acquire)
+        {
+            idle();
+            return;
+        }
+
+        let channels = self.channels();
+        let free = self.producer.available();
+
+        let Some(session) = self.session.as_mut() else {
+            idle();
+            return;
+        };
+
+        if self.shared.paused.load(Ordering::Relaxed) {
+            idle();
+            return;
+        }
+        if free < channels {
+            idle();
+            return;
+        }
+
+        if !self.shared.ready.load(Ordering::Relaxed) {
+            let queued = self.producer.capacity() - free;
+            let prebuffer = self.config.prebuffer_frames * channels;
+            if queued >= prebuffer || session.is_finished() {
+                self.shared.ready.store(true, Ordering::Release);
+            }
+        }
+
+        let frames = (free / channels).min(DECODE_CHUNK_FRAMES);
+        let gain = Gain::new(self.shared.volume(), self.shared.pan());
+
+        match session.produce(&mut self.chunk[..frames * channels], gain) {
+            Ok(0) => {
+                self.emit(EngineEvent::SourceEnded);
+                self.shared.active.store(false, Ordering::Release);
+                self.session = None;
+            }
+            Ok(written) => {
+                self.producer.push(&self.chunk[..written * channels]);
+            }
+            Err(err) => {
+                self.emit(EngineEvent::Error {
+                    message: err.to_string(),
+                });
+                self.shared.active.store(false, Ordering::Release);
+                self.shared.flush(0);
+                self.session = None;
+            }
+        }
+    }
+
+    fn run(mut self, consumer: RingConsumer) {
+        let source = RingSource {
+            consumer,
+            shared: Arc::clone(&self.shared),
+            channels: self.config.output.channels(),
+            seen_epoch: 0,
+        };
+
+        if let Err(err) = self.sink.start(Box::new(source)) {
+            self.emit(EngineEvent::Error {
+                message: format!("cannot start audio output: {err}"),
+            });
+            return;
+        }
+
+        loop {
+            match self.control.try_recv() {
+                Ok(command) => {
+                    if !self.handle_command(command) {
+                        break;
+                    }
+                }
+                Err(TryRecvError::Empty) => {}
+                Err(TryRecvError::Disconnected) => break,
+            }
+
+            self.poll_device();
+            self.produce();
+        }
+
+        let _ = self.sink.stop();
+    }
+}
+
+/// Starts the decode thread.
+fn decode_loop(
+    sink: Box<dyn OutputSink>,
+    producer: RingProducer,
+    consumer: RingConsumer,
+    shared: Arc<Shared>,
+    control: Receiver<EngineCommand>,
+    events: Sender<EngineEvent>,
+    config: EngineConfig,
+) {
+    let channels = usize::from(config.output.channels());
+    DecodeThread {
+        sink,
+        producer,
+        shared,
+        control,
+        events,
+        config,
+        session: None,
+        chunk: vec![0.0_f32; DECODE_CHUNK_FRAMES * channels],
+        reported_underruns: 0,
+    }
+    .run(consumer);
+}

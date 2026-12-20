@@ -4,7 +4,7 @@
 //! pointing the three directory overrides at a temporary directory.
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 fn app(dir: &Path) -> Command {
@@ -27,6 +27,16 @@ fn stdout(output: &Output) -> String {
 
 fn stderr(output: &Output) -> String {
     String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+fn fixture(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/audio")
+        .join(name)
+}
+
+fn fixture_arg(name: &str) -> String {
+    fixture(name).to_string_lossy().into_owned()
 }
 
 #[test]
@@ -165,7 +175,7 @@ fn doctor_reports_paths_and_status() {
     assert!(text.contains("config file:"), "{text}");
     assert!(text.contains("defaults (no file yet)"), "{text}");
     assert!(text.contains("data dir:"), "{text}");
-    assert!(text.contains("audio output: not implemented"), "{text}");
+    assert!(text.contains("audio output:"), "{text}");
 }
 
 #[test]
@@ -203,4 +213,156 @@ fn log_level_flag_is_accepted() {
     let output = run(dir.path(), &["--log-level", "debug", "doctor"]);
 
     assert!(output.status.success(), "{}", stderr(&output));
+}
+
+#[test]
+fn probe_decodes_a_file_and_reports_it() {
+    let dir = tempfile::tempdir().expect("temp dir");
+
+    let output = run(
+        dir.path(),
+        &["probe", &fixture_arg("chirp_44100_stereo.wav")],
+    );
+
+    assert!(output.status.success(), "{}", stderr(&output));
+    let text = stdout(&output);
+    assert!(text.contains("container: "), "{text}");
+    assert!(text.contains("sample rate: 44100 Hz"), "{text}");
+    assert!(text.contains("channels: 2"), "{text}");
+    assert!(text.contains("frames: 44100"), "{text}");
+    assert!(text.contains("decoded frames: 44100"), "{text}");
+}
+
+#[test]
+fn probe_reports_where_a_seek_landed() {
+    let dir = tempfile::tempdir().expect("temp dir");
+
+    let output = run(
+        dir.path(),
+        &[
+            "probe",
+            &fixture_arg("chirp_44100_stereo.flac"),
+            "--seek",
+            "22050",
+        ],
+    );
+
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(
+        stdout(&output).contains("seek to 22050: landed at 22050"),
+        "{}",
+        stdout(&output)
+    );
+}
+
+#[test]
+fn probe_fails_on_undecodable_input() {
+    let dir = tempfile::tempdir().expect("temp dir");
+
+    let output = run(
+        dir.path(),
+        &["probe", &fixture_arg("malformed/garbage.bin")],
+    );
+
+    assert_eq!(output.status.code(), Some(5), "{}", stdout(&output));
+    assert!(stderr(&output).contains("error:"), "{}", stderr(&output));
+}
+
+#[test]
+fn probe_fails_on_a_missing_file() {
+    let dir = tempfile::tempdir().expect("temp dir");
+
+    let output = run(dir.path(), &["probe", "/definitely/not/here.flac"]);
+
+    assert_eq!(output.status.code(), Some(5), "{}", stdout(&output));
+}
+
+#[test]
+fn devices_command_succeeds_without_devices() {
+    let dir = tempfile::tempdir().expect("temp dir");
+
+    let output = run(dir.path(), &["devices"]);
+
+    assert!(output.status.success(), "{}", stderr(&output));
+}
+
+#[test]
+fn play_runs_through_a_null_sink() {
+    let dir = tempfile::tempdir().expect("temp dir");
+
+    let output = run(
+        dir.path(),
+        &[
+            "play",
+            "--null",
+            "--max-seconds",
+            "0.4",
+            &fixture_arg("chirp_44100_stereo.wav"),
+        ],
+    );
+
+    assert!(output.status.success(), "{}", stderr(&output));
+    let text = stdout(&output);
+    assert!(text.contains("playlist: 1 track(s)"), "{text}");
+    assert!(text.contains("track started:"), "{text}");
+    assert!(text.contains("time limit reached"), "{text}");
+}
+
+#[test]
+fn play_reports_unreadable_tracks() {
+    let dir = tempfile::tempdir().expect("temp dir");
+
+    let output = run(dir.path(), &["play", "--null", "/definitely/not/here.flac"]);
+
+    assert!(!output.status.success(), "{}", stdout(&output));
+    assert!(stderr(&output).contains("here.flac"), "{}", stderr(&output));
+}
+
+#[test]
+fn playlists_round_trip_through_the_command_line() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let playlist = dir.path().join("playlist.m3u");
+
+    let created = run(
+        dir.path(),
+        &[
+            "playlist",
+            "create",
+            &playlist.to_string_lossy(),
+            &fixture_arg("chirp_44100_stereo.wav"),
+            &fixture_arg("tone_48000_mono.wav"),
+        ],
+    );
+    assert!(created.status.success(), "{}", stderr(&created));
+    assert!(
+        stdout(&created).contains("wrote 2 track(s)"),
+        "{}",
+        stdout(&created)
+    );
+
+    let shown = run(
+        dir.path(),
+        &["playlist", "show", &playlist.to_string_lossy()],
+    );
+    assert!(shown.status.success(), "{}", stderr(&shown));
+    let text = stdout(&shown);
+    assert!(text.contains("2 track(s)"), "{text}");
+    assert!(text.contains("chirp_44100_stereo.wav"), "{text}");
+    assert!(text.contains("tone_48000_mono.wav"), "{text}");
+}
+
+#[test]
+fn playlist_show_rejects_unsupported_formats() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = dir.path().join("playlist.xspf");
+    fs::write(&path, "<playlist/>").expect("write");
+
+    let output = run(dir.path(), &["playlist", "show", &path.to_string_lossy()]);
+
+    assert_eq!(output.status.code(), Some(5), "{}", stdout(&output));
+    assert!(
+        stderr(&output).contains("not a supported playlist format"),
+        "{}",
+        stderr(&output)
+    );
 }
