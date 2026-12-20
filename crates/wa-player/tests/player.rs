@@ -524,3 +524,28 @@ fn processor_and_visualization_requests_reach_the_engine() {
     player.command(PlayerCommand::Stop).expect("stop");
     player.shutdown().expect("shutdown");
 }
+
+#[test]
+fn an_event_never_precedes_the_status_it_describes() {
+    let player = player();
+    add_and_play(&player, &[fixture("chirp_44100_stereo.wav")]);
+
+    player.command(PlayerCommand::Pause).expect("pause");
+    wait_for_event(&player, |event| {
+        matches!(
+            event,
+            PlayerEventKind::Core(PlayerEvent::StateChanged {
+                state: PlaybackState::Paused
+            })
+        )
+    });
+
+    assert_eq!(
+        player.status().state,
+        PlaybackState::Paused,
+        "the snapshot must already reflect the event that announced it"
+    );
+
+    player.command(PlayerCommand::Stop).expect("stop");
+    player.shutdown().expect("shutdown");
+}

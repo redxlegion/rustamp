@@ -366,6 +366,9 @@ struct Coordinator {
 
 impl Coordinator {
     fn emit(&self, event: PlayerEventKind) {
+        // Consumers react to an event by reading the status snapshot, so the snapshot
+        // must already reflect whatever the event describes.
+        self.publish();
         let _ = self.events.try_send(event);
     }
 
