@@ -366,3 +366,118 @@ fn playlist_show_rejects_unsupported_formats() {
         stderr(&output)
     );
 }
+
+#[test]
+fn library_scan_indexes_and_reports() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let db = dir.path().join("library.db");
+
+    let output = run(
+        dir.path(),
+        &[
+            "library",
+            "scan",
+            &fixture("").to_string_lossy(),
+            "--db",
+            &db.to_string_lossy(),
+        ],
+    );
+
+    assert!(output.status.success(), "{}", stderr(&output));
+    let text = stdout(&output);
+    assert!(text.contains("added"), "{text}");
+    assert!(text.contains("library: "), "{text}");
+    assert!(db.exists(), "the database must be created");
+}
+
+#[test]
+fn library_search_finds_indexed_tracks() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let db = dir.path().join("library.db");
+
+    let scanned = run(
+        dir.path(),
+        &[
+            "library",
+            "scan",
+            &fixture("").to_string_lossy(),
+            "--db",
+            &db.to_string_lossy(),
+        ],
+    );
+    assert!(scanned.status.success(), "{}", stderr(&scanned));
+
+    let output = run(
+        dir.path(),
+        &["library", "search", "Blue", "--db", &db.to_string_lossy()],
+    );
+
+    assert!(output.status.success(), "{}", stderr(&output));
+    let text = stdout(&output);
+    assert!(text.contains("result(s)"), "{text}");
+    assert!(text.contains("Blue Skies"), "{text}");
+}
+
+#[test]
+fn library_stats_reports_the_schema() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let db = dir.path().join("library.db");
+
+    let output = run(
+        dir.path(),
+        &["library", "stats", "--db", &db.to_string_lossy()],
+    );
+
+    assert!(output.status.success(), "{}", stderr(&output));
+    let text = stdout(&output);
+    assert!(text.contains("schema version: 2"), "{text}");
+    assert!(text.contains("tracks: 0"), "{text}");
+}
+
+#[test]
+fn winamp_ini_import_maps_and_preserves_settings() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let ini = dir.path().join("winamp.ini");
+    fs::write(
+        &ini,
+        "[Winamp]\nvolume=128\npan=-64\nshuffle=1\n\n[Other]\nkey=value\n",
+    )
+    .expect("write ini");
+
+    let preview = run(
+        dir.path(),
+        &["config", "import-winamp", &ini.to_string_lossy()],
+    );
+    assert!(preview.status.success(), "{}", stderr(&preview));
+    let text = stdout(&preview);
+    assert!(text.contains("Winamp.volume"), "{text}");
+    assert!(text.contains("Winamp.pan"), "{text}");
+    assert!(text.contains("preserved 2 key(s)"), "{text}");
+    assert!(text.contains("nothing was written"), "{text}");
+
+    let written = run(
+        dir.path(),
+        &["config", "import-winamp", &ini.to_string_lossy(), "--write"],
+    );
+    assert!(written.status.success(), "{}", stderr(&written));
+
+    let shown = run(dir.path(), &["config", "show"]);
+    let config = stdout(&shown);
+    assert!(config.contains("volume = 0.5019608"), "{config}");
+    assert!(config.contains("[legacy.Winamp]"), "{config}");
+    assert!(config.contains("shuffle = \"1\""), "{config}");
+    assert!(config.contains("[legacy.Other]"), "{config}");
+}
+
+#[test]
+fn winamp_ini_import_reports_missing_files() {
+    let dir = tempfile::tempdir().expect("temp dir");
+
+    let output = run(
+        dir.path(),
+        &["config", "import-winamp", "/definitely/not/here.ini"],
+    );
+
+    assert!(!output.status.success(), "{}", stdout(&output));
+    assert!(stderr(&output).contains("error:"), "{}", stderr(&output));
+}

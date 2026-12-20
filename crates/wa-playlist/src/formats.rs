@@ -255,6 +255,7 @@ mod tests {
     use super::{load, parse_m3u, parse_pls, save, write_m3u, write_pls};
     use crate::error::PlaylistError;
     use std::fs;
+    use std::path::Path as _Path;
     use std::path::{Path, PathBuf};
 
     #[test]
@@ -395,5 +396,4 @@ mod tests {
 
         assert!(matches!(load(&path), Err(PlaylistError::Malformed { .. })));
     }
-
 }

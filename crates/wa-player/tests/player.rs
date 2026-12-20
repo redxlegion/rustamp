@@ -283,3 +283,179 @@ fn playing_an_empty_playlist_reports_an_error() {
 
     player.shutdown().expect("shutdown");
 }
+
+fn wait_for_starts(player: &Player, count: usize) {
+    let deadline = Instant::now() + TIMEOUT;
+    let mut seen = 0;
+    while Instant::now() < deadline && seen < count {
+        if let Ok(event) = player.events().recv_timeout(Duration::from_millis(50))
+            && matches!(
+                event,
+                PlayerEventKind::Core(PlayerEvent::TrackStarted { .. })
+            )
+        {
+            seen += 1;
+        }
+    }
+    assert!(seen >= count, "expected {count} track starts, saw {seen}");
+}
+
+#[test]
+fn queued_tracks_play_before_the_rest_of_the_playlist() {
+    let player = player();
+    let queued = fixture("tone_48000_mono.wav");
+
+    player
+        .send(PlayerRequest::AddTracks {
+            paths: vec![fixture("chirp_44100_stereo.wav")],
+        })
+        .expect("add");
+    player
+        .send(PlayerRequest::Enqueue {
+            path: queued.clone(),
+        })
+        .expect("enqueue");
+    wait_for_event(&player, |event| {
+        matches!(event, PlayerEventKind::QueueChanged { length: 1 })
+    });
+    assert_eq!(player.status().queue_length, 1);
+
+    player.command(PlayerCommand::Play).expect("play");
+
+    wait_until("the queued track to play", || {
+        player.status().track_path.as_deref() == Some(queued.as_path())
+    });
+    assert_eq!(player.status().queue_length, 0);
+    assert_eq!(
+        player.status().current_index,
+        None,
+        "a queued track is not a playlist entry"
+    );
+
+    wait_until("playback to finish", || {
+        player.status().state == PlaybackState::Stopped
+    });
+    player.shutdown().expect("shutdown");
+}
+
+#[test]
+fn the_queue_can_be_cleared() {
+    let player = player();
+
+    player
+        .send(PlayerRequest::Enqueue {
+            path: fixture("tone_48000_mono.wav"),
+        })
+        .expect("enqueue");
+    player
+        .send(PlayerRequest::Enqueue {
+            path: fixture("chirp_44100_stereo.wav"),
+        })
+        .expect("enqueue");
+    wait_until("two queued tracks", || player.status().queue_length == 2);
+
+    player.send(PlayerRequest::ClearQueue).expect("clear");
+
+    wait_for_event(&player, |event| {
+        matches!(event, PlayerEventKind::QueueChanged { length: 0 })
+    });
+    assert_eq!(player.status().queue_length, 0);
+
+    player.shutdown().expect("shutdown");
+}
+
+#[test]
+fn repeat_one_replays_the_same_track() {
+    let player = player();
+    add_and_play(&player, &[fixture("chirp_44100_stereo.wav")]);
+    player
+        .send(PlayerRequest::SetRepeat {
+            mode: RepeatMode::One,
+        })
+        .expect("repeat");
+
+    wait_for_starts(&player, 2);
+
+    assert_eq!(player.status().repeat, RepeatMode::One);
+    player.command(PlayerCommand::Stop).expect("stop");
+    player.shutdown().expect("shutdown");
+}
+
+#[test]
+fn repeat_all_wraps_around() {
+    let player = player();
+    player
+        .send(PlayerRequest::AddTracks {
+            paths: vec![fixture("chirp_44100_stereo.wav")],
+        })
+        .expect("add");
+    player
+        .send(PlayerRequest::SetRepeat {
+            mode: RepeatMode::All,
+        })
+        .expect("repeat");
+    player.command(PlayerCommand::Play).expect("play");
+
+    wait_for_starts(&player, 2);
+
+    assert_eq!(player.status().repeat, RepeatMode::All);
+    player.command(PlayerCommand::Stop).expect("stop");
+    player.shutdown().expect("shutdown");
+}
+
+#[test]
+fn mode_changes_are_published() {
+    let player = player();
+
+    player
+        .send(PlayerRequest::SetRepeat {
+            mode: RepeatMode::All,
+        })
+        .expect("repeat");
+    wait_for_event(&player, |event| {
+        matches!(
+            event,
+            PlayerEventKind::ModeChanged {
+                repeat: RepeatMode::All,
+                shuffle: false
+            }
+        )
+    });
+
+    player
+        .send(PlayerRequest::SetShuffle { enabled: true })
+        .expect("shuffle");
+    wait_until("shuffle to be published", || player.status().shuffle);
+
+    player.shutdown().expect("shutdown");
+}
+
+#[test]
+fn shuffle_still_advances_through_the_playlist() {
+    let player = player();
+    player
+        .send(PlayerRequest::AddTracks {
+            paths: vec![
+                fixture("chirp_44100_stereo.wav"),
+                fixture("tone_48000_mono.wav"),
+            ],
+        })
+        .expect("add");
+    player
+        .send(PlayerRequest::SetShuffle { enabled: true })
+        .expect("shuffle");
+    player.command(PlayerCommand::Play).expect("play");
+    wait_for_starts(&player, 1);
+
+    player.command(PlayerCommand::Next).expect("next");
+    wait_for_starts(&player, 2);
+
+    let status = player.status();
+    assert!(
+        status.current_index.is_some(),
+        "shuffle must still play playlist entries"
+    );
+
+    player.command(PlayerCommand::Stop).expect("stop");
+    player.shutdown().expect("shutdown");
+}

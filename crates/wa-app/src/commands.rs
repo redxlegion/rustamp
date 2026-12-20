@@ -412,6 +412,147 @@ fn playlist_create(output: &Path, paths: &[PathBuf]) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Resolves the library database path.
+fn library_path(paths: &wa_config::Paths, db: Option<&Path>) -> PathBuf {
+    db.map_or_else(|| paths.library_db(), Path::to_path_buf)
+}
+
+/// Opens the library, creating the directory that holds it.
+fn open_library(
+    paths: &wa_config::Paths,
+    db: Option<&Path>,
+) -> anyhow::Result<wa_library::Library> {
+    let path = library_path(paths, db);
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("cannot create {}", parent.display()))?;
+    }
+    wa_library::Library::open(&path)
+        .with_context(|| format!("cannot open library {}", path.display()))
+}
+
+/// Indexes folders into the library.
+fn library_scan(
+    paths: &wa_config::Paths,
+    folders: &[PathBuf],
+    db: Option<&Path>,
+) -> anyhow::Result<()> {
+    let mut library = open_library(paths, db)?;
+
+    for folder in folders {
+        library
+            .add_folder(folder)
+            .with_context(|| format!("cannot record {}", folder.display()))?;
+        let report = library
+            .index_folder(folder)
+            .with_context(|| format!("cannot index {}", folder.display()))?;
+        println!(
+            "{}: scanned {}, added {}, updated {}, unchanged {}, removed {}, failed {}",
+            folder.display(),
+            report.scanned,
+            report.added,
+            report.updated,
+            report.unchanged,
+            report.removed,
+            report.failed
+        );
+    }
+
+    println!(
+        "library: {} track(s) in {}",
+        library.track_count().context("cannot count tracks")?,
+        library_path(paths, db).display()
+    );
+    Ok(())
+}
+
+/// Searches the library and prints the matches.
+fn library_search(
+    paths: &wa_config::Paths,
+    query: &str,
+    db: Option<&Path>,
+    limit: usize,
+) -> anyhow::Result<()> {
+    let library = open_library(paths, db)?;
+    let results = library
+        .search(query, limit)
+        .with_context(|| format!("search for {query:?} failed"))?;
+
+    println!("{} result(s)", results.len());
+    for track in results {
+        let title = track.title.as_deref().unwrap_or("-");
+        let artist = track.artist.as_deref().unwrap_or("-");
+        let album = track.album.as_deref().unwrap_or("-");
+        println!("{title} — {artist} — {album} ({})", track.path.display());
+    }
+    Ok(())
+}
+
+/// Prints library statistics.
+fn library_stats(paths: &wa_config::Paths, db: Option<&Path>) -> anyhow::Result<()> {
+    let library = open_library(paths, db)?;
+
+    println!("database: {}", library_path(paths, db).display());
+    println!(
+        "schema version: {}",
+        library
+            .schema_version()
+            .context("cannot read the schema version")?
+    );
+    println!(
+        "full-text search: {}",
+        if library.has_full_text_search() {
+            "yes"
+        } else {
+            "no"
+        }
+    );
+    println!(
+        "tracks: {}",
+        library.track_count().context("cannot count tracks")?
+    );
+    println!(
+        "artwork: {}",
+        library.artwork_count().context("cannot count artwork")?
+    );
+    println!(
+        "folders: {}",
+        library.folders().context("cannot list folders")?.len()
+    );
+    Ok(())
+}
+
+/// Imports settings from a `winamp.ini` file.
+fn import_winamp(
+    config_path: &Path,
+    loaded: &wa_config::Loaded,
+    ini: &Path,
+    write: bool,
+) -> anyhow::Result<()> {
+    let mut file = loaded.file.clone();
+    let report = wa_config::import(ini, &mut file)
+        .with_context(|| format!("cannot import {}", ini.display()))?;
+
+    println!(
+        "mapped {} key(s): {}",
+        report.mapped.len(),
+        report.mapped.join(", ")
+    );
+    println!("preserved {} key(s) under [legacy]", report.preserved);
+
+    if write {
+        wa_config::save(config_path, &file)
+            .with_context(|| format!("cannot write {}", config_path.display()))?;
+        println!("wrote {}", config_path.display());
+    } else {
+        println!("nothing was written; pass --write to save the imported settings");
+    }
+
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::{ControlAction, parse_control};

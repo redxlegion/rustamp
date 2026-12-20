@@ -17,7 +17,9 @@ pub enum PlaylistError {
     },
 
     /// The file format is not supported.
-    #[error("{path} is not a supported playlist format (supported: m3u, m3u8, pls)")]
+    #[error(
+        "{path} is not a supported playlist format (supported: m3u, m3u8, pls, xspf, b4s, wpl, asx)"
+    )]
     UnsupportedFormat {
         /// Path that could not be parsed.
         path: PathBuf,

@@ -1,0 +1,389 @@
+//! Tag, artwork and audio-property reading.
+//!
+//! One implementation covers every tag format the pure-Rust stack supports (ID3v1/ID3v2,
+//! APEv2, Vorbis comments, MP4 `ilst`, RIFF INFO) through `lofty`
+//! ([ADR-0006](../../../docs/architecture/adr/0006-metadata-lofty.md)).
+//!
+//! Normalisation rules are ours, not lofty's: values are trimmed, empty values are
+//! dropped, multi-value fields keep their order, and items the schema does not model are
+//! preserved in [`Tags::extra`] so nothing is silently lost. Writing tags is not part of
+//! this milestone.
+
+#![forbid(unsafe_code)]
+
+use lofty::file::{AudioFile, TaggedFileExt};
+use lofty::picture::PictureType;
+use lofty::tag::{ItemKey, ItemValue, Tag};
+use std::collections::BTreeMap;
+use std::fs::File;
+use std::io::BufReader;
+use std::path::{Path, PathBuf};
+use thiserror::Error;
+
+/// Failure to read metadata from a file.
+#[derive(Debug, Error)]
+pub enum MetadataError {
+    /// The file could not be opened.
+    #[error("cannot open {path}: {source}")]
+    Io {
+        /// File that could not be opened.
+        path: PathBuf,
+        /// Underlying I/O error.
+        #[source]
+        source: std::io::Error,
+    },
+
+    /// The file has no readable metadata.
+    #[error("{path} has no readable metadata: {reason}")]
+    Parse {
+        /// File that could not be parsed.
+        path: PathBuf,
+        /// Why parsing failed.
+        reason: String,
+    },
+}
+
+/// Normalised tag values.
+///
+/// Every field is optional or a list: a file may carry no tags at all, and a tag format
+/// may express a field we do not model, in which case it appears in [`Tags::extra`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Tags {
+    /// Track title.
+    pub title: Option<String>,
+    /// Track artists, in the order the file lists them.
+    pub artists: Vec<String>,
+    /// Album title.
+    pub album: Option<String>,
+    /// Album artist.
+    pub album_artist: Option<String>,
+    /// Genres, in the order the file lists them.
+    pub genres: Vec<String>,
+    /// Release year.
+    pub year: Option<u32>,
+    /// Track number within the album.
+    pub track_number: Option<u32>,
+    /// Number of tracks on the album, when the file states it.
+    pub track_total: Option<u32>,
+    /// Disc number within the release.
+    pub disc_number: Option<u32>,
+    /// Number of discs, when the file states it.
+    pub disc_total: Option<u32>,
+    /// Free-form comment.
+    pub comment: Option<String>,
+    /// Composer.
+    pub composer: Option<String>,
+    /// International Standard Recording Code.
+    pub isrc: Option<String>,
+    /// Items the schema does not model, keyed by lofty's item-key name.
+    pub extra: BTreeMap<String, Vec<String>>,
+}
+
+impl Tags {
+    /// Returns `true` when the file carried no tags at all.
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// What an embedded picture represents.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArtworkKind {
+    /// Front cover.
+    FrontCover,
+    /// Back cover.
+    BackCover,
+    /// Any other picture type.
+    Other,
+}
+
+/// An embedded picture.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Artwork {
+    /// What the picture represents.
+    pub kind: ArtworkKind,
+    /// MIME type inferred from the image data.
+    pub mime: String,
+    /// Raw image bytes.
+    pub data: Vec<u8>,
+}
+
+/// Audio properties reported by the container.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AudioProperties {
+    /// Duration in milliseconds.
+    pub duration_ms: Option<u64>,
+    /// Sample rate in hertz.
+    pub sample_rate: Option<u32>,
+    /// Channel count.
+    pub channels: Option<u16>,
+    /// Bitrate in kilobits per second.
+    pub bitrate: Option<u32>,
+}
+
+/// Everything the metadata layer reads from one file.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FileMetadata {
+    /// Normalised tags.
+    pub tags: Tags,
+    /// Embedded pictures.
+    pub artwork: Vec<Artwork>,
+    /// Audio properties.
+    pub properties: AudioProperties,
+    /// Container format reported by the file, for example `Flac` or `Mpeg`.
+    pub container: Option<String>,
+}
+
+/// Reads tags, artwork and audio properties from `path` in one pass.
+///
+/// # Errors
+///
+/// Returns an error when the file cannot be opened or carries no readable metadata.
+pub fn read(path: &Path) -> Result<FileMetadata, MetadataError> {
+    let file = File::open(path).map_err(|source| MetadataError::Io {
+        path: path.to_path_buf(),
+        source,
+    })?;
+
+    let tagged = lofty::probe::Probe::new(BufReader::new(file))
+        .guess_file_type()
+        .map_err(|err| MetadataError::Parse {
+            path: path.to_path_buf(),
+            reason: err.to_string(),
+        })?
+        .read()
+        .map_err(|err| MetadataError::Parse {
+            path: path.to_path_buf(),
+            reason: err.to_string(),
+        })?;
+
+    let tag = tagged.primary_tag().or_else(|| tagged.first_tag());
+
+    Ok(FileMetadata {
+        tags: tag.map(extract_tags).unwrap_or_default(),
+        artwork: tag.map(extract_artwork).unwrap_or_default(),
+        properties: extract_properties(tagged.properties()),
+        container: Some(format!("{:?}", tagged.file_type())),
+    })
+}
+
+/// Reads only the tags of `path`.
+///
+/// # Errors
+///
+/// Returns an error when the file cannot be opened or carries no readable metadata.
+pub fn read_tags(path: &Path) -> Result<Tags, MetadataError> {
+    read(path).map(|metadata| metadata.tags)
+}
+
+/// Reads only the embedded pictures of `path`.
+///
+/// # Errors
+///
+/// Returns an error when the file cannot be opened or carries no readable metadata.
+pub fn read_artwork(path: &Path) -> Result<Vec<Artwork>, MetadataError> {
+    read(path).map(|metadata| metadata.artwork)
+}
+
+/// Item keys the schema models; everything else is preserved in [`Tags::extra`].
+const KNOWN_KEYS: [ItemKey; 16] = [
+    ItemKey::TrackTitle,
+    ItemKey::TrackArtist,
+    ItemKey::AlbumTitle,
+    ItemKey::AlbumArtist,
+    ItemKey::Genre,
+    ItemKey::Year,
+    ItemKey::RecordingDate,
+    ItemKey::TrackNumber,
+    ItemKey::TrackTotal,
+    ItemKey::DiscNumber,
+    ItemKey::DiscTotal,
+    ItemKey::Comment,
+    ItemKey::Description,
+    ItemKey::Composer,
+    ItemKey::Isrc,
+    ItemKey::AlbumTitleSortOrder,
+];
+
+fn extract_tags(tag: &Tag) -> Tags {
+    let (track_number, track_total) = number_pair(tag, ItemKey::TrackNumber, ItemKey::TrackTotal);
+    let (disc_number, disc_total) = number_pair(tag, ItemKey::DiscNumber, ItemKey::DiscTotal);
+
+    Tags {
+        title: single(tag, ItemKey::TrackTitle),
+        artists: strings(tag, ItemKey::TrackArtist),
+        album: single(tag, ItemKey::AlbumTitle),
+        album_artist: single(tag, ItemKey::AlbumArtist),
+        genres: strings(tag, ItemKey::Genre),
+        year: year(tag),
+        track_number,
+        track_total,
+        disc_number,
+        disc_total,
+        // Vorbis-comment containers store the comment as `DESCRIPTION`.
+        comment: single(tag, ItemKey::Comment).or_else(|| single(tag, ItemKey::Description)),
+        composer: single(tag, ItemKey::Composer),
+        isrc: single(tag, ItemKey::Isrc),
+        extra: extras(tag),
+    }
+}
+
+fn extract_artwork(tag: &Tag) -> Vec<Artwork> {
+    tag.pictures()
+        .iter()
+        .map(|picture| Artwork {
+            kind: match picture.pic_type() {
+                PictureType::CoverFront => ArtworkKind::FrontCover,
+                PictureType::CoverBack => ArtworkKind::BackCover,
+                _ => ArtworkKind::Other,
+            },
+            mime: sniff_mime(picture.data()).to_owned(),
+            data: picture.data().to_vec(),
+        })
+        .collect()
+}
+
+fn extract_properties(properties: &lofty::properties::FileProperties) -> AudioProperties {
+    // Durations are bounded by file length, so narrowing milliseconds to u64 is safe.
+    #[allow(clippy::cast_possible_truncation)]
+    let duration_ms = properties.duration().as_millis() as u64;
+
+    AudioProperties {
+        duration_ms: Some(duration_ms),
+        sample_rate: properties.sample_rate(),
+        channels: properties.channels().map(u16::from),
+        // Some containers report an unknown bitrate as zero.
+        bitrate: properties
+            .audio_bitrate()
+            .or_else(|| properties.overall_bitrate())
+            .filter(|bitrate| *bitrate > 0),
+    }
+}
+
+/// Trimmed, non-empty values for `key`, in file order.
+fn strings(tag: &Tag, key: ItemKey) -> Vec<String> {
+    tag.get_strings(key)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+fn single(tag: &Tag, key: ItemKey) -> Option<String> {
+    strings(tag, key).into_iter().next()
+}
+
+/// Reads a number and its total.
+///
+/// Formats differ: ID3v2 and MP4 expose the total as its own item, while RIFF INFO stores
+/// `3/12` in a single field. Both are accepted.
+fn number_pair(tag: &Tag, number_key: ItemKey, total_key: ItemKey) -> (Option<u32>, Option<u32>) {
+    let Some(raw) = single(tag, number_key) else {
+        return (None, None);
+    };
+
+    let mut parts = raw.split('/');
+    let number = parts.next().and_then(parse_u32);
+    let total = parts
+        .next()
+        .and_then(parse_u32)
+        .or_else(|| single(tag, total_key).and_then(|value| parse_u32(&value)));
+    (number, total)
+}
+
+fn parse_u32(value: &str) -> Option<u32> {
+    let digits: String = value
+        .trim()
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect();
+    digits.parse().ok()
+}
+
+/// Extracts a four-digit year from a year or date field.
+fn year(tag: &Tag) -> Option<u32> {
+    for key in [ItemKey::Year, ItemKey::RecordingDate] {
+        let Some(value) = single(tag, key) else {
+            continue;
+        };
+        let digits: String = value.chars().take_while(char::is_ascii_digit).collect();
+        if digits.len() >= 4 {
+            return digits[..4].parse().ok();
+        }
+        if let Ok(parsed) = digits.parse::<u32>() {
+            return Some(parsed);
+        }
+    }
+    None
+}
+
+/// Collects items the schema does not model, keyed by lofty's item-key name.
+fn extras(tag: &Tag) -> BTreeMap<String, Vec<String>> {
+    let mut extra: BTreeMap<String, Vec<String>> = BTreeMap::new();
+
+    for item in tag.items() {
+        let key = item.key();
+        if KNOWN_KEYS.contains(&key) {
+            continue;
+        }
+
+        let name = format!("{key:?}");
+        match item.value() {
+            ItemValue::Text(text) | ItemValue::Locator(text) => {
+                let text = text.trim();
+                if !text.is_empty() {
+                    extra.entry(name).or_default().push(text.to_owned());
+                }
+            }
+            ItemValue::Binary(data) => {
+                extra
+                    .entry(name)
+                    .or_default()
+                    .push(format!("<{} bytes>", data.len()));
+            }
+        }
+    }
+
+    extra
+}
+
+/// Infers an image MIME type from its magic bytes.
+fn sniff_mime(data: &[u8]) -> &'static str {
+    if data.starts_with(&[0x89, b'P', b'N', b'G']) {
+        "image/png"
+    } else if data.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        "image/jpeg"
+    } else if data.starts_with(b"GIF8") {
+        "image/gif"
+    } else if data.starts_with(b"BM") {
+        "image/bmp"
+    } else {
+        "application/octet-stream"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Tags, sniff_mime};
+
+    #[test]
+    fn mime_types_are_inferred_from_magic_bytes() {
+        assert_eq!(sniff_mime(&[0x89, b'P', b'N', b'G', 0x0D]), "image/png");
+        assert_eq!(sniff_mime(&[0xFF, 0xD8, 0xFF, 0xE0]), "image/jpeg");
+        assert_eq!(sniff_mime(b"GIF89a"), "image/gif");
+        assert_eq!(sniff_mime(b"BM\x00\x00"), "image/bmp");
+        assert_eq!(sniff_mime(b"not an image"), "application/octet-stream");
+        assert_eq!(sniff_mime(&[]), "application/octet-stream");
+    }
+
+    #[test]
+    fn empty_tags_report_themselves_as_empty() {
+        assert!(Tags::default().is_empty());
+
+        let tags = Tags {
+            title: Some("x".to_owned()),
+            ..Tags::default()
+        };
+        assert!(!tags.is_empty());
+    }
+}

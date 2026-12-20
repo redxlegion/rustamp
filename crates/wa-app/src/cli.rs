@@ -245,6 +245,52 @@ mod tests {
     }
 
     #[test]
+    fn library_subcommands_parse() {
+        let cli = Cli::try_parse_from([
+            "winamp-rs",
+            "library",
+            "scan",
+            "/music",
+            "--db",
+            "/tmp/l.db",
+        ])
+        .expect("parse");
+        assert!(matches!(
+            cli.command,
+            Command::Library {
+                action: LibraryAction::Scan { .. }
+            }
+        ));
+
+        let cli = Cli::try_parse_from(["winamp-rs", "library", "search", "blue", "--limit", "5"])
+            .expect("parse");
+        assert!(matches!(
+            cli.command,
+            Command::Library {
+                action: LibraryAction::Search { limit: 5, .. }
+            }
+        ));
+    }
+
+    #[test]
+    fn config_import_parses() {
+        let cli = Cli::try_parse_from([
+            "winamp-rs",
+            "config",
+            "import-winamp",
+            "winamp.ini",
+            "--write",
+        ])
+        .expect("parse");
+        assert!(matches!(
+            cli.command,
+            Command::Config {
+                action: ConfigAction::ImportWinamp { write: true, .. }
+            }
+        ));
+    }
+
+    #[test]
     fn missing_subcommand_is_a_usage_error() {
         let err = Cli::try_parse_from(["winamp-rs"]).expect_err("must fail");
         assert_eq!(
