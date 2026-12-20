@@ -361,7 +361,8 @@ fn the_queue_can_be_cleared() {
     wait_for_event(&player, |event| {
         matches!(event, PlayerEventKind::QueueChanged { length: 0 })
     });
-    assert_eq!(player.status().queue_length, 0);
+    // The event is published before the status snapshot, so wait for the snapshot.
+    wait_until("the queue to empty", || player.status().queue_length == 0);
 
     player.shutdown().expect("shutdown");
 }
@@ -422,6 +423,9 @@ fn mode_changes_are_published() {
                 shuffle: false
             }
         )
+    });
+    wait_until("the repeat mode to be published", || {
+        player.status().repeat == RepeatMode::All
     });
 
     player
