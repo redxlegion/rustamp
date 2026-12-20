@@ -8,6 +8,7 @@
 #![forbid(unsafe_code)]
 
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, bounded};
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -18,6 +19,18 @@ use wa_codec::open as open_decoder;
 use wa_core::time::{duration_to_frames, frames_to_duration};
 use wa_core::{Pan, PlaybackState, PlayerCommand, PlayerEvent, StreamFormat, TrackId, Volume};
 use wa_playlist::{Playlist, PlaylistError};
+
+/// How playback repeats once the playlist is exhausted.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum RepeatMode {
+    /// Stop at the end of the playlist.
+    #[default]
+    Off,
+    /// Play the current track again.
+    One,
+    /// Start over from the first track.
+    All,
+}
 
 /// How often the coordinator refreshes the published status.
 const STATUS_INTERVAL: Duration = Duration::from_millis(50);
@@ -67,6 +80,23 @@ pub enum PlayerRequest {
     },
     /// Remove every track.
     ClearPlaylist,
+    /// Append a track to the play queue, which plays before the rest of the playlist.
+    Enqueue {
+        /// File to queue.
+        path: PathBuf,
+    },
+    /// Empty the play queue.
+    ClearQueue,
+    /// Set the repeat mode.
+    SetRepeat {
+        /// Requested mode.
+        mode: RepeatMode,
+    },
+    /// Enable or disable shuffle.
+    SetShuffle {
+        /// Whether shuffle is on.
+        enabled: bool,
+    },
     /// Stop the player and release the audio device.
     Shutdown,
 }
@@ -80,6 +110,18 @@ pub enum PlayerEventKind {
     PlaylistChanged {
         /// Number of entries after the change.
         length: usize,
+    },
+    /// The play queue changed.
+    QueueChanged {
+        /// Number of queued tracks.
+        length: usize,
+    },
+    /// Repeat or shuffle changed.
+    ModeChanged {
+        /// Current repeat mode.
+        repeat: RepeatMode,
+        /// Whether shuffle is on.
+        shuffle: bool,
     },
     /// The player stopped and will accept no further requests.
     Stopped,
@@ -102,6 +144,12 @@ pub struct PlayerStatus {
     pub current_index: Option<usize>,
     /// Number of playlist entries.
     pub playlist_length: usize,
+    /// Number of tracks waiting in the play queue.
+    pub queue_length: usize,
+    /// Current repeat mode.
+    pub repeat: RepeatMode,
+    /// Whether shuffle is enabled.
+    pub shuffle: bool,
     /// Output volume.
     pub volume: Volume,
     /// Stereo balance.
@@ -146,6 +194,9 @@ impl Player {
             track_path: None,
             current_index: None,
             playlist_length: 0,
+            queue_length: 0,
+            repeat: RepeatMode::Off,
+            shuffle: false,
             volume: Volume::UNITY,
             pan: Pan::CENTER,
             output,
@@ -236,8 +287,18 @@ impl Drop for Player {
 struct Coordinator {
     engine: Engine,
     playlist: Playlist,
+    queue: VecDeque<PathBuf>,
+    ids: wa_core::IdGen,
+    /// Index of the playing track within the playlist; `None` for queued tracks.
     current: Option<usize>,
+    /// Identifier of the playing track, whatever its origin.
+    current_id: Option<TrackId>,
+    /// Path of the playing track.
+    current_path: Option<PathBuf>,
     state: PlaybackState,
+    repeat: RepeatMode,
+    shuffle: bool,
+    random_state: u64,
     volume: Volume,
     pan: Pan,
     current_rate: u32,
@@ -271,6 +332,8 @@ impl Coordinator {
         self.emit_core(PlayerEvent::Error { message });
         let _ = self.engine.stop();
         self.current = None;
+        self.current_id = None;
+        self.current_path = None;
         self.duration_frames = None;
         self.state = PlaybackState::Stopped;
         self.emit_core(PlayerEvent::StateChanged {
@@ -283,15 +346,17 @@ impl Coordinator {
         let duration = self
             .duration_frames
             .map(|frames| frames_to_duration(frames, self.current_rate));
-        let track = self.current.and_then(|index| self.playlist.get(index));
         let mut guard = self.status.lock().expect("player status mutex poisoned");
         guard.state = self.state;
         guard.position = position;
         guard.duration = duration;
-        guard.track = track.map(|entry| entry.id);
-        guard.track_path = track.map(|entry| entry.path.clone());
+        guard.track = self.current_id;
+        self.current_path.clone_into(&mut guard.track_path);
         guard.current_index = self.current;
         guard.playlist_length = self.playlist.len();
+        guard.queue_length = self.queue.len();
+        guard.repeat = self.repeat;
+        guard.shuffle = self.shuffle;
         guard.volume = self.volume;
         guard.pan = self.pan;
         self.engine
@@ -299,6 +364,14 @@ impl Coordinator {
             .clone_into(&mut guard.output_description);
     }
 
+    fn emit_mode(&self) {
+        self.emit(PlayerEventKind::ModeChanged {
+            repeat: self.repeat,
+            shuffle: self.shuffle,
+        });
+    }
+
+    /// Starts the playlist entry at `index`.
     fn start_track(&mut self, index: usize) {
         let Some(entry) = self.playlist.get(index) else {
             return;
@@ -306,6 +379,21 @@ impl Coordinator {
         let id = entry.id;
         let path = entry.path.clone();
 
+        if self.start_source(path, id) {
+            self.current = Some(index);
+        }
+    }
+
+    /// Starts a track that is not part of the playlist.
+    fn start_path(&mut self, path: PathBuf) {
+        let id = self.ids.next_track();
+        if self.start_source(path, id) {
+            self.current = None;
+        }
+    }
+
+    /// Opens `path` and hands it to the engine; returns whether playback started.
+    fn start_source(&mut self, path: PathBuf, id: TrackId) -> bool {
         match open_decoder(&path) {
             Ok(decoder) => {
                 let format = decoder.format();
@@ -313,61 +401,112 @@ impl Coordinator {
                 self.duration_frames = format.frames();
                 match self.engine.open(decoder, 0) {
                     Ok(()) => {
-                        self.current = Some(index);
+                        self.current_id = Some(id);
+                        self.current_path = Some(path);
                         self.set_state(PlaybackState::Playing);
                         self.emit_core(PlayerEvent::TrackStarted { track: id });
+                        true
                     }
-                    Err(err) => self.fail(err.to_string()),
+                    Err(err) => {
+                        self.fail(err.to_string());
+                        false
+                    }
                 }
             }
-            Err(err) => self.fail(err.to_string()),
+            Err(err) => {
+                self.fail(err.to_string());
+                false
+            }
         }
+    }
+
+    /// Picks the next playlist index, honouring shuffle and repeat.
+    fn next_playlist_index(&mut self) -> Option<usize> {
+        let len = self.playlist.len();
+        if len == 0 {
+            return None;
+        }
+
+        if self.shuffle {
+            let mut candidate = self.random_index(len);
+            if len > 1 && Some(candidate) == self.current {
+                candidate = (candidate + 1) % len;
+            }
+            return Some(candidate);
+        }
+
+        match self.current {
+            Some(index) if index + 1 < len => Some(index + 1),
+            Some(_) if self.repeat == RepeatMode::All => Some(0),
+            Some(_) => None,
+            None => Some(0),
+        }
+    }
+
+    fn random_index(&mut self, len: usize) -> usize {
+        // xorshift64: small, fast and good enough to avoid repeating the same track.
+        self.random_state ^= self.random_state << 13;
+        self.random_state ^= self.random_state >> 7;
+        self.random_state ^= self.random_state << 17;
+
+        let span = u64::try_from(len).unwrap_or(1).max(1);
+        usize::try_from(self.random_state % span).unwrap_or(0)
+    }
+
+    /// Starts the queued track, or the next playlist track, or stops.
+    fn start_next(&mut self) {
+        if let Some(path) = self.queue.pop_front() {
+            self.emit(PlayerEventKind::QueueChanged {
+                length: self.queue.len(),
+            });
+            self.start_path(path);
+            return;
+        }
+
+        match self.next_playlist_index() {
+            Some(index) => self.start_track(index),
+            None => self.stop(),
+        }
+    }
+
+    fn start_previous(&mut self) {
+        let len = self.playlist.len();
+        if len == 0 {
+            return;
+        }
+
+        let previous = match self.current {
+            Some(index) if index > 0 => index - 1,
+            Some(_) if self.repeat == RepeatMode::All => len - 1,
+            Some(index) => index,
+            None => 0,
+        };
+        self.start_track(previous);
     }
 
     fn stop(&mut self) {
         let _ = self.engine.stop();
         self.current = None;
+        self.current_id = None;
+        self.current_path = None;
         self.duration_frames = None;
         self.set_state(PlaybackState::Stopped);
     }
 
-    /// Moves to the next or previous track, stopping at either end of the playlist.
-    fn advance(&mut self, forward: bool) {
-        let Some(current) = self.current else {
-            if !self.playlist.is_empty() {
-                self.start_track(0);
-            }
-            return;
-        };
-
-        let target = if forward {
-            current.checked_add(1)
-        } else {
-            current.checked_sub(1)
-        };
-
-        match target {
-            Some(index) if index < self.playlist.len() => self.start_track(index),
-            _ => self.stop(),
-        }
-    }
-
     fn handle_command(&mut self, command: &PlayerCommand) {
         match command {
-            PlayerCommand::Play => match (self.current, self.state) {
-                (Some(_), PlaybackState::Paused) => {
+            PlayerCommand::Play => {
+                if self.state == PlaybackState::Paused {
                     self.engine.set_paused(false);
                     self.set_state(PlaybackState::Playing);
+                } else if let Some(index) = self.current {
+                    self.start_track(index);
+                } else if self.queue.is_empty() && self.playlist.is_empty() {
+                    self.fail("the playlist is empty".to_owned());
+                } else {
+                    self.start_next();
                 }
-                (Some(index), _) => self.start_track(index),
-                (None, _) => {
-                    if self.playlist.is_empty() {
-                        self.fail("the playlist is empty".to_owned());
-                    } else {
-                        self.start_track(0);
-                    }
-                }
-            },
+            }
             PlayerCommand::Pause => {
                 if self.state == PlaybackState::Playing {
                     self.engine.set_paused(true);
@@ -376,7 +515,7 @@ impl Coordinator {
             }
             PlayerCommand::Stop => self.stop(),
             PlayerCommand::Seek { position } => {
-                if self.current.is_some() {
+                if self.current_id.is_some() {
                     let frame = duration_to_frames(*position, self.current_rate);
                     if let Err(err) = self.engine.seek(frame) {
                         self.emit_core(PlayerEvent::Error {
@@ -385,8 +524,8 @@ impl Coordinator {
                     }
                 }
             }
-            PlayerCommand::Next => self.advance(true),
-            PlayerCommand::Previous => self.advance(false),
+            PlayerCommand::Next => self.start_next(),
+            PlayerCommand::Previous => self.start_previous(),
             PlayerCommand::PlayTrack { track } => match self.playlist.index_of(*track) {
                 Some(index) => self.start_track(index),
                 None => self.fail(format!("track {track} is not in the playlist")),
@@ -439,6 +578,24 @@ impl Coordinator {
                 self.playlist.clear();
                 self.emit(PlayerEventKind::PlaylistChanged { length: 0 });
             }
+            PlayerRequest::Enqueue { path } => {
+                self.queue.push_back(path.clone());
+                self.emit(PlayerEventKind::QueueChanged {
+                    length: self.queue.len(),
+                });
+            }
+            PlayerRequest::ClearQueue => {
+                self.queue.clear();
+                self.emit(PlayerEventKind::QueueChanged { length: 0 });
+            }
+            PlayerRequest::SetRepeat { mode } => {
+                self.repeat = *mode;
+                self.emit_mode();
+            }
+            PlayerRequest::SetShuffle { enabled } => {
+                self.shuffle = *enabled;
+                self.emit_mode();
+            }
             PlayerRequest::Shutdown => return false,
         }
         true
@@ -447,18 +604,18 @@ impl Coordinator {
     fn handle_engine_event(&mut self, event: EngineEvent) {
         match event {
             EngineEvent::SourceEnded => {
-                if let Some(index) = self.current {
-                    let track = self.playlist.get(index).map(|entry| entry.id);
-                    if let Some(track) = track {
-                        self.emit_core(PlayerEvent::TrackEnded { track });
-                    }
+                if let Some(track) = self.current_id {
+                    self.emit_core(PlayerEvent::TrackEnded { track });
                 }
-                let next = self.current.map_or(0, |index| index + 1);
-                if next < self.playlist.len() {
-                    self.start_track(next);
-                } else {
-                    self.stop();
+
+                if self.queue.is_empty()
+                    && self.repeat == RepeatMode::One
+                    && let Some(index) = self.current
+                {
+                    self.start_track(index);
+                    return;
                 }
+                self.start_next();
             }
             EngineEvent::Underrun { frames } => self.emit_core(PlayerEvent::Underrun { frames }),
             EngineEvent::DeviceLost { reason } => {
@@ -500,11 +657,25 @@ fn coordinate(
         }
     };
 
+    let seed = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0x9E37_79B9_7F4A_7C15, |elapsed| {
+            u64::try_from(elapsed.as_nanos()).unwrap_or(u64::MAX)
+        })
+        | 1;
+
     let mut coordinator = Coordinator {
         engine,
         playlist: Playlist::new(),
+        queue: VecDeque::new(),
+        ids: wa_core::IdGen::new(),
         current: None,
+        current_id: None,
+        current_path: None,
         state: PlaybackState::Stopped,
+        repeat: RepeatMode::Off,
+        shuffle: false,
+        random_state: seed,
         volume: Volume::UNITY,
         pan: Pan::CENTER,
         current_rate: output.sample_rate(),

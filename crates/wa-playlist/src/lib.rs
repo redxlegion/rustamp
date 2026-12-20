@@ -10,7 +10,8 @@
 mod error;
 mod formats;
 mod playlist;
+mod xml;
 
 pub use error::PlaylistError;
-pub use formats::{load, save, scan_directory};
+pub use formats::{load, save};
 pub use playlist::{Entry, Playlist, SortKey};

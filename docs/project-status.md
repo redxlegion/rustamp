@@ -8,7 +8,7 @@
 | Upstream reference | `alexfreud/winamp` `community` @ `0954e03b3acbc11b6c90298598db6b6469568d72` (read-only) |
 | Rewrite root | `/Users/redlegion/Documents/rustrewrite/winamp-rs` (separate git repository) |
 | Last update | 2026-12-20 |
-| Current milestone | **M3 — Media management** (next) |
+| Current milestone | **M4 — User interface** (next) |
 
 ## Milestone status
 
@@ -17,8 +17,8 @@
 | M0 — Discovery and architecture | ✅ complete | Documentation set; upstream tree confirmed unmodified |
 | M1 — Rust foundation | ✅ complete | fmt / clippy `-D warnings` / check / 72 tests |
 | M2 — Audio playback (vertical slice) | ✅ complete | fmt / clippy `-D warnings` / check / **171 tests**, including a no-allocation proof |
-| M3 — Media management | 🔄 next | — |
-| M4 — User interface | ⬜ not started | — |
+| M3 — Media management | ✅ complete | fmt / clippy `-D warnings` / check / **235 tests** |
+| M4 — User interface | 🔄 next | — |
 | M5 — Skinning | ⬜ not started | — |
 | M6 — DSP and plugins | ⬜ not started | — |
 | M7 — Advanced features | ⬜ not started | — |
@@ -84,6 +84,18 @@ git -C <upstream> status --porcelain                    → empty (upstream unto
 6. A failed playback start never announced "stopped", so a front end waiting for a state change hung — the player now always publishes the stopped state after a failure.
 7. Test fixtures used pure tones, which made a misaligned seek look correct (period aliasing) — fixtures are now chirps.
 
+### 2026-12-20 — M3: media management
+
+- **`wa-metadata`** (lofty): ID3v1/v2, APEv2, Vorbis comments, MP4 `ilst` and RIFF INFO tags, embedded artwork and audio properties. Unknown frames survive in `Tags::extra`. Tag **writing** is deferred to M7.
+- **`wa-library`**: SQLite schema v2 with an ordered migration chain (v1 → v2), incremental indexing keyed on size + mtime, FTS5 search with a `LIKE` fallback when FTS5 is unavailable, content-addressed artwork storage (FNV-1a 64) and a folder registry.
+- **`wa-playlist`**: XSPF import **and** export, B4S / WPL / ASX read support, portable relative-path writing for M3U / M3U8 / PLS / XSPF, and percent-decoding of `file://` locations.
+- **`wa-config`**: `winamp.ini` importer — maps volume, pan, replay-gain preamp and shuffle; every other key is preserved verbatim under `[legacy]` so nothing is lost.
+- **`wa-player`**: play queue (queued tracks play before the playlist), repeat off / one / all, shuffle (xorshift, never repeats the current track), plus `QueueChanged` / `ModeChanged` events and matching status fields.
+- **CLI**: `library scan|search|stats`, `config import-winamp [--write]`, and `playlist show` for the XML formats.
+- **Bugs found by tests:**
+  - The decoder seek anchor came from `SeekedTo.actual_ts`, which lands on a pre-roll packet for Ogg Vorbis; the audio after a seek was off by 1024 frames. The anchor now comes from the first packet that actually produces audio, with a 4096-frame pre-roll backoff and a bounded retry loop for containers that refuse seeks near the end of the stream.
+  - The `wa-core` extension invariant rejected digits (`m4a`), which the M3 extension list introduced.
+
 ## Decisions log
 
 | ADR | Decision | Status |
@@ -102,26 +114,27 @@ git -C <upstream> status --porcelain                    → empty (upstream unto
 | 0012 | rubato resampling; classic EQ/DSP contracts preserved | Accepted |
 | 0013 | Seek and flush protocol: epoch counter with pre-roll | Accepted |
 
-Smaller decisions (no ADR): `clap` for arguments; `rtrb` for the ring; `crossbeam-channel` for bounded channels; `assert_no_alloc` as a dev-dependency for the allocation proof; chirp-based fixtures.
+Smaller decisions (no ADR): `clap` for arguments; `rtrb` for the ring; `crossbeam-channel` for bounded channels; `roxmltree` for the XML playlist formats; `assert_no_alloc` as a dev-dependency for the allocation proof; chirp-based fixtures.
 
 ## Known limitations and open items
 
 - **Gapless and crossfade are not implemented yet** (M7). The engine keeps one stream open and swaps sources, so the architecture supports both.
 - **Device-failure recovery is not implemented** (M7); device errors are reported as events and playback stops.
 - **Playback speed, replay gain, EQ and visualisation** are M4/M7 work.
-- **Library, metadata, skins, plugins, UI, streaming** are M3–M7 work.
+- **Skins, plugins, UI, streaming** are M4–M7 work.
+- **Tag writing** is deferred to M7; `wa-metadata` only reads.
+- **Library-backed playlist persistence** is not implemented: playlists stay file-based (ADR-0009).
 - **CI has not run on a remote** — the workflow exists but no remote repository is configured. The MSRV and `cargo deny` jobs remain non-blocking until proven.
 - **Linux CI needs audio headers** (`libasound2-dev`, `pkg-config`) for cpal's ALSA backend; the workflow must install them before the Linux job can build `wa-output-cpal`.
 - **Legal:** private, clean-room project; publishing requires legal review and renaming (ADR-0001).
 - **Modern skins:** full fidelity blocked by the Maki VM (ADR-0011). **Legacy plugins:** no binary-compatibility promise (ADR-0007). **Codec gaps:** Opus, WavPack, tracker modules need decisions in M7. **NDE library data** is not importable.
 
-## Next highest-priority tasks (M3 — media management)
+## Next highest-priority tasks (M4 — user interface)
 
-1. `wa-metadata` (lofty): tags for ID3v1/v2, APEv2, Vorbis comments, MP4 `ilst`, RIFF INFO; artwork extraction.
-2. `wa-library`: SQLite schema + migrations, incremental indexing, FTS5 search, artwork cache.
-3. Playlist persistence and importers: XSPF; B4S/WPL/ASX read support; play queue.
-4. `winamp.ini` importer for user settings.
-5. Extend the CLI (`library scan|search`, `playlist` import/export) and add integration tests.
+1. `wa-ui` skeleton: `winit` window lifecycle, event loop, and a first main-player layout (transport, time display, volume / pan, playlist window) driven by `wa-player` events.
+2. Classic skin asset pipeline as the groundwork for M5: `.wsz` parsing and sprite extraction.
+3. Equalizer and visualisation windows plus the DSP chain host they need.
+4. Keep the CLI as the headless reference implementation and add UI-level integration tests where a headless run is possible.
 
 ## Verification commands
 

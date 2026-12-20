@@ -4,16 +4,19 @@ Feature-by-feature mapping from the existing Winamp desktop source to the Rust r
 
 **Status legend** — Source: `Exists` (implemented and built), `Partial`, `Absent`, `Non-goal` (deliberately out of scope). Rust: `Planned` (milestone), `Done` (verified in this repo), `Deferred`, `Rejected`.
 
-## Implementation status (updated 2026-12-20, end of Milestone 2)
+## Implementation status (updated 2026-12-20, end of Milestone 3)
 
 | Area | Verified now | Remaining |
 |---|---|---|
 | Core playback | play / pause / stop, sample-accurate seek, position clock, volume, pan, buffer and underrun handling, resampling, channel mixing, device selection plumbing | gapless, crossfade, playback speed, device-failure recovery, replay gain (M7) |
 | Codecs | MP3, WAV, FLAC, Ogg Vorbis, AAC (MP4), ALAC (MP4) — exact frame counts, accurate seeks | AIFF, MKV audio, ADPCM; Opus and WavPack decisions (M7) |
 | Output | cpal sink (enumeration, selection by id, latency reporting), null sink for tests | device-failure recovery (M7) |
-| Playlist | model and operations, M3U / M3U8 / PLS import and export, directory scan | XSPF, B4S / WPL / ASX import, library-backed persistence (M3) |
-| Player | transport state machine, playlist integration, events, status snapshot | play queue, repeat and shuffle (M3) |
-| Metadata, library, skins, plugins, UI, streaming | not started | M3–M7 |
+| Playlist | model and operations, M3U / M3U8 / PLS / XSPF import and export, B4S / WPL / ASX import, portable relative-path writing, directory scan | library-backed persistence (not planned, ADR-0009) |
+| Player | transport state machine, playlist integration, play queue, repeat off / one / all, shuffle, events, status snapshot | gapless and crossfade (M7) |
+| Metadata | tags for ID3v1/v2, APEv2, Vorbis comments, MP4 `ilst`, RIFF INFO; embedded artwork; audio properties | tag writing (M7) |
+| Media library | SQLite schema v2 with migrations, incremental indexing, FTS5 search with `LIKE` fallback, artwork storage | library-backed playlists (not planned), NDE import (impossible) |
+| Settings | TOML configuration with unknown-key preservation, `winamp.ini` importer that keeps unmapped keys | — |
+| Skins, plugins, UI, streaming | not started | M4–M7 |
 
 ## 1. Core playback
 

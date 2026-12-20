@@ -12,6 +12,7 @@
 pub mod command;
 pub mod error;
 pub mod event;
+pub mod fs;
 pub mod gain;
 pub mod ids;
 pub mod pcm;
@@ -21,6 +22,7 @@ pub mod time;
 pub use command::PlayerCommand;
 pub use error::CoreError;
 pub use event::PlayerEvent;
+pub use fs::{AUDIO_EXTENSIONS, scan_files};
 pub use gain::{Pan, Volume};
 pub use ids::{IdGen, PlaylistId, TrackId};
 pub use pcm::{AudioBuffer, MAX_CHANNELS, MAX_SAMPLE_RATE, MIN_SAMPLE_RATE, StreamFormat};

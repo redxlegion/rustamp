@@ -18,7 +18,7 @@ Workspace lints: `unsafe_code`, `missing_docs`, `missing_debug_implementations`,
 Dependency direction is one-way and enforced by review plus `cargo tree` checks:
 
 - `wa-core` and `wa-plugin-api` depend on `std` (and `serde` for `wa-core`) only.
-- Only `wa-output-cpal` may depend on `cpal`; only `wa-ui` on `winit`/`wgpu`; only `wa-net` on `tokio`/`reqwest`; only `wa-library` on `rusqlite`.
+- Only `wa-output-cpal` may depend on `cpal`; only `wa-ui` on `winit`/`wgpu`; only `wa-net` on `tokio`/`reqwest`; only `wa-library` on `rusqlite`; only `wa-playlist` on `roxmltree`.
 - `wa-audio` defines `OutputSink`; backends implement it in separate crates.
 - No library crate depends on `anyhow`.
 - Crates are created when their milestone starts; no empty placeholders.
@@ -78,6 +78,7 @@ Approved direct dependencies (additions require justification and an ADR note):
 | Audio output | `cpal` |
 | Resampling | `rubato` |
 | Metadata | `lofty` |
+| XML playlists | `roxmltree` |
 | Library storage | `rusqlite` (bundled) |
 | Configuration | `toml`, `serde`, `directories` |
 | Errors | `thiserror` (libraries), `anyhow` (binary) |

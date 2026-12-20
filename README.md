@@ -34,7 +34,13 @@ winamp-rs play track.flac              # play through the default device
 winamp-rs play --null a.flac b.flac    # play without an audio device
 winamp-rs play --stdin track.flac      # read transport commands from stdin
 winamp-rs playlist create out.m3u a.flac b.flac
-winamp-rs playlist show out.m3u
+winamp-rs playlist show out.m3u            # M3U, M3U8, PLS, XSPF, B4S, WPL, ASX
+
+winamp-rs library scan ~/Music             # index folders into the media library
+winamp-rs library search "blue skies"      # full-text search
+winamp-rs library stats                    # schema version and counts
+
+winamp-rs config import-winamp winamp.ini --write   # import classic settings
 ```
 
 With `--stdin`, the player accepts `pause`, `play`/`resume`, `stop`, `next`, `prev`,

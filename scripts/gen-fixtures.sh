@@ -45,6 +45,42 @@ encode_ogg "$out/chirp_44100_stereo.wav" "$out/chirp_44100_stereo.ogg"
 ff -i "$out/chirp_44100_stereo.wav" -c:a libmp3lame -b:a 128k "$out/chirp_44100_stereo.mp3"
 ff -i "$out/chirp_44100_stereo.wav" -c:a aac -b:a 128k "$out/chirp_44100_stereo.m4a"
 
+# Tagged copies, one per tag format the metadata layer must read.
+tag_args=(
+    -metadata title="Blue Skies"
+    -metadata artist="Test Artist"
+    -metadata album="Test Album"
+    -metadata album_artist="Various Artists"
+    -metadata genre="Jazz"
+    -metadata date="2007"
+    -metadata track="3/12"
+    -metadata disc="1/2"
+    -metadata comment="fixture comment"
+    -metadata composer="Test Composer"
+)
+
+ff -i "$out/chirp_44100_stereo.wav" "${tag_args[@]}" -c:a libmp3lame -b:a 128k \
+   "$out/tagged_44100_stereo.mp3"
+ff -i "$out/chirp_44100_stereo.wav" "${tag_args[@]}" -c:a flac "$out/tagged_44100_stereo.flac"
+encode_ogg_tagged() {
+    if ffmpeg -hide_banner -encoders 2>/dev/null | grep -q ' libvorbis '; then
+        ff -i "$1" "${@:3}" -c:a libvorbis -q:a 5 "$2"
+    else
+        ff -i "$1" "${@:3}" -c:a vorbis -strict experimental -b:a 128k "$2"
+    fi
+}
+encode_ogg_tagged "$out/chirp_44100_stereo.wav" "$out/tagged_44100_stereo.ogg" "${tag_args[@]}"
+ff -i "$out/chirp_44100_stereo.wav" "${tag_args[@]}" -c:a aac -b:a 128k \
+   "$out/tagged_44100_stereo.m4a"
+ff -i "$out/chirp_44100_stereo.wav" "${tag_args[@]}" -c:a pcm_s16le \
+   "$out/tagged_44100_stereo.wav"
+
+# A cover-art fixture: an 8x8 PNG attached to an MP3.
+ff -f lavfi -i "color=c=red:s=8x8" -frames:v 1 "$out/cover.png"
+ff -i "$out/chirp_44100_stereo.wav" -i "$out/cover.png" "${tag_args[@]}" \
+   -map 0:a -map 1:v -c:a libmp3lame -b:a 128k -c:v png -disposition:v attached_pic \
+   "$out/tagged_cover_44100_stereo.mp3"
+
 # Malformed inputs: every decoder must fail cleanly on these.
 head -c 1000 "$out/chirp_44100_stereo.wav" > "$malformed/truncated.wav"
 head -c 44 "$out/chirp_44100_stereo.wav" > "$malformed/header_only.wav"

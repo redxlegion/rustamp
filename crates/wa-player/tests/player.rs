@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use wa_audio::NullSink;
 use wa_core::{PlaybackState, PlayerCommand, PlayerEvent, StreamFormat, Volume};
-use wa_player::{Player, PlayerEventKind, PlayerRequest};
+use wa_player::{Player, PlayerEventKind, PlayerRequest, RepeatMode};
 
 const TIMEOUT: Duration = Duration::from_secs(15);
 

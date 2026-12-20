@@ -8,6 +8,8 @@ members = [
     "crates/wa-output-cpal",
     "crates/wa-playlist",
     "crates/wa-player",
+    "crates/wa-metadata",
+    "crates/wa-library",
     "crates/wa-app",
 ]
 
@@ -28,6 +30,8 @@ wa-audio = { path = "crates/wa-audio" }
 wa-output-cpal = { path = "crates/wa-output-cpal" }
 wa-playlist = { path = "crates/wa-playlist" }
 wa-player = { path = "crates/wa-player" }
+wa-metadata = { path = "crates/wa-metadata" }
+wa-library = { path = "crates/wa-library" }
 
 # Third-party (each addition requires a note in docs/development/conventions.md)
 serde = { version = "1.0", features = ["derive"] }
@@ -45,6 +49,9 @@ clap = { version = "4.6", features = ["derive"] }
 symphonia = { version = "0.6", features = ["mpa", "isomp4", "aac", "alac", "aiff"] }
 cpal = "0.18"
 rubato = "5.1"
+lofty = "0.26"
+rusqlite = { version = "0.44", features = ["bundled"] }
+roxmltree = "0.21"
 rtrb = "0.3"
 crossbeam-channel = "0.5"
 

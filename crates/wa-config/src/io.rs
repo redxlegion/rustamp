@@ -38,6 +38,15 @@ pub enum ConfigError {
     /// A configuration value could not be parsed.
     #[error("failed to parse configuration: {0}")]
     Parse(#[from] toml::de::Error),
+
+    /// A file that is not TOML could not be used.
+    #[error("{path} is not usable: {reason}")]
+    Invalid {
+        /// Path that could not be used.
+        path: PathBuf,
+        /// Why it could not be used.
+        reason: String,
+    },
 }
 
 /// Where a loaded configuration came from.
@@ -87,6 +96,19 @@ impl ConfigFile {
             .collect();
         keys.sort();
         keys
+    }
+
+    /// Merges a table the schema does not model into the file.
+    ///
+    /// Existing keys with the same name are overwritten; everything else is kept, and the
+    /// table is written back on the next save.
+    pub fn merge_unknown(&mut self, name: &str, table: toml::Table) {
+        match self.raw.get_mut(name) {
+            Some(toml::Value::Table(existing)) => merge(existing, table),
+            _ => {
+                self.raw.insert(name.to_owned(), toml::Value::Table(table));
+            }
+        }
     }
 
     /// Renders the file as TOML, preserving unknown keys and their values.

@@ -88,6 +88,13 @@ pub enum Command {
         #[command(subcommand)]
         action: PlaylistAction,
     },
+
+    /// Work with the media library.
+    Library {
+        /// What to do.
+        #[command(subcommand)]
+        action: LibraryAction,
+    },
 }
 
 /// Configuration subcommands.
@@ -98,6 +105,52 @@ pub enum ConfigAction {
 
     /// Print the effective configuration as TOML.
     Show,
+
+    /// Import settings from a Winamp `winamp.ini` file.
+    ImportWinamp {
+        /// The INI file to import.
+        path: PathBuf,
+
+        /// Write the imported settings to the configuration file.
+        #[arg(long)]
+        write: bool,
+    },
+}
+
+/// Media library subcommands.
+#[derive(Debug, Subcommand)]
+pub enum LibraryAction {
+    /// Index audio files below the given folders.
+    Scan {
+        /// Folders to index.
+        #[arg(required = true)]
+        folders: Vec<PathBuf>,
+
+        /// Use a specific library database instead of the platform default.
+        #[arg(long, value_name = "PATH")]
+        db: Option<PathBuf>,
+    },
+
+    /// Search the library.
+    Search {
+        /// Text to search for.
+        query: String,
+
+        /// Use a specific library database instead of the platform default.
+        #[arg(long, value_name = "PATH")]
+        db: Option<PathBuf>,
+
+        /// Maximum number of results.
+        #[arg(long, default_value_t = 50)]
+        limit: usize,
+    },
+
+    /// Print library statistics.
+    Stats {
+        /// Use a specific library database instead of the platform default.
+        #[arg(long, value_name = "PATH")]
+        db: Option<PathBuf>,
+    },
 }
 
 /// Playlist subcommands.
@@ -122,7 +175,7 @@ pub enum PlaylistAction {
 
 #[cfg(test)]
 mod tests {
-    use super::{Cli, Command, ConfigAction, PlaylistAction};
+    use super::{Cli, Command, ConfigAction, LibraryAction, PlaylistAction};
     use clap::Parser;
 
     #[test]

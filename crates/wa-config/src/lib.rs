@@ -11,7 +11,9 @@
 mod io;
 mod paths;
 mod schema;
+mod winamp_ini;
 
 pub use io::{ConfigError, ConfigFile, ConfigSource, Loaded, load, save};
 pub use paths::{Paths, PathsError};
 pub use schema::{AudioConfig, Config, LibraryConfig, LoggingConfig, PlaybackConfig, UiConfig};
+pub use winamp_ini::{ImportReport, WINAMP_SECTION, import, import_text};

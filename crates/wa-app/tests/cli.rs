@@ -354,8 +354,8 @@ fn playlists_round_trip_through_the_command_line() {
 #[test]
 fn playlist_show_rejects_unsupported_formats() {
     let dir = tempfile::tempdir().expect("temp dir");
-    let path = dir.path().join("playlist.xspf");
-    fs::write(&path, "<playlist/>").expect("write");
+    let path = dir.path().join("playlist.cue");
+    fs::write(&path, "TITLE \"x\"\n").expect("write");
 
     let output = run(dir.path(), &["playlist", "show", &path.to_string_lossy()]);
 

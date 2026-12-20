@@ -1,6 +1,6 @@
 //! Command implementations.
 
-use crate::cli::{Cli, Command, ConfigAction, PlaylistAction};
+use crate::cli::{Cli, Command, ConfigAction, LibraryAction, PlaylistAction};
 use crate::logging;
 use anyhow::{Context, bail};
 use crossbeam_channel::{RecvTimeoutError, Sender};
@@ -50,6 +50,9 @@ pub fn run(cli: &Cli) -> anyhow::Result<()> {
                     .context("failed to render configuration")?;
                 print!("{text}");
             }
+            ConfigAction::ImportWinamp { path, write } => {
+                import_winamp(&config_path, &loaded, path, *write)?;
+            }
         },
         Command::Doctor => doctor(&paths, &config_path, &loaded),
         Command::Probe { path, seek } => probe(path, *seek)?,
@@ -72,6 +75,13 @@ pub fn run(cli: &Cli) -> anyhow::Result<()> {
         Command::Playlist { action } => match action {
             PlaylistAction::Show { path } => playlist_show(path)?,
             PlaylistAction::Create { output, paths } => playlist_create(output, paths)?,
+        },
+        Command::Library { action } => match action {
+            LibraryAction::Scan { folders, db } => library_scan(&paths, folders, db.as_deref())?,
+            LibraryAction::Search { query, db, limit } => {
+                library_search(&paths, query, db.as_deref(), *limit)?;
+            }
+            LibraryAction::Stats { db } => library_stats(&paths, db.as_deref())?,
         },
     }
 
@@ -240,6 +250,12 @@ fn play(args: PlayArgs) -> anyhow::Result<()> {
             }
             Ok(PlayerEventKind::PlaylistChanged { length }) => {
                 println!("playlist: {length} track(s)");
+            }
+            Ok(PlayerEventKind::QueueChanged { length }) => {
+                println!("queue: {length} track(s)");
+            }
+            Ok(PlayerEventKind::ModeChanged { repeat, shuffle }) => {
+                println!("mode: repeat {repeat:?}, shuffle {shuffle}");
             }
             Ok(PlayerEventKind::Stopped) | Err(RecvTimeoutError::Disconnected) => break,
             Err(RecvTimeoutError::Timeout) => {}
