@@ -1,0 +1,59 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/wa-core",
+    "crates/wa-config",
+    "crates/wa-app",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+# Private project: no licence is granted for redistribution (see docs/architecture/adr/0001).
+license = "UNLICENSED"
+publish = false
+
+[workspace.dependencies]
+# Internal crates
+wa-core = { path = "crates/wa-core" }
+wa-config = { path = "crates/wa-config" }
+
+# Third-party (each addition requires a note in docs/development/conventions.md)
+serde = { version = "1.0", features = ["derive"] }
+toml = "1.2"
+thiserror = "2.0"
+anyhow = "1.0"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+directories = "6.0"
+clap = { version = "4.6", features = ["derive"] }
+
+# Dev-only
+tempfile = "3"
+
+[workspace.lints.rust]
+unsafe_code = "warn"
+missing_docs = "warn"
+missing_debug_implementations = "warn"
+rust_2018_idioms = { level = "warn", priority = -1 }
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+# Curated exceptions: noisy for this codebase, not worth the churn.
+module_name_repetitions = "allow"
+must_use_candidate = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+doc_markdown = "allow"
+cast_precision_loss = "allow"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+
+# Dependencies are optimised even in dev builds so decode/resample tests stay fast
+# while workspace crates remain debuggable.
+[profile.dev.package."*"]
+opt-level = 2

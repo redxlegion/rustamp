@@ -1,0 +1,97 @@
+# Engineering Conventions
+
+Applies to every crate in the workspace. Decisions with lasting consequences are recorded as ADRs under `docs/architecture/adr/`.
+
+## Toolchain
+
+| Item | Value |
+|---|---|
+| Edition | 2024 |
+| MSRV | 1.89 (`rust-version` in the workspace manifest) |
+| Toolchain pin | `rust-toolchain.toml` → `stable` with `rustfmt` and `clippy` |
+| Lints | workspace table; CI runs `clippy --all-targets -- -D warnings` |
+
+Workspace lints: `unsafe_code`, `missing_docs`, `missing_debug_implementations`, `rust_2018_idioms`, `clippy::all`, `clippy::pedantic`, with a short curated allow-list (see `Cargo.toml`). Adding an allow-list entry requires a comment explaining why.
+
+## Crate boundaries
+
+Dependency direction is one-way and enforced by review plus `cargo tree` checks:
+
+- `wa-core` and `wa-plugin-api` depend on `std` (and `serde` for `wa-core`) only.
+- Only `wa-output-cpal` may depend on `cpal`; only `wa-ui` on `winit`/`wgpu`; only `wa-net` on `tokio`/`reqwest`; only `wa-library` on `rusqlite`.
+- `wa-audio` defines `OutputSink`; backends implement it in separate crates.
+- No library crate depends on `anyhow`.
+- Crates are created when their milestone starts; no empty placeholders.
+
+See [ADR-0002](../architecture/adr/0002-workspace-and-crate-boundaries.md).
+
+## Error handling
+
+- Libraries: one `thiserror` enum per crate, small and stable; variants name the failing value.
+- Binary: `anyhow` for context and reporting.
+- Never silently swallow an error. Recovery (for example a corrupt configuration file) must be explicit, must produce a warning or event, and must be tested.
+- Panics are reserved for broken invariants in the same crate; anything touching untrusted input must return an error.
+
+## Diagnostics
+
+- `tracing` + `tracing-subscriber` with an env filter (`WINAMP_RS_LOG`) and a `--log-level` override; logs go to stderr so stdout stays machine-readable.
+- **No logging on the real-time audio path** (output callback, decode loop). Diagnostics there are atomic counters and events.
+- Every command failure maps to a documented exit code:
+
+| Code | Meaning |
+|---|---|
+| 0 | success |
+| 1 | runtime failure |
+| 2 | usage error (also emitted by the argument parser) |
+| 3 | configuration or application directories could not be read or written |
+| 4 | audio device error (from Milestone 2) |
+| 5 | input file error (from Milestone 2) |
+
+## Naming and structure
+
+- Types and modules describe domain concepts, not layers (`StreamFormat`, `PlayerCommand`, `OutputSink`).
+- Keep files focused; split a file when it stops having one clear responsibility.
+- Public items are documented (`missing_docs` is on); documentation states behaviour and invariants, not implementation.
+- Avoid speculative abstractions: no trait with a single implementation and no second convention for something that already exists.
+
+## Real-time rules (from Milestone 2)
+
+1. No allocation, locking, logging, blocking I/O or syscalls in the output callback beyond the device write.
+2. The decode loop preallocates per-session buffers; steady state does not allocate.
+3. Control data crosses into the real-time path as atomics or preallocated message slots only.
+4. Seek is a coordinated protocol (generation counter → decoder seek → resampler flush → ring flush → counter reset).
+5. Underruns insert silence, increment a counter and emit an event; they never panic or block.
+
+## `unsafe` policy
+
+- Leaf crates use `#![forbid(unsafe_code)]`.
+- `unsafe` is permitted only where an FFI or plugin-loading boundary requires it, in the smallest possible module, with a `// SAFETY:` comment stating the invariant and a test or fuzz target covering the boundary.
+- `wa-plugin-host` is the expected exception.
+
+## Dependency policy
+
+Approved direct dependencies (additions require justification and an ADR note):
+
+| Purpose | Crate |
+|---|---|
+| Decoding | `symphonia` |
+| Audio output | `cpal` |
+| Resampling | `rubato` |
+| Metadata | `lofty` |
+| Library storage | `rusqlite` (bundled) |
+| Configuration | `toml`, `serde`, `directories` |
+| Errors | `thiserror` (libraries), `anyhow` (binary) |
+| Diagnostics | `tracing`, `tracing-subscriber` |
+| CLI | `clap` |
+| Plugin loading | `libloading` |
+| Windowing / rendering | `winit`, `wgpu`, `cosmic-text` |
+| Networking | `tokio`, `reqwest` |
+| Testing | `tempfile`, `proptest`, `insta`, `criterion`, `assert_no_alloc`, `cargo-fuzz` |
+
+Policy checks: `deny.toml` (licences, advisories, duplicate versions, unknown sources). The dependency-policy and MSRV CI jobs are non-blocking until the dependency set stabilises; see `docs/project-status.md`.
+
+## Documentation policy
+
+- Documentation describes verified behaviour. Planned work is labelled as planned.
+- The feature matrix, project status and ADRs are updated in the same change that alters behaviour or scope.
+- User-visible CLI behaviour (flags, exit codes, output format) is documented where users will look: `--help` and `README.md`.
