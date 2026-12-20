@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
     "crates/wa-core",
+    "crates/wa-dsp",
     "crates/wa-config",
     "crates/wa-codec",
     "crates/wa-audio",
@@ -24,6 +25,7 @@ publish = false
 [workspace.dependencies]
 # Internal crates
 wa-core = { path = "crates/wa-core" }
+wa-dsp = { path = "crates/wa-dsp" }
 wa-config = { path = "crates/wa-config" }
 wa-codec = { path = "crates/wa-codec" }
 wa-audio = { path = "crates/wa-audio" }

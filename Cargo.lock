@@ -1714,6 +1714,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "wa-dsp"
+version = "0.1.0"
+dependencies = [
+ "wa-core",
+]
+
+[[package]]
 name = "wa-library"
 version = "0.1.0"
 dependencies = [
