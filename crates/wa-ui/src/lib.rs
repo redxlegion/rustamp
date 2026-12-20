@@ -9,10 +9,18 @@
 pub mod canvas;
 pub mod error;
 pub mod font;
+pub mod model;
+pub mod scale;
+pub mod skin;
 pub mod snapshot;
 pub mod software;
+pub mod widgets;
+pub mod windows;
 
 pub use canvas::{Canvas, Color, Rect, Sprite};
 pub use error::UiError;
 pub use snapshot::encode_png;
 pub use software::SoftwareCanvas;
+pub use windows::main::{
+    MAIN_WINDOW_SIZE, MainLayout, main_action, main_hit_test, main_layout, render_main,
+};
