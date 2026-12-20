@@ -5,8 +5,10 @@
 
 #![forbid(unsafe_code)]
 
+pub mod analyser;
 pub mod equalizer;
 
+pub use analyser::{SpectrumAnalyser, hann_window, magnitude_spectrum};
 pub use equalizer::{
     EQ_BAND_HZ, EQ_MAX_DB, Equalizer, EqualizerHandle, EqualizerSettings, db_to_gain,
 };
