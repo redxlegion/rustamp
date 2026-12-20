@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "crates/wa-core",
     "crates/wa-dsp",
+    "crates/wa-ui",
     "crates/wa-config",
     "crates/wa-codec",
     "crates/wa-audio",
@@ -26,6 +27,7 @@ publish = false
 # Internal crates
 wa-core = { path = "crates/wa-core" }
 wa-dsp = { path = "crates/wa-dsp" }
+wa-ui = { path = "crates/wa-ui" }
 wa-config = { path = "crates/wa-config" }
 wa-codec = { path = "crates/wa-codec" }
 wa-audio = { path = "crates/wa-audio" }
@@ -54,6 +56,8 @@ rubato = "5.1"
 lofty = "0.26"
 rusqlite = { version = "0.44", features = ["bundled"] }
 roxmltree = "0.21"
+font8x8 = "0.3"
+png = "0.18"
 rtrb = "0.3"
 crossbeam-channel = "0.5"
 
