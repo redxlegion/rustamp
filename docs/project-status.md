@@ -8,7 +8,7 @@
 | Upstream reference | `alexfreud/winamp` `community` @ `0954e03b3acbc11b6c90298598db6b6469568d72` (read-only) |
 | Rewrite root | `/Users/redlegion/Documents/rustrewrite/winamp-rs` (separate git repository) |
 | Last update | 2026-12-20 |
-| Current milestone | **M4 — User interface** (next) |
+| Current milestone | **M5 — Skinning** (next) |
 
 ## Milestone status
 
@@ -18,7 +18,7 @@
 | M1 — Rust foundation | ✅ complete | fmt / clippy `-D warnings` / check / 72 tests |
 | M2 — Audio playback (vertical slice) | ✅ complete | fmt / clippy `-D warnings` / check / **171 tests**, including a no-allocation proof |
 | M3 — Media management | ✅ complete | fmt / clippy `-D warnings` / check / **235 tests** |
-| M4 — User interface | 🔄 next | — |
+| M4 — User interface | ✅ complete | fmt / clippy `-D warnings` / check / **312 tests**, including reference-image, stall and equalizer-latency regression tests |
 | M5 — Skinning | ⬜ not started | — |
 | M6 — DSP and plugins | ⬜ not started | — |
 | M7 — Advanced features | ⬜ not started | — |
@@ -96,6 +96,38 @@ git -C <upstream> status --porcelain                    → empty (upstream unto
   - The decoder seek anchor came from `SeekedTo.actual_ts`, which lands on a pre-roll packet for Ogg Vorbis; the audio after a seek was off by 1024 frames. The anchor now comes from the first packet that actually produces audio, with a 4096-frame pre-roll backoff and a bounded retry loop for containers that refuse seeks near the end of the stream.
   - The `wa-core` extension invariant rejected digits (`m4a`), which the M3 extension list introduced.
 
+### 2026-12-21 — M4: user interface
+
+**Crates added:** `wa-dsp`, `wa-ui`; `wa-player` gained `PlayIndex`/`RemoveTrack` requests and `wa-app` a `ui` subcommand.
+
+- **`wa-dsp`** — ten-band graphic equalizer (peaking biquads, preamp, lock-free shared settings) and a Hann-windowed radix-2 spectrum analyser.
+- **`wa-audio`** — `AudioProcessor` hook (processor runs on the decode thread, never on the real-time callback) and a lock-free visualisation tap; a no-allocation proof covers the processor and the tap.
+- **`wa-ui`** — retained model rendered through a `Canvas` trait by a CPU rasteriser (`SoftwareCanvas`), a built-in classic skin, main / equalizer / playlist / visualisation windows, `UiApp` (events in, intents out), and a winit host with docked windows, edge snapping, title-bar shading, keyboard shortcuts, drag-and-drop and `softbuffer` presentation.
+- **Regression tests** — reference-image tests for all four windows, a UI-stall test (500 ms stall, no underruns), an equalizer-latency test (a band change is visible within one buffer), and `ui --snapshot` CLI tests.
+
+**Verification (macOS 27.2.1, rustc/cargo 1.100.1):**
+
+```
+cargo fmt --all -- --check                              → clean
+cargo clippy --workspace --all-targets -- -D warnings   → clean
+cargo check --workspace --all-targets                   → clean
+cargo test --workspace                                  → 312 passed, 0 failed
+git -C <upstream> status --porcelain                    → empty (upstream untouched)
+```
+
+**Bugs found and fixed during M4** (each caught by a test):
+
+1. The equalizer's shared settings used a `Mutex`; its first lock allocated a 64-byte `pthread_mutex_t` box inside the audio path, which the no-allocation proof caught. Settings are now lock-free atomics with a version counter.
+2. The `ui --snapshot` latency test measured pre-flush audio from the ring. The test now waits for the flush (position returns to the start frame) before measuring.
+3. The player status snapshot was published *after* its event, so tests and the UI could see a stale snapshot. The coordinator now publishes the status before every event.
+
+**Known limitations carried into M5:**
+
+- The `wgpu` backend is not implemented (ADR-0014). Windows are opaque rectangles drawn with the built-in skin's colours; per-pixel alpha and non-rectangular windows need the GPU backend.
+- Skin loading (`.wsz`/`.wal`) is not implemented; the built-in skin is the only one.
+- Media keys are handled through `Key::Character` mappings and may differ on non-QWERTY layouts.
+- The `wgpu` backend and skin sprite atlas are M5 work.
+
 ## Decisions log
 
 | ADR | Decision | Status |
@@ -113,6 +145,7 @@ git -C <upstream> status --porcelain                    → empty (upstream unto
 | 0011 | Classic skins full fidelity; modern subset; Maki out of scope | Accepted |
 | 0012 | rubato resampling; classic EQ/DSP contracts preserved | Accepted |
 | 0013 | Seek and flush protocol: epoch counter with pre-roll | Accepted |
+| 0014 | M4 ships the software rasteriser behind the `Canvas` trait; `wgpu` backend deferred to M5 | Accepted |
 
 Smaller decisions (no ADR): `clap` for arguments; `rtrb` for the ring; `crossbeam-channel` for bounded channels; `roxmltree` for the XML playlist formats; `assert_no_alloc` as a dev-dependency for the allocation proof; chirp-based fixtures.
 
@@ -129,12 +162,12 @@ Smaller decisions (no ADR): `clap` for arguments; `rtrb` for the ring; `crossbea
 - **Legal:** private, clean-room project; publishing requires legal review and renaming (ADR-0001).
 - **Modern skins:** full fidelity blocked by the Maki VM (ADR-0011). **Legacy plugins:** no binary-compatibility promise (ADR-0007). **Codec gaps:** Opus, WavPack, tracker modules need decisions in M7. **NDE library data** is not importable.
 
-## Next highest-priority tasks (M4 — user interface)
+## Next highest-priority tasks (M5 — skinning)
 
-1. `wa-ui` skeleton: `winit` window lifecycle, event loop, and a first main-player layout (transport, time display, volume / pan, playlist window) driven by `wa-player` events.
-2. Classic skin asset pipeline as the groundwork for M5: `.wsz` parsing and sprite extraction.
-3. Equalizer and visualisation windows plus the DSP chain host they need.
-4. Keep the CLI as the headless reference implementation and add UI-level integration tests where a headless run is possible.
+1. `wa-skin`: `.wsz` / `.zip` / `.wal` archive reading, BMP sprite extraction, `pledit.txt` / `viscolor.txt` parsing, and a sprite-atlas builder behind the existing `Canvas` trait.
+2. Skin-driven rendering: replace the built-in palette with skin sprites (main, EQ, playlist, visualisation), non-rectangular window regions, and skin fonts (`text.bmp`, `numbers.bmp`, `nums_ex.bmp`, `gen.bmp`).
+3. `wgpu` backend behind the `Canvas` trait (ADR-0014), evaluated against a real skin.
+4. Classic skin fallback: when a skin asset is missing or malformed, fall back to the built-in skin and report the defect instead of panicking.
 
 ## Verification commands
 

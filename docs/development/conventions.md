@@ -18,7 +18,7 @@ Workspace lints: `unsafe_code`, `missing_docs`, `missing_debug_implementations`,
 Dependency direction is one-way and enforced by review plus `cargo tree` checks:
 
 - `wa-core` and `wa-plugin-api` depend on `std` (and `serde` for `wa-core`) only.
-- Only `wa-output-cpal` may depend on `cpal`; only `wa-ui` on `winit`/`wgpu`; only `wa-net` on `tokio`/`reqwest`; only `wa-library` on `rusqlite`; only `wa-playlist` on `roxmltree`.
+- Only `wa-output-cpal` may depend on `cpal`; only `wa-ui` on `winit`, `softbuffer`, `font8x8`, `png` and `wgpu` (when it lands); only `wa-net` on `tokio`/`reqwest`; only `wa-library` on `rusqlite`; only `wa-playlist` on `roxmltree`.
 - `wa-audio` defines `OutputSink`; backends implement it in separate crates.
 - No library crate depends on `anyhow`.
 - Crates are created when their milestone starts; no empty placeholders.
@@ -86,7 +86,7 @@ Approved direct dependencies (additions require justification and an ADR note):
 | CLI | `clap` |
 | Concurrency | `rtrb` (single-producer ring), `crossbeam-channel` (bounded channels) |
 | Plugin loading | `libloading` |
-| Windowing / rendering | `winit`, `wgpu`, `cosmic-text` |
+| Windowing / rendering | `winit`, `softbuffer`, `font8x8`, `png` (software rasteriser; `wgpu` deferred to M5) |
 | Networking | `tokio`, `reqwest` |
 | Testing | `tempfile`, `proptest`, `insta`, `criterion`, `assert_no_alloc`, `cargo-fuzz` |
 
