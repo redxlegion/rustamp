@@ -481,3 +481,49 @@ fn winamp_ini_import_reports_missing_files() {
     assert!(!output.status.success(), "{}", stdout(&output));
     assert!(stderr(&output).contains("error:"), "{}", stderr(&output));
 }
+
+#[test]
+fn ui_snapshot_writes_a_png_of_the_four_windows() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let snapshot = dir.path().join("snapshot.png");
+
+    let output = run(
+        dir.path(),
+        &[
+            "ui",
+            "--snapshot",
+            &snapshot.to_string_lossy(),
+            &fixture_arg("chirp_44100_stereo.wav"),
+        ],
+    );
+
+    assert!(output.status.success(), "{}", stderr(&output));
+    let bytes = fs::read(&snapshot).expect("snapshot was written");
+    assert!(
+        bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
+        "the snapshot is not a PNG"
+    );
+    // IHDR width and height are big-endian at offsets 16 and 20.
+    let width = u32::from_be_bytes(bytes[16..20].try_into().expect("width bytes"));
+    let height = u32::from_be_bytes(bytes[20..24].try_into().expect("height bytes"));
+    assert_eq!((width, height), (275, 580));
+}
+
+#[test]
+fn ui_snapshot_with_a_missing_fixture_exits_with_the_input_code() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let snapshot = dir.path().join("snapshot.png");
+
+    let output = run(
+        dir.path(),
+        &[
+            "ui",
+            "--snapshot",
+            &snapshot.to_string_lossy(),
+            "/definitely/not/here.wav",
+        ],
+    );
+
+    assert_eq!(output.status.code(), Some(5), "{}", stderr(&output));
+    assert!(!snapshot.exists(), "no snapshot should be written");
+}

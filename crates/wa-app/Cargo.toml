@@ -19,6 +19,7 @@ wa-codec = { workspace = true }
 wa-output-cpal = { workspace = true }
 wa-playlist = { workspace = true }
 wa-player = { workspace = true }
+wa-ui = { workspace = true }
 wa-library = { workspace = true }
 anyhow = { workspace = true }
 clap = { workspace = true }

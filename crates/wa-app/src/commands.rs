@@ -10,10 +10,13 @@ use std::time::{Duration, Instant};
 use wa_audio::{NullSink, OutputSink};
 use wa_codec::SeekMode;
 use wa_core::time::format_mmss;
-use wa_core::{PlaybackState, PlayerCommand, PlayerEvent, StreamFormat, Volume};
+use wa_core::{Pan, PlaybackState, PlayerCommand, PlayerEvent, StreamFormat, Volume};
 use wa_output_cpal::{CpalSink, DeviceSelector};
-use wa_player::{Player, PlayerEventKind, PlayerRequest};
+use wa_player::{Player, PlayerEventKind, PlayerRequest, PlayerStatus, RepeatMode};
 use wa_playlist::Playlist;
+use wa_ui::{
+    HostOptions, PlaylistRow, Skin, UiAction, UiApp, UiModel, UiSettings, host, render_snapshot,
+};
 
 /// Runs the command selected on the command line.
 pub fn run(cli: &Cli) -> anyhow::Result<()> {
@@ -83,6 +86,12 @@ pub fn run(cli: &Cli) -> anyhow::Result<()> {
             }
             LibraryAction::Stats { db } => library_stats(&paths, db.as_deref())?,
         },
+        Command::Ui {
+            paths,
+            null,
+            scale,
+            snapshot,
+        } => ui(paths, *null, *scale, snapshot.as_deref(), config)?,
     }
 
     Ok(())
@@ -303,6 +312,99 @@ fn build_output(
         .context("the device reports an unusable format")?;
 
     Ok((Box::new(CpalSink::new(selector)), output))
+}
+
+/// Starts the desktop interface, or renders a snapshot when `--snapshot` is given.
+///
+/// # Errors
+///
+/// Returns an error when the input files cannot be opened, the player cannot start, or
+/// the windows cannot be created.
+fn ui(
+    paths: &[PathBuf],
+    null: bool,
+    scale: Option<u32>,
+    snapshot: Option<&Path>,
+    config: &wa_config::Config,
+) -> anyhow::Result<()> {
+    let scale = scale.unwrap_or(config.ui.scale).max(1);
+
+    if let Some(snapshot) = snapshot {
+        let bytes = render_snapshot_from_files(paths, scale)?;
+        std::fs::write(snapshot, &bytes)
+            .with_context(|| format!("cannot write snapshot to {}", snapshot.display()))?;
+        println!("wrote {}", snapshot.display());
+        return Ok(());
+    }
+
+    let (sink, output) = build_output(null, None)?;
+    let player = Player::start(sink, output).context("cannot start the player")?;
+    let settings = UiSettings {
+        scale,
+        skin: config.ui.skin.clone(),
+        always_on_top: config.ui.always_on_top,
+        ..UiSettings::default()
+    };
+    let always_on_top = settings.always_on_top;
+    let mut app = UiApp::new(player, settings).context("cannot create the interface")?;
+    if !paths.is_empty() {
+        app.handle_action(UiAction::AddPaths(paths.to_vec()))
+            .context("cannot open the input files")?;
+    }
+    host::run(
+        app,
+        HostOptions {
+            scale,
+            always_on_top,
+        },
+    )
+    .map_err(anyhow::Error::from)
+}
+
+/// Builds a deterministic model from the input files and renders all four windows.
+fn render_snapshot_from_files(paths: &[PathBuf], scale: u32) -> anyhow::Result<Vec<u8>> {
+    let mut rows = Vec::new();
+    let mut output = StreamFormat::new(48_000, 2).context("invalid snapshot output format")?;
+    for path in paths {
+        let decoder = wa_codec::open(path)?;
+        let format = decoder.format();
+        output = format;
+        rows.push(PlaylistRow {
+            index: rows.len(),
+            title: path.file_name().map_or_else(
+                || path.to_string_lossy().into_owned(),
+                |name| name.to_string_lossy().into_owned(),
+            ),
+            length: format.duration(),
+            playing: false,
+        });
+    }
+
+    let mut model = UiModel::new(PlayerStatus {
+        state: PlaybackState::Playing,
+        position: Duration::ZERO,
+        duration: rows.first().and_then(|row| row.length),
+        track: None,
+        track_path: paths.first().cloned(),
+        current_index: if rows.is_empty() { None } else { Some(0) },
+        playlist_length: rows.len(),
+        queue_length: 0,
+        repeat: RepeatMode::Off,
+        shuffle: false,
+        volume: Volume::UNITY,
+        pan: Pan::CENTER,
+        output,
+        output_description: "snapshot".to_owned(),
+    });
+    model.playlist = rows;
+    model.selected = if model.playlist.is_empty() {
+        None
+    } else {
+        Some(0)
+    };
+    model.bands = (0..32).map(|i| ((i * 7 % 5) as f32) / 4.0).collect();
+
+    render_snapshot(&model, Skin::builtin(), scale).context("cannot render the snapshot")
 }
 
 /// What a line of standard input asks the player to do.

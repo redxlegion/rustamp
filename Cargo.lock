@@ -2583,6 +2583,7 @@ dependencies = [
  "wa-output-cpal",
  "wa-player",
  "wa-playlist",
+ "wa-ui",
 ]
 
 [[package]]
@@ -2699,6 +2700,7 @@ dependencies = [
  "softbuffer",
  "thiserror 2.0.21",
  "wa-audio",
+ "wa-codec",
  "wa-core",
  "wa-dsp",
  "wa-player",

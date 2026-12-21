@@ -29,7 +29,7 @@ pub use host::{HostOptions, WindowKind, WindowLayout, docked_layout, shade_heigh
 pub use model::{HitTarget, PlaylistRow, TimeMode, TransportButton, UiAction, UiModel};
 pub use scale::ScaledCanvas;
 pub use skin::Skin;
-pub use snapshot::encode_png;
+pub use snapshot::{encode_png, render_snapshot};
 pub use software::SoftwareCanvas;
 pub use windows::equalizer::{
     EQ_WINDOW_SIZE, EqualizerLayout, equalizer_action, equalizer_hit_test, equalizer_layout,

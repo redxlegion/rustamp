@@ -1,7 +1,12 @@
 //! PNG snapshots of a rendered canvas.
 
+use crate::canvas::{Canvas, Rect, Sprite};
 use crate::error::UiError;
+use crate::host::{WindowKind, docked_layout};
+use crate::model::UiModel;
+use crate::skin::Skin;
 use crate::software::SoftwareCanvas;
+use crate::windows::{render_equalizer, render_main, render_playlist, render_visualization};
 
 /// Encodes a canvas as an RGBA8 PNG image.
 ///
@@ -25,4 +30,52 @@ pub fn encode_png(canvas: &SoftwareCanvas) -> Result<Vec<u8>, UiError> {
     }
 
     Ok(bytes)
+}
+
+/// Renders all four classic windows stacked vertically and encodes them as one PNG.
+///
+/// The windows are drawn at `scale` and placed at the docked layout, so the image is
+/// exactly `275 * scale` pixels wide.
+///
+/// # Errors
+///
+/// Returns an error when the PNG encoder rejects the framebuffer.
+pub fn render_snapshot(model: &UiModel, skin: &Skin, scale: u32) -> Result<Vec<u8>, UiError> {
+    let scale = scale.max(1);
+    let layout = docked_layout((0, 0), scale);
+    let mut canvas = SoftwareCanvas::new(
+        u32::try_from(layout.vis.width).unwrap_or(0),
+        u32::try_from(layout.vis.bottom()).unwrap_or(0),
+    );
+
+    let windows = [
+        (WindowKind::Main, layout.main),
+        (WindowKind::Equalizer, layout.eq),
+        (WindowKind::Playlist, layout.playlist),
+        (WindowKind::Visualization, layout.vis),
+    ];
+
+    for (kind, rect) in windows {
+        let mut window_canvas = SoftwareCanvas::new(
+            u32::try_from(rect.width).unwrap_or(0),
+            u32::try_from(rect.height).unwrap_or(0),
+        );
+        match kind {
+            WindowKind::Main => render_main(&mut window_canvas, model, skin, scale),
+            WindowKind::Equalizer => render_equalizer(&mut window_canvas, model, skin, scale),
+            WindowKind::Playlist => render_playlist(&mut window_canvas, model, skin, scale),
+            WindowKind::Visualization => {
+                render_visualization(&mut window_canvas, model, skin, scale);
+            }
+        }
+
+        let sprite = Sprite::from_fn(
+            u32::try_from(rect.width).unwrap_or(0),
+            u32::try_from(rect.height).unwrap_or(0),
+            |x, y| window_canvas.pixel(x, y).unwrap_or_default(),
+        );
+        canvas.blit(&sprite, Rect::new(0, rect.y, rect.width, rect.height));
+    }
+
+    encode_png(&canvas)
 }

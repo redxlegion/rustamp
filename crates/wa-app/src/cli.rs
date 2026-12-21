@@ -95,6 +95,24 @@ pub enum Command {
         #[command(subcommand)]
         action: LibraryAction,
     },
+
+    /// Start the desktop interface.
+    Ui {
+        /// Files to open in the playlist.
+        paths: Vec<PathBuf>,
+
+        /// Play through a null sink instead of an audio device.
+        #[arg(long)]
+        null: bool,
+
+        /// Integer scale factor for the windows.
+        #[arg(long, value_name = "N")]
+        scale: Option<u32>,
+
+        /// Render the four windows to this PNG and exit instead of opening windows.
+        #[arg(long, value_name = "PATH")]
+        snapshot: Option<PathBuf>,
+    },
 }
 
 /// Configuration subcommands.
