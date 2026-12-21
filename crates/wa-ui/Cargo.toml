@@ -16,6 +16,9 @@ wa-dsp = { workspace = true }
 font8x8 = { workspace = true }
 png = { workspace = true }
 thiserror = { workspace = true }
+raw-window-handle = { workspace = true }
+winit = { workspace = true }
+softbuffer = { workspace = true }
 
 [dev-dependencies]
 

@@ -4,12 +4,16 @@
 //! ships the CPU rasteriser that ADR-0008 specifies as the software backend; it is used
 //! for tests, snapshots and window presentation.
 
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 pub mod app;
 pub mod canvas;
 pub mod error;
 pub mod font;
+// `host` is the one module that talks to softbuffer/winit. It is the only place unsafe
+// is allowed, and only inside the two documented raw-handle interop impls.
+#[allow(unsafe_code)]
+pub mod host;
 pub mod model;
 pub mod scale;
 pub mod skin;
@@ -21,6 +25,7 @@ pub mod windows;
 pub use app::{UiApp, UiSettings};
 pub use canvas::{Canvas, Color, Rect, Sprite};
 pub use error::UiError;
+pub use host::{HostOptions, WindowKind, WindowLayout, docked_layout, shade_height, snap_position};
 pub use model::{HitTarget, PlaylistRow, TimeMode, TransportButton, UiAction, UiModel};
 pub use scale::ScaledCanvas;
 pub use skin::Skin;

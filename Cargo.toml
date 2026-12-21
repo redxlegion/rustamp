@@ -28,6 +28,9 @@ publish = false
 wa-core = { path = "crates/wa-core" }
 wa-dsp = { path = "crates/wa-dsp" }
 wa-ui = { path = "crates/wa-ui" }
+winit = "0.30"
+raw-window-handle = "0.6"
+softbuffer = "0.4"
 wa-config = { path = "crates/wa-config" }
 wa-codec = { path = "crates/wa-codec" }
 wa-audio = { path = "crates/wa-audio" }
