@@ -1,0 +1,403 @@
+//! Application state: player events in, user intents out.
+//!
+//! [`UiApp`] owns the retained [`UiModel`] the windows render, the shared equalizer
+//! handle the audio path reads, and the visualisation analyser fed from the engine's
+//! tap. It never blocks the audio path: every interaction is a non-blocking send or a
+//! snapshot read, and the analyser runs on the caller's thread.
+
+use std::path::Path;
+use std::time::Duration;
+
+use wa_audio::VisualizationTap;
+use wa_core::{Pan, PlaybackState, PlayerCommand, PlayerEvent, Volume};
+use wa_dsp::{Equalizer, EqualizerHandle, EqualizerSettings, SpectrumAnalyser};
+use wa_player::{Player, PlayerError, PlayerEventKind, PlayerRequest, PlayerStatus, RepeatMode};
+use wa_playlist::Playlist;
+
+use crate::error::UiError;
+use crate::model::{PlaylistRow, TimeMode, UiAction, UiModel};
+
+/// Transform size of the analyser, in samples.
+const FFT_SIZE: usize = 1024;
+/// Number of spectrum bands the visualisation draws.
+const BAND_COUNT: usize = 32;
+/// Characters per second the title marquee scrolls.
+const MARQUEE_CHARS_PER_SECOND: f32 = 4.0;
+
+/// Everything the UI needs to know about its preferences.
+#[derive(Debug, Clone, PartialEq)]
+pub struct UiSettings {
+    /// Integer scale factor applied to the windows.
+    pub scale: u32,
+    /// Name of the active skin.
+    pub skin: String,
+    /// Keep the windows above other applications.
+    pub always_on_top: bool,
+    /// Equalizer settings applied on startup.
+    pub eq: EqualizerSettings,
+}
+
+impl Default for UiSettings {
+    fn default() -> Self {
+        Self {
+            scale: 1,
+            skin: "default".to_owned(),
+            always_on_top: false,
+            eq: EqualizerSettings::default(),
+        }
+    }
+}
+
+/// The UI application state.
+impl std::fmt::Debug for UiApp {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UiApp")
+            .field("model", &self.model)
+            .field("settings", &self.settings)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The UI application state: a player, its retained model and the shared audio settings.
+pub struct UiApp {
+    player: Player,
+    settings: UiSettings,
+    model: UiModel,
+    /// Local mirror of the playlist, kept in sync with the player's playlist by this
+    /// object's own actions.
+    playlist: Playlist,
+    eq_handle: EqualizerHandle,
+    analyser: SpectrumAnalyser,
+    tap: Option<VisualizationTap>,
+    title_scroll_accum: f32,
+}
+
+impl UiApp {
+    /// Creates the application state for `player`, installing the equalizer and
+    /// taking the visualisation tap.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the player rejects the processor installation.
+    pub fn new(player: Player, settings: UiSettings) -> Result<Self, UiError> {
+        let eq_handle = EqualizerHandle::new(settings.eq.clamped());
+        player
+            .set_processor(Some(Box::new(Equalizer::new(&eq_handle))))
+            .map_err(|err| UiError::Player(err.to_string()))?;
+
+        let mut model = UiModel::new(player.status());
+        model.bands = vec![0.0; BAND_COUNT];
+
+        let mut analyser = SpectrumAnalyser::new(FFT_SIZE, BAND_COUNT);
+        analyser.set_sample_rate(model.status.output.sample_rate());
+
+        let tap = player.visualization_consumer();
+
+        Ok(Self {
+            player,
+            settings,
+            model,
+            playlist: Playlist::new(),
+            eq_handle,
+            analyser,
+            tap,
+            title_scroll_accum: 0.0,
+        })
+    }
+
+    /// Returns the retained model the windows render.
+    #[must_use]
+    pub fn model(&self) -> &UiModel {
+        &self.model
+    }
+
+    /// Returns the latest status published by the player.
+    #[must_use]
+    pub fn player_status(&self) -> PlayerStatus {
+        self.player.status()
+    }
+
+    /// Returns the equalizer handle shared with the audio path.
+    #[must_use]
+    pub fn equalizer_handle(&self) -> &EqualizerHandle {
+        &self.eq_handle
+    }
+
+    /// Returns the UI settings.
+    #[must_use]
+    pub fn settings(&self) -> &UiSettings {
+        &self.settings
+    }
+
+    /// Drains the player's event queue and re-syncs the model from the latest status.
+    pub fn drain_events(&mut self) {
+        while let Ok(event) = self.player.events().try_recv() {
+            if let PlayerEventKind::Core(PlayerEvent::TrackStarted { .. }) = event {
+                self.model.title_scroll = 0;
+                self.title_scroll_accum = 0.0;
+            }
+        }
+        self.sync_from_player();
+    }
+
+    /// Drains the visualisation tap into the analyser and updates the band levels.
+    pub fn poll_visualization(&mut self) {
+        let Some(tap) = self.tap.as_mut() else {
+            return;
+        };
+
+        let mut samples = [0.0_f32; 1024];
+        let mut total = 0;
+        while total < samples.len() {
+            let copied = tap.pop(&mut samples[total..]);
+            if copied == 0 {
+                break;
+            }
+            total += copied;
+        }
+        if total == 0 {
+            return;
+        }
+
+        self.analyser
+            .set_sample_rate(self.player.status().output.sample_rate());
+        self.analyser.push_interleaved(&samples[..total], 1);
+        self.analyser.bands(&mut self.model.bands);
+    }
+
+    /// Advances the marquee and refreshes the model.
+    pub fn tick(&mut self, dt: Duration) {
+        self.sync_from_player();
+        if self.model.status.state != PlaybackState::Playing {
+            return;
+        }
+
+        self.title_scroll_accum += dt.as_secs_f32() * MARQUEE_CHARS_PER_SECOND;
+        while self.title_scroll_accum >= 1.0 {
+            self.model.title_scroll += 1;
+            self.title_scroll_accum -= 1.0;
+        }
+    }
+
+    /// Translates a user intent into player requests and updates the model.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the player rejects a request or an intent is out of range.
+    pub fn handle_action(&mut self, action: UiAction) -> Result<(), UiError> {
+        match action {
+            UiAction::Play
+            | UiAction::Pause
+            | UiAction::Stop
+            | UiAction::Next
+            | UiAction::Previous
+            | UiAction::Seek(_)
+            | UiAction::SetVolume(_)
+            | UiAction::SetPan(_)
+            | UiAction::ToggleShuffle
+            | UiAction::CycleRepeat => self.handle_transport(action),
+            UiAction::PlayIndex(_)
+            | UiAction::RemoveIndex(_)
+            | UiAction::AddPaths(_)
+            | UiAction::Scroll(_) => self.handle_playlist(action),
+            UiAction::SetEqBand(_, _) | UiAction::SetEqPreamp(_) | UiAction::ToggleEq => {
+                self.handle_eq(action)
+            }
+            UiAction::ToggleTimeMode => {
+                self.model.time_mode = match self.model.time_mode {
+                    TimeMode::Elapsed => TimeMode::Remaining,
+                    TimeMode::Remaining => TimeMode::Elapsed,
+                };
+                Ok(())
+            }
+        }
+    }
+
+    #[allow(clippy::needless_pass_by_value)]
+    fn handle_transport(&mut self, action: UiAction) -> Result<(), UiError> {
+        match action {
+            UiAction::Play => self
+                .player
+                .command(PlayerCommand::Play)
+                .map_err(player_error)?,
+            UiAction::Pause => self
+                .player
+                .command(PlayerCommand::Pause)
+                .map_err(player_error)?,
+            UiAction::Stop => self
+                .player
+                .command(PlayerCommand::Stop)
+                .map_err(player_error)?,
+            UiAction::Next => self
+                .player
+                .command(PlayerCommand::Next)
+                .map_err(player_error)?,
+            UiAction::Previous => self
+                .player
+                .command(PlayerCommand::Previous)
+                .map_err(player_error)?,
+            UiAction::Seek(fraction) => {
+                let Some(duration) = self.player.status().duration else {
+                    return Ok(());
+                };
+                let position =
+                    Duration::from_secs_f32(duration.as_secs_f32() * fraction.clamp(0.0, 1.0));
+                self.player
+                    .command(PlayerCommand::Seek { position })
+                    .map_err(player_error)?;
+            }
+            UiAction::SetVolume(volume) => {
+                self.player
+                    .command(PlayerCommand::SetVolume {
+                        volume: Volume::new(volume),
+                    })
+                    .map_err(player_error)?;
+            }
+            UiAction::SetPan(pan) => {
+                self.player
+                    .command(PlayerCommand::SetPan { pan: Pan::new(pan) })
+                    .map_err(player_error)?;
+            }
+            UiAction::ToggleShuffle => {
+                let enabled = !self.player.status().shuffle;
+                self.player
+                    .send(PlayerRequest::SetShuffle { enabled })
+                    .map_err(player_error)?;
+            }
+            UiAction::CycleRepeat => {
+                let next = match self.player.status().repeat {
+                    RepeatMode::Off => RepeatMode::All,
+                    RepeatMode::All => RepeatMode::One,
+                    RepeatMode::One => RepeatMode::Off,
+                };
+                self.player
+                    .send(PlayerRequest::SetRepeat { mode: next })
+                    .map_err(player_error)?;
+            }
+            _ => unreachable!("handle_transport only receives transport actions"),
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::needless_pass_by_value)]
+    fn handle_playlist(&mut self, action: UiAction) -> Result<(), UiError> {
+        match action {
+            UiAction::PlayIndex(index) => {
+                self.player
+                    .send(PlayerRequest::PlayIndex { index })
+                    .map_err(player_error)?;
+            }
+            UiAction::RemoveIndex(index) => {
+                self.player
+                    .send(PlayerRequest::RemoveTrack { index })
+                    .map_err(player_error)?;
+                let _ = self.playlist.remove(index);
+                self.sync_from_player();
+            }
+            UiAction::AddPaths(paths) => {
+                self.player
+                    .send(PlayerRequest::AddTracks {
+                        paths: paths.clone(),
+                    })
+                    .map_err(player_error)?;
+                for path in &paths {
+                    self.playlist.push(path);
+                }
+                self.sync_from_player();
+            }
+            UiAction::Scroll(delta) => {
+                if delta >= 0 {
+                    self.model.scroll = self
+                        .model
+                        .scroll
+                        .saturating_add(usize::try_from(delta).unwrap_or(0));
+                } else {
+                    self.model.scroll = self
+                        .model
+                        .scroll
+                        .saturating_sub(usize::try_from(-delta).unwrap_or(0));
+                }
+                let max = self.playlist.len().saturating_sub(1);
+                if self.model.scroll > max {
+                    self.model.scroll = max;
+                }
+            }
+            _ => unreachable!("handle_playlist only receives playlist actions"),
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::needless_pass_by_value)]
+    fn handle_eq(&mut self, action: UiAction) -> Result<(), UiError> {
+        match action {
+            UiAction::SetEqBand(index, db) => {
+                if index >= 10 {
+                    return Err(UiError::Player(format!(
+                        "equalizer band {index} is out of range"
+                    )));
+                }
+                let mut settings = self.eq_handle.settings();
+                settings.bands_db[index] = db.clamp(-wa_dsp::EQ_MAX_DB, wa_dsp::EQ_MAX_DB);
+                settings.enabled = true;
+                self.eq_handle.set(settings);
+                self.model.eq = settings;
+            }
+            UiAction::SetEqPreamp(db) => {
+                let mut settings = self.eq_handle.settings();
+                settings.preamp_db = db.clamp(-wa_dsp::EQ_MAX_DB, wa_dsp::EQ_MAX_DB);
+                settings.enabled = true;
+                self.eq_handle.set(settings);
+                self.model.eq = settings;
+            }
+            UiAction::ToggleEq => {
+                let mut settings = self.eq_handle.settings();
+                settings.enabled = !settings.enabled;
+                self.eq_handle.set(settings);
+                self.model.eq = settings;
+            }
+            _ => unreachable!("handle_eq only receives equalizer actions"),
+        }
+        Ok(())
+    }
+
+    /// Re-reads the player status and rebuilds the playlist rows from the local mirror.
+    fn sync_from_player(&mut self) {
+        let status = self.player.status();
+        self.model.status = status.clone();
+        self.model.playlist = self
+            .playlist
+            .iter()
+            .enumerate()
+            .map(|(index, entry)| PlaylistRow {
+                index,
+                title: entry
+                    .title
+                    .clone()
+                    .unwrap_or_else(|| file_name(&entry.path)),
+                length: entry.length_ms.map(Duration::from_millis),
+                playing: status.current_index == Some(index),
+            })
+            .collect();
+
+        let max = self.model.playlist.len().saturating_sub(1);
+        if self.model.scroll > max {
+            self.model.scroll = max;
+        }
+    }
+}
+
+/// Converts a player error into a [`UiError`].
+///
+/// `PlayerError` is a plain enum, so moving it costs nothing.
+#[allow(clippy::needless_pass_by_value)]
+fn player_error(err: PlayerError) -> UiError {
+    UiError::Player(err.to_string())
+}
+
+/// Returns the file name of `path`, falling back to the full path.
+fn file_name(path: &Path) -> String {
+    path.file_name().map_or_else(
+        || path.to_string_lossy().into_owned(),
+        |name| name.to_string_lossy().into_owned(),
+    )
+}

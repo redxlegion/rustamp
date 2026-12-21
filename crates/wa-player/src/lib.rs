@@ -81,6 +81,16 @@ pub enum PlayerRequest {
     },
     /// Remove every track.
     ClearPlaylist,
+    /// Start the playlist entry at `index`.
+    PlayIndex {
+        /// Position in the playlist.
+        index: usize,
+    },
+    /// Remove the playlist entry at `index`.
+    RemoveTrack {
+        /// Position in the playlist.
+        index: usize,
+    },
     /// Append a track to the play queue, which plays before the rest of the playlist.
     Enqueue {
         /// File to queue.
@@ -124,6 +134,10 @@ impl std::fmt::Debug for PlayerRequest {
                 f.debug_struct("SavePlaylist").field("path", path).finish()
             }
             Self::ClearPlaylist => f.write_str("ClearPlaylist"),
+            Self::PlayIndex { index } => f.debug_struct("PlayIndex").field("index", index).finish(),
+            Self::RemoveTrack { index } => {
+                f.debug_struct("RemoveTrack").field("index", index).finish()
+            }
             Self::Enqueue { path } => f.debug_struct("Enqueue").field("path", path).finish(),
             Self::ClearQueue => f.write_str("ClearQueue"),
             Self::SetRepeat { mode } => f.debug_struct("SetRepeat").field("mode", mode).finish(),
@@ -637,6 +651,32 @@ impl Coordinator {
                 self.playlist.clear();
                 self.emit(PlayerEventKind::PlaylistChanged { length: 0 });
             }
+            PlayerRequest::PlayIndex { index } => {
+                if index < self.playlist.len() {
+                    self.start_track(index);
+                } else {
+                    self.emit_core(PlayerEvent::Error {
+                        message: format!("playlist index {index} is out of range"),
+                    });
+                }
+            }
+            PlayerRequest::RemoveTrack { index } => match self.playlist.remove(index) {
+                Ok(_) => {
+                    if self.current == Some(index) {
+                        self.stop();
+                    } else if let Some(current) = self.current
+                        && index < current
+                    {
+                        self.current = Some(current - 1);
+                    }
+                    self.emit(PlayerEventKind::PlaylistChanged {
+                        length: self.playlist.len(),
+                    });
+                }
+                Err(err) => self.emit_core(PlayerEvent::Error {
+                    message: err.to_string(),
+                }),
+            },
             PlayerRequest::Enqueue { path } => {
                 self.queue.push_back(path);
                 self.emit(PlayerEventKind::QueueChanged {

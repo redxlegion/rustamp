@@ -6,6 +6,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod app;
 pub mod canvas;
 pub mod error;
 pub mod font;
@@ -17,6 +18,7 @@ pub mod software;
 pub mod widgets;
 pub mod windows;
 
+pub use app::{UiApp, UiSettings};
 pub use canvas::{Canvas, Color, Rect, Sprite};
 pub use error::UiError;
 pub use model::{HitTarget, PlaylistRow, TimeMode, TransportButton, UiAction, UiModel};

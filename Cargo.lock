@@ -1818,9 +1818,11 @@ dependencies = [
  "font8x8",
  "png",
  "thiserror 2.0.21",
+ "wa-audio",
  "wa-core",
  "wa-dsp",
  "wa-player",
+ "wa-playlist",
 ]
 
 [[package]]
