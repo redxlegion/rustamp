@@ -151,6 +151,12 @@ pub enum HitTarget {
     EqualizerToggle,
     /// The playlist window toggle.
     PlaylistToggle,
+    /// A playlist row.
+    PlaylistRow(usize),
+    /// The equalizer preamp slider.
+    EqPreamp,
+    /// One equalizer band slider.
+    EqBand(usize),
 }
 
 /// A user intent the application turns into player requests.

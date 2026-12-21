@@ -24,6 +24,18 @@ pub use scale::ScaledCanvas;
 pub use skin::Skin;
 pub use snapshot::encode_png;
 pub use software::SoftwareCanvas;
+pub use windows::equalizer::{
+    EQ_WINDOW_SIZE, EqualizerLayout, equalizer_action, equalizer_hit_test, equalizer_layout,
+    render_equalizer,
+};
 pub use windows::main::{
     MAIN_WINDOW_SIZE, MainLayout, main_action, main_hit_test, main_layout, render_main,
+};
+pub use windows::playlist::{
+    PLAYLIST_ROW_HEIGHT, PLAYLIST_WINDOW_SIZE, PlaylistLayout, playlist_action, playlist_hit_test,
+    playlist_layout, render_playlist,
+};
+pub use windows::visualization::{
+    VIS_WINDOW_SIZE, VisualizationLayout, render_visualization, visualization_action,
+    visualization_hit_test, visualization_layout,
 };

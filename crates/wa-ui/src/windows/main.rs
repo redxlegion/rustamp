@@ -13,8 +13,8 @@ use crate::model::{HitTarget, TransportButton, UiAction, UiModel};
 use crate::scale::ScaledCanvas;
 use crate::skin::Skin;
 use crate::widgets::{
-    draw_button, draw_centred_text, draw_marquee, draw_slider, draw_toggle, fraction_at,
-    round_to_i32, text_width,
+    draw_button, draw_centred_text, draw_marquee, draw_slider, draw_toggle, draw_visualizer_bands,
+    fraction_at, text_width,
 };
 
 /// Size of the main window in logical pixels.
@@ -155,7 +155,10 @@ pub fn main_action(target: HitTarget, x: i32, skin: &Skin) -> Option<UiAction> {
         | HitTarget::Info
         | HitTarget::Visualizer
         | HitTarget::EqualizerToggle
-        | HitTarget::PlaylistToggle => None,
+        | HitTarget::PlaylistToggle
+        | HitTarget::PlaylistRow(_)
+        | HitTarget::EqPreamp
+        | HitTarget::EqBand(_) => None,
     }
 }
 
@@ -220,7 +223,7 @@ fn draw_main(canvas: &mut impl Canvas, model: &UiModel, skin: &Skin) {
     );
 
     canvas.fill_rect(layout.visualizer, skin.panel);
-    draw_bands(canvas, layout.visualizer, &model.bands, skin);
+    draw_visualizer_bands(canvas, layout.visualizer, &model.bands, skin);
 
     for (button, rect) in layout.buttons {
         let (label, active) = match button {
@@ -270,36 +273,4 @@ fn draw_main(canvas: &mut impl Canvas, model: &UiModel, skin: &Skin) {
         !model.playlist.is_empty(),
         skin,
     );
-}
-
-/// Draws the visualisation bars inside `rect`.
-fn draw_bands(canvas: &mut impl Canvas, rect: Rect, bands: &[f32], skin: &Skin) {
-    if bands.is_empty() || rect.width <= 0 || rect.height <= 0 {
-        return;
-    }
-
-    let count = i32::try_from(bands.len()).unwrap_or(1).max(1);
-    let bar_width = (rect.width / count).max(1);
-
-    for (index, level) in bands.iter().enumerate() {
-        let height = round_to_i32(rect.height as f32 * level.clamp(0.0, 1.0));
-        if height <= 0 {
-            continue;
-        }
-
-        let offset = i32::try_from(index).unwrap_or(0) * bar_width;
-        if offset >= rect.width {
-            break;
-        }
-
-        canvas.fill_rect(
-            Rect::new(
-                rect.x + offset,
-                rect.bottom() - height,
-                bar_width.min(rect.width - offset),
-                height,
-            ),
-            skin.visualizer_bar,
-        );
-    }
 }

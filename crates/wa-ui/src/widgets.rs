@@ -30,6 +30,53 @@ pub fn draw_button(canvas: &mut impl Canvas, rect: Rect, label: &str, active: bo
     draw_centred_text(canvas, rect, label, skin.button_text);
 }
 
+/// Draws a vertical slider with its knob at `fraction`, `1.0` at the top.
+pub fn draw_vertical_slider(canvas: &mut impl Canvas, rect: Rect, fraction: f32, skin: &Skin) {
+    canvas.fill_rect(rect, skin.slider_track);
+
+    let knob_height = 6.min(rect.height).max(1);
+    let span = (rect.height - knob_height).max(0);
+    let offset = round_to_i32(span as f32 * fraction.clamp(0.0, 1.0));
+    let knob_y = rect.bottom() - knob_height - offset;
+
+    canvas.fill_rect(
+        Rect::new(rect.x, knob_y, rect.width, knob_height),
+        skin.slider_knob,
+    );
+}
+
+/// Draws spectrum bars inside `rect`, one column per band value.
+pub fn draw_visualizer_bands(canvas: &mut impl Canvas, rect: Rect, bands: &[f32], skin: &Skin) {
+    if bands.is_empty() || rect.width <= 0 || rect.height <= 0 {
+        return;
+    }
+
+    let count = i32::try_from(bands.len()).unwrap_or(1).max(1);
+    let column_width = (rect.width / count).max(1);
+
+    for (index, level) in bands.iter().enumerate() {
+        let height = round_to_i32(rect.height as f32 * level.clamp(0.0, 1.0));
+        if height <= 0 {
+            continue;
+        }
+
+        let offset = i32::try_from(index).unwrap_or(0) * column_width;
+        if offset >= rect.width {
+            break;
+        }
+
+        canvas.fill_rect(
+            Rect::new(
+                rect.x + offset,
+                rect.bottom() - height,
+                column_width.min(rect.width - offset),
+                height,
+            ),
+            skin.visualizer_bar,
+        );
+    }
+}
+
 /// Draws a horizontal slider with its knob at `fraction`.
 pub fn draw_slider(canvas: &mut impl Canvas, rect: Rect, fraction: f32, skin: &Skin) {
     canvas.fill_rect(rect, skin.slider_track);

@@ -1,0 +1,145 @@
+//! The equalizer window: preamp plus ten graphic-equalizer bands.
+
+use wa_dsp::EQ_MAX_DB;
+
+use crate::canvas::{Canvas, Rect};
+use crate::model::{HitTarget, UiAction, UiModel};
+use crate::scale::ScaledCanvas;
+use crate::skin::Skin;
+use crate::widgets::{draw_centred_text, draw_vertical_slider};
+
+/// Size of the equalizer window in logical pixels.
+pub const EQ_WINDOW_SIZE: (u32, u32) = (275, 116);
+
+/// Geometry of every part of the equalizer window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EqualizerLayout {
+    /// Title bar.
+    pub title_bar: Rect,
+    /// Preamp slider.
+    pub preamp: Rect,
+    /// Band sliders, in band order.
+    pub bands: [Rect; 10],
+    /// Preamp label area.
+    pub preamp_label: Rect,
+}
+
+/// Returns the geometry of the equalizer window.
+#[must_use]
+pub fn equalizer_layout(skin: &Skin) -> EqualizerLayout {
+    let title_bar = Rect::new(0, 0, 275, skin.title_bar_height);
+
+    let bands = std::array::from_fn(|index| {
+        let x = i32::try_from(44 + index * 22).unwrap_or(0);
+        Rect::new(x, 30, 18, 58)
+    });
+
+    EqualizerLayout {
+        title_bar,
+        preamp: Rect::new(8, 30, 28, 58),
+        bands,
+        preamp_label: Rect::new(8, 92, 28, 10),
+    }
+}
+
+/// Renders the equalizer window into `canvas`, which must be [`EQ_WINDOW_SIZE`] times
+/// `scale`.
+pub fn render_equalizer(canvas: &mut impl Canvas, model: &UiModel, skin: &Skin, scale: u32) {
+    let scale = scale.max(1);
+    if scale == 1 {
+        draw_equalizer(canvas, model, skin);
+        return;
+    }
+
+    let mut scaled = ScaledCanvas::new(canvas, scale);
+    draw_equalizer(&mut scaled, model, skin);
+}
+
+/// Draws the window at logical scale.
+fn draw_equalizer(canvas: &mut impl Canvas, model: &UiModel, skin: &Skin) {
+    let layout = equalizer_layout(skin);
+    canvas.clear(skin.background);
+
+    canvas.fill_rect(layout.title_bar, skin.title_bar);
+    draw_centred_text(canvas, layout.title_bar, "EQUALIZER", skin.title_text);
+
+    draw_vertical_slider(
+        canvas,
+        layout.preamp,
+        fraction_from_db(model.eq.preamp_db),
+        skin,
+    );
+    for (index, rect) in layout.bands.iter().enumerate() {
+        draw_vertical_slider(
+            canvas,
+            *rect,
+            fraction_from_db(model.eq.bands_db[index]),
+            skin,
+        );
+    }
+
+    canvas.draw_text(
+        layout.preamp_label.x,
+        layout.preamp_label.y,
+        "PRE",
+        skin.dim_text,
+        1,
+    );
+}
+
+/// Returns the part of the equalizer window at `(x, y)`, in logical pixels.
+#[must_use]
+pub fn equalizer_hit_test(x: i32, y: i32, skin: &Skin) -> Option<HitTarget> {
+    let layout = equalizer_layout(skin);
+
+    if layout.title_bar.contains(x, y) {
+        return Some(HitTarget::TitleBar);
+    }
+    if layout.preamp.contains(x, y) {
+        return Some(HitTarget::EqPreamp);
+    }
+
+    for (index, rect) in layout.bands.iter().enumerate() {
+        if rect.contains(x, y) {
+            return Some(HitTarget::EqBand(index));
+        }
+    }
+
+    None
+}
+
+/// Returns the action a click on `target` at `y` produces.
+#[must_use]
+pub fn equalizer_action(target: HitTarget, _x: i32, y: i32, skin: &Skin) -> Option<UiAction> {
+    let layout = equalizer_layout(skin);
+
+    match target {
+        HitTarget::EqPreamp => {
+            let fraction = vertical_fraction_at(layout.preamp, y);
+            Some(UiAction::SetEqPreamp(fraction_to_db(fraction)))
+        }
+        HitTarget::EqBand(index) if index < layout.bands.len() => {
+            let rect = layout.bands[index];
+            let fraction = vertical_fraction_at(rect, y);
+            Some(UiAction::SetEqBand(index, fraction_to_db(fraction)))
+        }
+        _ => None,
+    }
+}
+
+/// Converts a decibel gain into a `0.0..=1.0` slider fraction.
+fn fraction_from_db(db: f32) -> f32 {
+    (db.clamp(-EQ_MAX_DB, EQ_MAX_DB) + EQ_MAX_DB) / (2.0 * EQ_MAX_DB)
+}
+
+/// Converts a `0.0..=1.0` slider fraction into decibels.
+fn fraction_to_db(fraction: f32) -> f32 {
+    (fraction.clamp(0.0, 1.0) * 2.0 - 1.0) * EQ_MAX_DB
+}
+
+/// Returns the fraction of `rect` that `y` falls at, `1.0` at the top.
+fn vertical_fraction_at(rect: Rect, y: i32) -> f32 {
+    let span = (rect.height - 1).max(1) as f32;
+    let offset = rect.bottom() - 1 - y;
+    (offset as f32 / span).clamp(0.0, 1.0)
+}
