@@ -19,6 +19,9 @@ pub mod windows;
 
 pub use canvas::{Canvas, Color, Rect, Sprite};
 pub use error::UiError;
+pub use model::{HitTarget, PlaylistRow, TimeMode, TransportButton, UiAction, UiModel};
+pub use scale::ScaledCanvas;
+pub use skin::Skin;
 pub use snapshot::encode_png;
 pub use software::SoftwareCanvas;
 pub use windows::main::{

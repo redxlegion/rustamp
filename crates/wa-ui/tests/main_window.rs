@@ -1,0 +1,326 @@
+//! Main-window rendering, layout and hit-testing.
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use wa_core::{Pan, PlaybackState, StreamFormat, Volume};
+use wa_player::{PlayerStatus, RepeatMode};
+use wa_ui::{
+    Color, HitTarget, MAIN_WINDOW_SIZE, Rect, Skin, SoftwareCanvas, TransportButton, UiAction,
+    UiModel, main_action, main_hit_test, main_layout, render_main,
+};
+
+fn status(position: Duration, duration: Option<Duration>) -> PlayerStatus {
+    PlayerStatus {
+        state: PlaybackState::Playing,
+        position,
+        duration,
+        track: None,
+        track_path: Some(PathBuf::from("/music/artist - song.mp3")),
+        current_index: Some(0),
+        playlist_length: 1,
+        queue_length: 0,
+        repeat: RepeatMode::Off,
+        shuffle: false,
+        volume: Volume::UNITY,
+        pan: Pan::CENTER,
+        output: StreamFormat::new(48_000, 2).expect("format"),
+        output_description: "null sink".to_owned(),
+    }
+}
+
+fn model(position: Duration, duration: Option<Duration>) -> UiModel {
+    UiModel::new(status(position, duration))
+}
+
+fn rendered(model: &UiModel) -> SoftwareCanvas {
+    let mut canvas = SoftwareCanvas::new(MAIN_WINDOW_SIZE.0, MAIN_WINDOW_SIZE.1);
+    render_main(&mut canvas, model, Skin::builtin(), 1);
+    canvas
+}
+
+#[test]
+fn the_main_window_renders_at_classic_size() {
+    let skin = Skin::builtin();
+    let canvas = rendered(&model(Duration::ZERO, Some(Duration::from_secs(100))));
+    let layout = main_layout(skin);
+
+    assert_eq!(canvas.width(), 275);
+    assert_eq!(canvas.height(), 116);
+
+    for (name, rect) in [
+        ("title bar", layout.title_bar),
+        ("time display", layout.time_display),
+        ("visualiser", layout.visualizer),
+        ("position bar", layout.position_bar),
+    ] {
+        for y in rect.y..rect.bottom() {
+            for x in rect.x..rect.right() {
+                let pixel = canvas
+                    .pixel(u32::try_from(x).expect("x"), u32::try_from(y).expect("y"))
+                    .expect("pixel inside the window");
+                assert_eq!(pixel.a, 255, "{name} pixel ({x}, {y}) is transparent");
+            }
+        }
+    }
+
+    for (button, rect) in layout.buttons {
+        let pixel = canvas
+            .pixel(
+                u32::try_from(rect.x + rect.width / 2).expect("x"),
+                u32::try_from(rect.y + rect.height / 2).expect("y"),
+            )
+            .expect("pixel");
+        assert_eq!(pixel.a, 255, "button {button:?} is not painted");
+    }
+}
+
+#[test]
+fn the_time_display_shows_the_position() {
+    let skin = Skin::builtin();
+    let layout = main_layout(skin);
+
+    let at_start = rendered(&model(Duration::ZERO, Some(Duration::from_secs(100))));
+    let later = rendered(&model(
+        Duration::from_secs(65),
+        Some(Duration::from_secs(100)),
+    ));
+
+    let differs = (layout.time_display.y..layout.time_display.bottom()).any(|y| {
+        (layout.time_display.x..layout.time_display.right()).any(|x| {
+            at_start.pixel(u32::try_from(x).expect("x"), u32::try_from(y).expect("y"))
+                != later.pixel(u32::try_from(x).expect("x"), u32::try_from(y).expect("y"))
+        })
+    });
+    assert!(differs, "the time display must change with the position");
+
+    assert_eq!(
+        main_hit_test(layout.time_display.x + 2, layout.time_display.y + 2, skin),
+        Some(HitTarget::TimeDisplay)
+    );
+}
+
+#[test]
+fn the_transport_buttons_are_hit_testable() {
+    let skin = Skin::builtin();
+    let layout = main_layout(skin);
+
+    for (button, rect) in layout.buttons {
+        let centre_x = rect.x + rect.width / 2;
+        let centre_y = rect.y + rect.height / 2;
+        assert_eq!(
+            main_hit_test(centre_x, centre_y, skin),
+            Some(HitTarget::Button(button)),
+            "the centre of {button:?} must hit that button"
+        );
+    }
+
+    let (_, first) = layout.buttons[0];
+    assert_eq!(
+        main_hit_test(first.x - 2, first.y + first.height / 2, skin),
+        None,
+        "two pixels outside a button must hit nothing"
+    );
+    assert_eq!(
+        main_hit_test(layout.info.x, layout.info.bottom() + 2, skin),
+        None,
+        "background must hit nothing"
+    );
+}
+
+#[test]
+#[allow(clippy::cast_possible_truncation)]
+fn the_position_bar_maps_clicks_to_fractions() {
+    let skin = Skin::builtin();
+    let bar: Rect = main_layout(skin).position_bar;
+
+    for (fraction, expected) in [(0.0_f32, 0.0_f32), (0.5, 0.5), (1.0, 1.0)] {
+        let x = bar.x + ((bar.width - 1) as f32 * fraction).round() as i32;
+        match main_action(HitTarget::PositionBar, x, skin) {
+            Some(UiAction::Seek(value)) => assert!(
+                (value - expected).abs() <= 0.02,
+                "click at {fraction} produced {value}, expected {expected}"
+            ),
+            other => panic!("expected a seek, got {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn sliders_clamp_to_their_range() {
+    let skin = Skin::builtin();
+    let layout = main_layout(skin);
+
+    match main_action(HitTarget::VolumeSlider, layout.volume.x - 50, skin) {
+        Some(UiAction::SetVolume(value)) => assert_eq!(value, 0.0),
+        other => panic!("expected a volume change, got {other:?}"),
+    }
+    match main_action(HitTarget::VolumeSlider, layout.volume.right() + 50, skin) {
+        Some(UiAction::SetVolume(value)) => assert_eq!(value, 1.0),
+        other => panic!("expected a volume change, got {other:?}"),
+    }
+
+    match main_action(HitTarget::PanSlider, layout.pan.x - 50, skin) {
+        Some(UiAction::SetPan(value)) => assert_eq!(value, -1.0),
+        other => panic!("expected a pan change, got {other:?}"),
+    }
+    match main_action(HitTarget::PanSlider, layout.pan.right() + 50, skin) {
+        Some(UiAction::SetPan(value)) => assert_eq!(value, 1.0),
+        other => panic!("expected a pan change, got {other:?}"),
+    }
+}
+
+#[test]
+fn transport_buttons_produce_their_commands() {
+    let skin = Skin::builtin();
+
+    let expected = [
+        (TransportButton::Previous, UiAction::Previous),
+        (TransportButton::Play, UiAction::Play),
+        (TransportButton::Pause, UiAction::Pause),
+        (TransportButton::Stop, UiAction::Stop),
+        (TransportButton::Next, UiAction::Next),
+    ];
+
+    for (button, action) in expected {
+        let produced = main_action(HitTarget::Button(button), 0, skin);
+        assert_eq!(
+            produced.as_ref(),
+            Some(&action),
+            "{button:?} must produce {action:?}"
+        );
+    }
+
+    assert_eq!(
+        main_action(HitTarget::ShuffleToggle, 0, skin),
+        Some(UiAction::ToggleShuffle)
+    );
+    assert_eq!(
+        main_action(HitTarget::RepeatToggle, 0, skin),
+        Some(UiAction::CycleRepeat)
+    );
+    assert_eq!(
+        main_action(HitTarget::TimeDisplay, 0, skin),
+        Some(UiAction::ToggleTimeMode)
+    );
+    assert_eq!(main_action(HitTarget::TitleBar, 0, skin), None);
+    assert_eq!(main_action(HitTarget::Visualizer, 0, skin), None);
+}
+
+#[test]
+fn the_builtin_skin_validates() {
+    Skin::builtin()
+        .validate()
+        .expect("the built-in skin is valid");
+}
+
+#[test]
+fn an_invalid_skin_is_rejected() {
+    let mut skin = *Skin::builtin();
+    skin.title_bar_height = -4;
+    assert!(skin.validate().is_err(), "a negative title bar must fail");
+
+    let mut skin = *Skin::builtin();
+    skin.background = Color::rgba(0, 0, 0, 128);
+    assert!(
+        skin.validate().is_err(),
+        "a translucent background must fail"
+    );
+}
+
+#[test]
+fn rendering_is_deterministic() {
+    let model = model(Duration::from_secs(42), Some(Duration::from_secs(180)));
+
+    let first = rendered(&model);
+    let second = rendered(&model);
+
+    assert_eq!(first.pixels(), second.pixels());
+}
+
+#[test]
+fn rendering_at_scale_covers_the_whole_surface() {
+    let model = model(Duration::from_secs(42), Some(Duration::from_secs(180)));
+    let mut canvas = SoftwareCanvas::new(MAIN_WINDOW_SIZE.0 * 2, MAIN_WINDOW_SIZE.1 * 2);
+
+    render_main(&mut canvas, &model, Skin::builtin(), 2);
+
+    let transparent = canvas
+        .pixels()
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|pixel| pixel[3] != 255)
+        .count();
+    assert_eq!(transparent, 0, "a scaled render must paint every pixel");
+}
+
+#[test]
+fn no_two_widgets_overlap() {
+    let skin = Skin::builtin();
+    let layout = main_layout(skin);
+
+    let mut rects: Vec<(&str, Rect)> = vec![
+        ("title bar", layout.title_bar),
+        ("time display", layout.time_display),
+        ("title", layout.title),
+        ("info", layout.info),
+        ("visualiser", layout.visualizer),
+        ("position bar", layout.position_bar),
+        ("volume", layout.volume),
+        ("pan", layout.pan),
+        ("shuffle", layout.shuffle),
+        ("repeat", layout.repeat),
+        ("equalizer toggle", layout.equalizer_toggle),
+        ("playlist toggle", layout.playlist_toggle),
+    ];
+    for (button, rect) in layout.buttons {
+        rects.push(("button", rect));
+        let _ = button;
+    }
+
+    for (index, (name, rect)) in rects.iter().enumerate() {
+        for (other_name, other) in rects.iter().skip(index + 1) {
+            assert!(
+                rect.intersect(other).is_none(),
+                "{name} {rect:?} overlaps {other_name} {other:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn every_widget_fits_inside_the_window() {
+    let skin = Skin::builtin();
+    let layout = main_layout(skin);
+    let window = Rect::new(
+        0,
+        0,
+        i32::try_from(MAIN_WINDOW_SIZE.0).expect("width"),
+        i32::try_from(MAIN_WINDOW_SIZE.1).expect("height"),
+    );
+
+    let mut rects = vec![
+        layout.title_bar,
+        layout.time_display,
+        layout.title,
+        layout.info,
+        layout.visualizer,
+        layout.position_bar,
+        layout.volume,
+        layout.pan,
+        layout.shuffle,
+        layout.repeat,
+        layout.equalizer_toggle,
+        layout.playlist_toggle,
+    ];
+    rects.extend(layout.buttons.iter().map(|(_, rect)| *rect));
+
+    for rect in rects {
+        assert_eq!(
+            rect.intersect(&window),
+            Some(rect),
+            "{rect:?} must lie inside the window"
+        );
+    }
+}
