@@ -56,9 +56,10 @@ impl EqualizerSettings {
 /// Settings published for the audio path.
 ///
 /// The fields are atomics rather than a mutex-protected struct: the decode thread reads
-/// them once per block and must never block or allocate. Writers publish every field
-/// first and bump `version` last, so a reader that sees the same version before and after
-/// reading the fields holds a consistent snapshot.
+/// them once per block and must never block or allocate. `version` is a sequence number
+/// used as a seqlock: writers bump it to odd before storing the fields and to even
+/// after, and readers retry while it is odd or changes during the read, so a reader
+/// never sees a torn mixture of two settings.
 #[derive(Debug, Default)]
 struct Shared {
     enabled: AtomicBool,
@@ -69,12 +70,15 @@ struct Shared {
 
 impl Shared {
     fn store(&self, settings: EqualizerSettings) {
+        // Odd sequence: a write is in progress.
+        self.version.fetch_add(1, Ordering::AcqRel);
         self.enabled.store(settings.enabled, Ordering::Relaxed);
         self.preamp_bits
             .store(settings.preamp_db.to_bits(), Ordering::Relaxed);
         for (slot, band) in self.bands_bits.iter().zip(settings.bands_db) {
             slot.store(band.to_bits(), Ordering::Relaxed);
         }
+        // Even sequence: the fields are published.
         self.version.fetch_add(1, Ordering::Release);
     }
 
@@ -109,10 +113,10 @@ impl EqualizerHandle {
         handle
     }
 
-    /// Returns the current settings.
+    /// Returns the current settings, read consistently.
     #[must_use]
     pub fn settings(&self) -> EqualizerSettings {
-        self.shared.load()
+        self.snapshot().0
     }
 
     /// Replaces the settings; the equalizer picks them up on its next block.
@@ -124,6 +128,10 @@ impl EqualizerHandle {
     fn snapshot(&self) -> (EqualizerSettings, u64) {
         loop {
             let before = self.shared.version.load(Ordering::Acquire);
+            if before % 2 == 1 {
+                // A write is in progress.
+                continue;
+            }
             let settings = self.shared.load();
             let after = self.shared.version.load(Ordering::Acquire);
             if before == after {

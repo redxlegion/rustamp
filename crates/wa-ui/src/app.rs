@@ -87,6 +87,7 @@ impl UiApp {
 
         let mut model = UiModel::new(player.status());
         model.bands = vec![0.0; BAND_COUNT];
+        model.eq = settings.eq.clamped();
 
         let mut analyser = SpectrumAnalyser::new(FFT_SIZE, BAND_COUNT);
         analyser.set_sample_rate(model.status.output.sample_rate());
@@ -197,6 +198,7 @@ impl UiApp {
             | UiAction::ToggleShuffle
             | UiAction::CycleRepeat => self.handle_transport(action),
             UiAction::PlayIndex(_)
+            | UiAction::SelectIndex(_)
             | UiAction::RemoveIndex(_)
             | UiAction::AddPaths(_)
             | UiAction::Scroll(_) => self.handle_playlist(action),
@@ -282,6 +284,11 @@ impl UiApp {
     #[allow(clippy::needless_pass_by_value)]
     fn handle_playlist(&mut self, action: UiAction) -> Result<(), UiError> {
         match action {
+            UiAction::SelectIndex(index) => {
+                if index < self.playlist.len() {
+                    self.model.selected = Some(index);
+                }
+            }
             UiAction::PlayIndex(index) => {
                 self.player
                     .send(PlayerRequest::PlayIndex { index })
@@ -310,12 +317,12 @@ impl UiApp {
                     self.model.scroll = self
                         .model
                         .scroll
-                        .saturating_add(usize::try_from(delta).unwrap_or(0));
+                        .saturating_add(usize::try_from(delta.unsigned_abs()).unwrap_or(0));
                 } else {
                     self.model.scroll = self
                         .model
                         .scroll
-                        .saturating_sub(usize::try_from(-delta).unwrap_or(0));
+                        .saturating_sub(usize::try_from(delta.unsigned_abs()).unwrap_or(0));
                 }
                 let max = self.playlist.len().saturating_sub(1);
                 if self.model.scroll > max {

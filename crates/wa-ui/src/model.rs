@@ -184,6 +184,8 @@ pub enum UiAction {
     CycleRepeat,
     /// Play the playlist entry at an index.
     PlayIndex(usize),
+    /// Select the playlist entry at an index without starting it.
+    SelectIndex(usize),
     /// Remove the playlist entry at an index.
     RemoveIndex(usize),
     /// Set one equalizer band, in decibels.

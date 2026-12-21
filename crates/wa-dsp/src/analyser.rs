@@ -213,6 +213,10 @@ pub fn hann_window(out: &mut [f32]) {
 /// This helper allocates and is meant for tests and offline analysis; the
 /// [`SpectrumAnalyser`] uses the same transform without allocating.
 pub fn magnitude_spectrum(input: &[f32], out: &mut [f32]) {
+    if input.is_empty() {
+        out.fill(0.0);
+        return;
+    }
     let size = input.len().next_power_of_two();
     let size = if size > input.len() { size / 2 } else { size };
     if size == 0 {

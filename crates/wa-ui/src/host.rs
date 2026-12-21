@@ -261,6 +261,8 @@ struct Host {
     windows: Vec<WindowState>,
     drag: Option<(WindowId, HitTarget)>,
     last_title_click: Option<(WindowId, Instant)>,
+    last_row_click: Option<(WindowId, usize, Instant)>,
+    hidden: std::collections::HashSet<WindowId>,
     cursor: HashMap<WindowId, (f32, f32)>,
     last_tick: Option<Instant>,
 }
@@ -273,6 +275,8 @@ impl Host {
             windows: Vec::new(),
             drag: None,
             last_title_click: None,
+            last_row_click: None,
+            hidden: std::collections::HashSet::new(),
             cursor: HashMap::new(),
             last_tick: None,
         }
@@ -504,6 +508,33 @@ impl Host {
             return;
         }
 
+        // The EQ and playlist toggles hide or show their window.
+        if matches!(target, HitTarget::EqualizerToggle) {
+            self.toggle_window_visible(WindowKind::Equalizer);
+            return;
+        }
+        if matches!(target, HitTarget::PlaylistToggle) {
+            self.toggle_window_visible(WindowKind::Playlist);
+            return;
+        }
+
+        // A playlist row selects on the first click and plays on the second.
+        if let HitTarget::PlaylistRow(index) = target {
+            let now = Instant::now();
+            if let Some((id, row, when)) = self.last_row_click
+                && id == window_id
+                && row == index
+                && now.duration_since(when) < Duration::from_millis(400)
+            {
+                self.last_row_click = None;
+                let _ = self.app.handle_action(UiAction::PlayIndex(index));
+                return;
+            }
+            self.last_row_click = Some((window_id, index, now));
+            let _ = self.app.handle_action(UiAction::SelectIndex(index));
+            return;
+        }
+
         // Sliders and bars drag continuously; other targets fire once per click.
         let draggable = matches!(
             target,
@@ -663,6 +694,21 @@ impl Host {
         }
     }
 
+    /// Hides or shows the window of `kind`, if it exists.
+    fn toggle_window_visible(&mut self, kind: WindowKind) {
+        let Some(state) = self.windows.iter().find(|state| state.kind == kind) else {
+            return;
+        };
+        let id = state.window.id();
+        let visible = !self.hidden.contains(&id);
+        if visible {
+            self.hidden.remove(&id);
+        } else {
+            self.hidden.insert(id);
+        }
+        state.window.set_visible(visible);
+    }
+
     fn toggle_shade(&mut self, window_id: WindowId) {
         let Some(index) = self
             .windows
@@ -767,7 +813,9 @@ impl ApplicationHandler for Host {
         self.app.tick(dt);
 
         for state in &self.windows {
-            state.window.request_redraw();
+            if !self.hidden.contains(&state.window.id()) {
+                state.window.request_redraw();
+            }
         }
 
         event_loop.set_control_flow(ControlFlow::WaitUntil(now + Duration::from_millis(16)));

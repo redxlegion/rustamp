@@ -57,6 +57,9 @@ impl<C: Canvas> Canvas for ScaledCanvas<'_, C> {
     }
 
     fn blit(&mut self, source: &Sprite, dest: Rect) {
+        if source.width == 0 || source.height == 0 {
+            return;
+        }
         // Sprites are small and blits are rare, so scaling pixel by pixel avoids
         // allocating a scaled copy on every frame.
         let width = i32::try_from(source.width).unwrap_or(0);
