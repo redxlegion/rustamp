@@ -4,6 +4,7 @@ members = [
     "crates/wa-core",
     "crates/wa-dsp",
     "crates/wa-ui",
+    "crates/wa-skin",
     "crates/wa-config",
     "crates/wa-codec",
     "crates/wa-audio",
@@ -39,6 +40,7 @@ wa-playlist = { path = "crates/wa-playlist" }
 wa-player = { path = "crates/wa-player" }
 wa-metadata = { path = "crates/wa-metadata" }
 wa-library = { path = "crates/wa-library" }
+wa-skin = { path = "crates/wa-skin" }
 
 # Third-party (each addition requires a note in docs/development/conventions.md)
 serde = { version = "1.0", features = ["derive"] }
@@ -63,6 +65,9 @@ font8x8 = "0.3"
 png = "0.18"
 rtrb = "0.3"
 crossbeam-channel = "0.5"
+zip = "9.10"
+wgpu = "31.0.1"
+pollster = "1.0"
 
 # Dev-only
 tempfile = "3"

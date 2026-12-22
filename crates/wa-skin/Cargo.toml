@@ -1,0 +1,18 @@
+[package]
+name = "wa-skin"
+description = "Winamp skin loading: .wsz/.wal/.zip archives, BMP sprites, classic and modern skins"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+thiserror = { workspace = true }
+zip = { workspace = true }
+
+[dev-dependencies]
+zip = { workspace = true }
+
+[lints]
+workspace = true
