@@ -231,7 +231,9 @@ fn load_round_trip_classic_skin() {
     ]));
     let skin = load(&bytes).unwrap();
     assert!(skin.is_classic());
-    let Skin::Classic(classic) = skin;
+    let Skin::Classic(classic) = skin else {
+        panic!("expected classic skin");
+    };
     assert_eq!(classic.defects(), []);
     assert!(classic.sprite("main.bmp").is_some());
     assert_eq!(classic.pedit().text(0), Some("Hello"));

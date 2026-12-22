@@ -15,6 +15,7 @@ mod classic;
 mod error;
 mod fonts;
 mod layout;
+mod modern;
 mod pedit;
 mod skin;
 mod viscolor;
@@ -28,6 +29,7 @@ pub use layout::{
     MAIN_WINDOW_HEIGHT, MAIN_WINDOW_SIZE, MAIN_WINDOW_WIDTH, TITLEBAR_HEIGHT, mask_shape,
     transparency_key_pixels,
 };
+pub use modern::{ModernSkin, assemble_modern};
 pub use pedit::Pedit;
 pub use skin::{Skin, SkinDefect, load};
 pub use viscolor::VisColor;

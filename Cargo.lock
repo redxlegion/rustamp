@@ -2950,6 +2950,8 @@ dependencies = [
 name = "wa-skin"
 version = "0.1.0"
 dependencies = [
+ "png",
+ "roxmltree",
  "thiserror 2.0.21",
  "zip",
 ]
