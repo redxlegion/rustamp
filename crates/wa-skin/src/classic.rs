@@ -7,6 +7,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use crate::fonts::{FontKind, SpriteFont, extract_font};
 use crate::{Archive, Bitmap, Pedit, SkinDefect, SkinError, VisColor};
 
 /// A classic skin assembled from a `.wsz` archive.
@@ -28,6 +29,20 @@ impl ClassicSkin {
     /// Cut a sub-rectangle out of the named sprite.
     pub fn cut(&self, name: &str, x: u32, y: u32, width: u32, height: u32) -> Option<Bitmap> {
         self.sprite(name)?.cut(x, y, width, height)
+    }
+
+    /// The sprite font for `kind`, cut from its BMP (`text.bmp`,
+    /// `numbers.bmp`, or `nums_ex.bmp`). Returns `None` when the sprite is
+    /// absent or too small for the full grid, or for `Gen`/`GenEx`, whose
+    /// glyphs are variable-width upstream.
+    pub fn font(&self, kind: FontKind) -> Option<SpriteFont> {
+        let name = match kind {
+            FontKind::Text => "text.bmp",
+            FontKind::Numbers => "numbers.bmp",
+            FontKind::NumbersEx => "nums_ex.bmp",
+            FontKind::Gen | FontKind::GenEx => return None,
+        };
+        extract_font(self.sprite(name)?, kind)
     }
 
     /// Shape mask for a window (e.g. `"main"`), from its `*.bmpskn` file.

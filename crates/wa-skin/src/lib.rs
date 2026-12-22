@@ -13,6 +13,8 @@ mod archive;
 mod bitmap;
 mod classic;
 mod error;
+mod fonts;
+mod layout;
 mod pedit;
 mod skin;
 mod viscolor;
@@ -21,6 +23,11 @@ pub use archive::{Archive, MAX_ENTRIES, MAX_ENTRY_BYTES, MAX_TOTAL_BYTES};
 pub use bitmap::{Bitmap, Pixel};
 pub use classic::{ClassicSkin, assemble_classic};
 pub use error::SkinError;
+pub use fonts::{FontKind, SpriteFont, glyph_grid};
+pub use layout::{
+    MAIN_WINDOW_HEIGHT, MAIN_WINDOW_SIZE, MAIN_WINDOW_WIDTH, TITLEBAR_HEIGHT, mask_shape,
+    transparency_key_pixels,
+};
 pub use pedit::Pedit;
 pub use skin::{Skin, SkinDefect, load};
 pub use viscolor::VisColor;
