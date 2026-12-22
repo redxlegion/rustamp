@@ -11,10 +11,16 @@
 
 mod archive;
 mod bitmap;
+mod classic;
 mod error;
+mod pedit;
 mod skin;
+mod viscolor;
 
 pub use archive::{Archive, MAX_ENTRIES, MAX_ENTRY_BYTES, MAX_TOTAL_BYTES};
 pub use bitmap::{Bitmap, Pixel};
+pub use classic::{ClassicSkin, assemble_classic};
 pub use error::SkinError;
-pub use skin::SkinDefect;
+pub use pedit::Pedit;
+pub use skin::{Skin, SkinDefect, load};
+pub use viscolor::VisColor;
