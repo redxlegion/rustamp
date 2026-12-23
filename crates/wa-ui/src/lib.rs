@@ -37,6 +37,7 @@ pub use skin::Skin;
 pub use snapshot::{encode_png, render_snapshot};
 pub use software::SoftwareCanvas;
 pub use sprite_font::draw_sprite_text;
+pub use windows::draw_backdrop;
 pub use windows::equalizer::{
     EQ_WINDOW_SIZE, EqualizerLayout, equalizer_action, equalizer_hit_test, equalizer_layout,
     render_equalizer,

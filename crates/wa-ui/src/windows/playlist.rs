@@ -2,6 +2,7 @@
 
 use wa_core::time::format_mmss;
 
+use super::draw_backdrop;
 use crate::active::ActiveSkin;
 use crate::canvas::{Canvas, Rect};
 use crate::model::{HitTarget, UiAction, UiModel};
@@ -62,6 +63,7 @@ pub fn render_playlist(canvas: &mut impl Canvas, model: &UiModel, skin: &ActiveS
 fn draw_playlist(canvas: &mut impl Canvas, model: &UiModel, skin: &ActiveSkin) {
     let layout = playlist_layout(skin.palette);
     canvas.clear(skin.palette.background);
+    draw_backdrop(canvas, skin);
     if let Some(background) = skin.sprite("plext.bmp") {
         canvas.blit(
             &background,

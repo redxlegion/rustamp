@@ -1,5 +1,22 @@
 //! The classic windows.
 
+use crate::active::ActiveSkin;
+use crate::canvas::{Canvas, Rect};
+
+/// Draws the modern skin's background image (scaled to the surface) first,
+/// before classic widgets draw on top. Returns `true` when a backdrop was
+/// drawn; without a modern background the surface is left untouched.
+pub fn draw_backdrop(canvas: &mut impl Canvas, skin: &ActiveSkin) -> bool {
+    let (width, height) = canvas.size();
+    let Some(sprite) = skin.modern_background_sprite((width, height)) else {
+        return false;
+    };
+    let width = i32::try_from(sprite.width).unwrap_or(i32::MAX);
+    let height = i32::try_from(sprite.height).unwrap_or(i32::MAX);
+    canvas.blit(&sprite, Rect::new(0, 0, width, height));
+    true
+}
+
 pub mod equalizer;
 pub mod main;
 pub mod playlist;

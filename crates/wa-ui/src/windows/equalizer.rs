@@ -2,6 +2,7 @@
 
 use wa_dsp::EQ_MAX_DB;
 
+use super::draw_backdrop;
 use crate::active::ActiveSkin;
 use crate::canvas::{Canvas, Rect};
 use crate::model::{HitTarget, UiAction, UiModel};
@@ -60,6 +61,7 @@ pub fn render_equalizer(canvas: &mut impl Canvas, model: &UiModel, skin: &Active
 fn draw_equalizer(canvas: &mut impl Canvas, model: &UiModel, skin: &ActiveSkin) {
     let layout = equalizer_layout(skin.palette);
     canvas.clear(skin.palette.background);
+    draw_backdrop(canvas, skin);
     if let Some(background) = skin.sprite("eqmain.bmp") {
         canvas.blit(
             &background,

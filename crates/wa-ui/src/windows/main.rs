@@ -8,6 +8,7 @@
 use wa_core::PlaybackState;
 use wa_player::RepeatMode;
 
+use super::draw_backdrop;
 use crate::active::ActiveSkin;
 use crate::canvas::{Canvas, Rect};
 use crate::model::{HitTarget, TransportButton, UiAction, UiModel};
@@ -180,6 +181,7 @@ pub fn render_main(canvas: &mut impl Canvas, model: &UiModel, skin: &ActiveSkin,
 fn draw_main(canvas: &mut impl Canvas, model: &UiModel, skin: &ActiveSkin) {
     let layout = main_layout(skin.palette);
     canvas.clear(skin.palette.background);
+    draw_backdrop(canvas, skin);
 
     // Sprites draw over the cleared background; the palette rects below
     // (time display, visualizer, buttons, ...) stay on top.

@@ -86,6 +86,39 @@ impl ActiveSkin {
         self.classic.as_deref().and_then(|skin| skin.font(kind))
     }
 
+    /// The modern skin's background image scaled (nearest-neighbour) to
+    /// `size`, or `None` when there is no modern backdrop.
+    pub fn modern_background_sprite(&self, size: (u32, u32)) -> Option<Sprite> {
+        let bitmap = self.modern.as_deref()?.background()?;
+        if size.0 == 0 || size.1 == 0 || bitmap.width == 0 || bitmap.height == 0 {
+            return None;
+        }
+        let mut pixels = Vec::with_capacity(size.0 as usize * size.1 as usize);
+        for y in 0..size.1 {
+            let src_y = u32::try_from(u64::from(y) * u64::from(bitmap.height) / u64::from(size.1))
+                .unwrap_or(bitmap.height - 1);
+            for x in 0..size.0 {
+                let src_x =
+                    u32::try_from(u64::from(x) * u64::from(bitmap.width) / u64::from(size.0))
+                        .unwrap_or(bitmap.width - 1);
+                pixels.push(bitmap.pixel(src_x, src_y).unwrap_or_default());
+            }
+        }
+        Some(Sprite {
+            width: size.0,
+            height: size.1,
+            pixels: pixels
+                .into_iter()
+                .map(|pixel| Color {
+                    r: pixel.r,
+                    g: pixel.g,
+                    b: pixel.b,
+                    a: pixel.a,
+                })
+                .collect(),
+        })
+    }
+
     /// Draws a classic sprite (if present) into `rect`; palette rendering is
     /// left to the caller when the sprite is absent.
     pub fn draw_sprite(

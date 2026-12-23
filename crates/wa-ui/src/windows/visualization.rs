@@ -1,5 +1,6 @@
 //! The visualisation window: the spectrum analyser's output, drawn as bars.
 
+use super::draw_backdrop;
 use crate::active::ActiveSkin;
 use crate::canvas::{Canvas, Rect};
 use crate::model::{HitTarget, UiAction, UiModel};
@@ -52,6 +53,7 @@ pub fn render_visualization(
 fn draw_visualization(canvas: &mut impl Canvas, model: &UiModel, skin: &ActiveSkin) {
     let layout = visualization_layout(skin.palette);
     canvas.clear(skin.palette.background);
+    draw_backdrop(canvas, skin);
 
     canvas.fill_rect(layout.title_bar, skin.palette.title_bar);
     draw_centred_text(
