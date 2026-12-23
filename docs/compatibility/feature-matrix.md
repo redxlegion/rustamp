@@ -108,10 +108,10 @@ Symphonia 0.6.1 capability set was verified against its published support matrix
 
 | Feature | Source | Evidence | Rust equivalent | Milestone |
 |---|---|---|---|---|
-| Classic skin loading (`.wsz`/`.zip`/`.wal`) | Exists | `Src/Winamp/Skins.cpp` (minizip), `pledit.txt`, `viscolor.txt` | `wa-skin` archive reader + sprite atlas + region/alpha masks | M5 |
-| Classic main window / EQ / playlist editor layout | Exists | `draw_main.cpp`, `draw_eq.cpp`, `draw_pe.cpp`, sprite names in `draw.cpp`/`Winamp.rc` | pixel-exact layout model + renderer, built-in skin (done, M4); real skin assets in M5 | M4 (built-in) / M5 (skins) |
-| Bitmap fonts (text/numbers sprites) | Exists | `text.bmp`, `numbers.bmp`, `nums_ex.bmp`, `gen.bmp` | embedded `font8x8` bitmap font (done, M4); skin fonts in M5 | M4 (built-in) / M5 (skins) |
-| Modern WasabiXML skins | Exists | `Src/Wasabi/api/skin` (`SkinParser`), bundled `skin.xml` + `xml/*.xml` | XML element model subset; **full fidelity blocked by Maki** | M5 (subset) / M8 (stretch) |
+| Classic skin loading (`.wsz`/`.zip`/`.wal`) | Exists | `Src/Winamp/Skins.cpp` (minizip), `pledit.txt`, `viscolor.txt` | `wa-skin` archive reader + sprite atlas + region/alpha masks (done, M5) | M5 ✅ |
+| Classic main window / EQ / playlist editor layout | Exists | `draw_main.cpp`, `draw_eq.cpp`, `draw_pe.cpp`, sprite names in `draw.cpp`/`Winamp.rc` | pixel-exact layout model + renderer, built-in skin (done, M4); real skin assets in M5 (done) | M4 (built-in) / M5 (skins) ✅ |
+| Bitmap fonts (text/numbers sprites) | Exists | `text.bmp`, `numbers.bmp`, `nums_ex.bmp`, `gen.bmp` | embedded `font8x8` bitmap font (done, M4); skin fonts in M5 (done) | M4 (built-in) / M5 (skins) ✅ |
+| Modern WasabiXML skins | Exists | `Src/Wasabi/api/skin` (`SkinParser`), bundled `skin.xml` + `xml/*.xml` | XML element model subset (done, M5: backdrop model, scripts ignored); **full fidelity blocked by Maki** | M5 (subset) ✅ / M8 (stretch) |
 | Maki scripts (`.m`/`.maki`) | Exists | `Src/resources/skins/*/scripts`, `Src/Wasabi/api/script` | **Non-goal** (custom VM + widget bindings); documented limitation | — |
 | Window snapping / docking / shading | Exists | `Src/Wasabi/api/wndmgr/snappnt.cpp`, `skinWindow.cpp` | `wa-ui` window manager (done, M4) | M4 |
 | Always-on-top, transparency, non-rectangular windows | Exists | `main_nonclient.cpp`, `dwm.cpp`, `alphamgr.cpp` | always-on-top (done, M4); per-pixel alpha and non-rectangular windows need the GPU backend (M5) | M4 (always-on-top) / M5 |

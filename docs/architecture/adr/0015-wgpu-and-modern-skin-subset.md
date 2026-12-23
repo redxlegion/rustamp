@@ -1,0 +1,78 @@
+# ADR-0015 — M5 ships the `wgpu` backend and a static modern-skin subset
+
+- **Status:** Accepted (amends [ADR-0008](0008-ui-rendering-winit-wgpu.md), [ADR-0011](0011-skin-format-support.md) and [ADR-0014](0014-software-rasteriser-first.md))
+- **Date:** 2026-12-22
+
+## Context
+
+ADR-0014 deferred the `wgpu` backend to M5, where skin loading exists.
+M5 delivers both: `wa-skin` reads `.wsz`/`.zip`/`.wal` archives, classic
+and modern skins, and `wa-ui` renders classic sprites and modern
+backgrounds, with a `wgpu` backend (`GpuCanvas`) alongside the software
+rasteriser.
+
+## Decision
+
+1. **The `wgpu` backend ships in M5.** `wa-ui` now depends on `wgpu`
+   31 and `pollster` (the same "only `wa-ui`" rule as `winit`/`softbuffer`).
+   Draw calls are batched into a `QuadBatch` and sprites are packed into a
+   content-addressed atlas; `GpuCanvas::render` uploads dirty textures and
+   presents one frame. The host tries `GpuContext::try_acquire()` once at
+   startup; any failure (no adapter, surface error) falls back to the
+   software canvas for all windows, permanently. CI has no GPU, so the
+   CPU-side core (`QuadBatch`, `Atlas`) is headless-tested and the on-screen
+   `GpuCanvas` path is verified manually.
+2. **Modern skins are a static subset (backdrop model).** `skin.xml` +
+   the first window XML: the first `<Background>` and static `<Image>`
+   elements are decoded (BMP/PNG); `<Script>`/`.m` elements set
+   `scripts_ignored` with a defect. A modern skin supplies background art;
+   classic windows draw on top, so transport stays fully interactive.
+   Modern skins never drive widgets; the Maki VM stays out of scope
+   (ADR-0011).
+3. **Classic skins are full fidelity for the sprite assets we decode.**
+   `pledit.txt`/`viscolor.txt` are parsed tolerantly; sprite fonts come
+   from `text.bmp`/`numbers.bmp`/`nums_ex.bmp` using the upstream
+   `getXYfromChar` cell mapping; `*.bmpskn` window masks use the magenta
+   transparency key (`0xFF00FF` — the community convention; no `bmpskn`
+   literal exists in the upstream sources, so this is recorded as an
+   assumption with a per-asset fallback).
+4. **Skin switching is live.** `UiApp::request_skin_load` parses on a
+   worker thread; `poll_skin_loads` swaps the `Arc<ActiveSkin>` atomically.
+   A failed load keeps the current skin and reports a defect. The initial
+   skin is `--skin PATH`, or the generated embedded default
+   (`scripts/gen-skins.py` → `fixtures/skins/default.wsz`).
+
+## Trade-off
+
+- **Gained:** real third-party classic skins render with sprite art and
+  sprite fonts; modern skins show their background art; skin changes
+  never interrupt playback.
+- **Deferred:** Maki scripts, modern widgets, gen-plugin skins, skin
+  editing, and non-rectangular windows on alpha-less platforms (the
+  softbuffer host ignores shapes). The `.bmpskn` magenta key is an
+  unverified assumption — a mask without a magenta key is treated as
+  fully opaque, so a wrong key degrades to a rectangular window rather
+  than a broken skin.
+- **Risk accepted:** the `GpuCanvas` path is not covered by CI (no GPU);
+  its headless core is unit-tested and the surface path is verified
+  manually. A mid-run GPU failure falls back to software permanently.
+
+## Alternatives considered
+
+- **Software-only in M5** — rejected: the `wgpu` backend was the point
+  of the skin milestone (atlas sprite blits, alpha masks).
+- **Full modern-skin fidelity (Maki VM)** — rejected in ADR-0011;
+  remains out of scope.
+- **Modern skins driving widgets** — rejected: without the Maki VM,
+  modern window layouts cannot be evaluated; the backdrop model keeps
+  classic windows interactive.
+
+## Consequences
+
+- `wa-skin` depends only on `zip`, `roxmltree` and `thiserror`; `wgpu`
+  and `pollster` stay in `wa-ui`.
+- The `Canvas` trait keeps `clear_transparent`/`apply_shape`; the
+  software backend implements both, the GPU backend composites the
+  shape as a texture in the shader.
+- ADR-0008's `wgpu` plan is now implemented; ADR-0014's deferral is
+  closed by this ADR.

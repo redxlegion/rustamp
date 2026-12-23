@@ -7,8 +7,8 @@
 | Project | `winamp-rs` — clean-room Rust reimplementation of the Winamp desktop player |
 | Upstream reference | `alexfreud/winamp` `community` @ `0954e03b3acbc11b6c90298598db6b6469568d72` (read-only) |
 | Rewrite root | `/Users/redlegion/Documents/rustrewrite/winamp-rs` (separate git repository) |
-| Last update | 2026-12-20 |
-| Current milestone | **M5 — Skinning** (next) |
+| Last update | 2026-12-22 |
+| Current milestone | **M6 — DSP and plugins** (next) |
 
 ## Milestone status
 
@@ -19,7 +19,7 @@
 | M2 — Audio playback (vertical slice) | ✅ complete | fmt / clippy `-D warnings` / check / **171 tests**, including a no-allocation proof |
 | M3 — Media management | ✅ complete | fmt / clippy `-D warnings` / check / **235 tests** |
 | M4 — User interface | ✅ complete | fmt / clippy `-D warnings` / check / **312 tests**, including reference-image, stall and equalizer-latency regression tests |
-| M5 — Skinning | ⬜ not started | — |
+| M5 — Skinning | ✅ complete | fmt / clippy `-D warnings` / check / **396 tests**, including skin archive, font, mask, backdrop and GPU-core tests |
 | M6 — DSP and plugins | ⬜ not started | — |
 | M7 — Advanced features | ⬜ not started | — |
 | M8 — Production readiness | ⬜ not started | — |
@@ -123,10 +123,33 @@ git -C <upstream> status --porcelain                    → empty (upstream unto
 
 **Known limitations carried into M5:**
 
-- The `wgpu` backend is not implemented (ADR-0014). Windows are opaque rectangles drawn with the built-in skin's colours; per-pixel alpha and non-rectangular windows need the GPU backend.
-- Skin loading (`.wsz`/`.wal`) is not implemented; the built-in skin is the only one.
+- The `wgpu` backend is not implemented (ADR-0014). Windows are opaque rectangles drawn with the built-in skin's colours; per-pixel alpha and non-rectangular windows need the GPU backend. *(Resolved in M5, ADR-0015.)*
+- Skin loading (`.wsz`/`.wal`) is not implemented; the built-in skin is the only one. *(Resolved in M5.)*
 - Media keys are handled through `Key::Character` mappings and may differ on non-QWERTY layouts.
 - The `wgpu` backend and skin sprite atlas are M5 work.
+
+### 2026-12-22 — M5: skinning
+
+**Crates added:** `wa-skin` (archive reader, BMP decode, classic assembly, sprite fonts, window masks, modern WasabiXML static subset, embedded default skin); `wa-ui` gained the `wgpu` backend (`GpuCanvas`, `QuadBatch`, sprite atlas), `ActiveSkin`, shape ops, classic-sprite rendering and modern backdrop rendering; `wa-app` gained `ui --skin`.
+
+- **`wa-skin`** — `.wsz`/`.zip`/`.wal` archives with untrusted-input caps (256 entries, 16 MiB per entry, 64 MiB total, BMP dims ≤ 4096×4096, path-traversal rejection); `pledit.txt`/`viscolor.txt` tolerant parsing; sprite fonts from `text.bmp`/`numbers.bmp`/`nums_ex.bmp` using the upstream `getXYfromChar` cell mapping; `*.bmpskn` masks with the magenta transparency key; modern skins as a static subset (first `<Background>` + static `<Image>` elements, scripts detected and ignored).
+- **`wa-ui`** — `Canvas::clear_transparent`/`apply_shape` (software + GPU); `ScaledCanvas::blit` scales a sprite once; render functions take `ActiveSkin` and blit classic sprites over the palette background with per-window fallback; `draw_backdrop` draws modern background art under classic widgets; `GpuCanvas` batches quads and packs sprites into a content-addressed atlas; the host selects the GPU backend once and falls back to software on any GPU error.
+- **Live skin switching** — `UiApp::request_skin_load` parses on a worker thread and `poll_skin_loads` swaps the active skin atomically; `Ctrl+Shift+S` cycles the skins in the data directory's `skins/` folder. `ui --skin PATH` sets the initial skin; without it, the embedded default skin (`scripts/gen-skins.py`) is used.
+- **Known limitations carried into M6:**
+  - The on-screen `wgpu` path is verified manually (CI has no GPU); the headless core is unit-tested.
+  - The `.bmpskn` magenta transparency key is a recorded assumption (no `bmpskn` literal exists upstream); a mask without a magenta key is treated as fully opaque.
+  - Modern skins are a static subset: scripts are ignored and modern windows never drive widgets (Maki VM out of scope).
+  - The softbuffer host ignores window shapes (opaque windows) — a recorded limitation.
+
+**Verification (macOS 27.2.1, rustc/cargo 1.100.1):**
+
+```
+cargo fmt --all -- --check                              → clean
+cargo clippy --workspace --all-targets -- -D warnings   → clean
+cargo check --workspace --all-targets                   → clean
+cargo test --workspace                                  → 396 passed, 0 failed
+git -C <upstream> status --porcelain                    → empty (upstream untouched)
+```
 
 ## Decisions log
 
@@ -145,9 +168,10 @@ git -C <upstream> status --porcelain                    → empty (upstream unto
 | 0011 | Classic skins full fidelity; modern subset; Maki out of scope | Accepted |
 | 0012 | rubato resampling; classic EQ/DSP contracts preserved | Accepted |
 | 0013 | Seek and flush protocol: epoch counter with pre-roll | Accepted |
-| 0014 | M4 ships the software rasteriser behind the `Canvas` trait; `wgpu` backend deferred to M5 | Accepted |
+| 0014 | M4 ships the software rasteriser behind the `Canvas` trait; `wgpu` backend deferred to M5 | Accepted (closed by ADR-0015) |
+| 0015 | M5 ships the `wgpu` backend and a static modern-skin subset (backdrop model) | Accepted |
 
-Smaller decisions (no ADR): `clap` for arguments; `rtrb` for the ring; `crossbeam-channel` for bounded channels; `roxmltree` for the XML playlist formats; `assert_no_alloc` as a dev-dependency for the allocation proof; chirp-based fixtures.
+Smaller decisions (no ADR): `clap` for arguments; `rtrb` for the ring; `crossbeam-channel` for bounded channels; `roxmltree` for the XML playlist formats; `assert_no_alloc` as a dev-dependency for the allocation proof; chirp-based fixtures; `zip` for skin archives; `wgpu` + `pollster` for the GPU backend (wa-ui only).
 
 ## Known limitations and open items
 

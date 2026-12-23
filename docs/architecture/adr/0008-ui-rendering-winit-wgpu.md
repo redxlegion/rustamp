@@ -1,6 +1,6 @@
 # ADR-0008 — UI rendering: winit + wgpu with a purpose-built skin renderer
 
-- **Status:** Accepted (implemented in M4 with the software rasteriser; the `wgpu` backend is deferred — see [ADR-0014](0014-software-rasteriser-first.md))
+- **Status:** Accepted (implemented in M4 with the software rasteriser; the `wgpu` backend shipped in M5 — see [ADR-0015](0015-wgpu-and-modern-skin-subset.md))
 - **Date:** 2026-12-20
 
 ## Context

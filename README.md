@@ -6,7 +6,7 @@ The goal is a modern, modular, cross-platform player that keeps what made Winamp
 
 | | |
 |---|---|
-| Status | Milestones 0–2 complete: architecture, Rust foundation and the audio playback vertical slice |
+| Status | Milestones 0–5 complete: architecture, foundation, audio playback, media management, user interface and skinning |
 | Progress record | [`docs/project-status.md`](docs/project-status.md) |
 | Roadmap | [`docs/architecture/migration-roadmap.md`](docs/architecture/migration-roadmap.md) |
 | Feature compatibility | [`docs/compatibility/feature-matrix.md`](docs/compatibility/feature-matrix.md) |
@@ -43,6 +43,7 @@ winamp-rs library stats                    # schema version and counts
 winamp-rs config import-winamp winamp.ini --write   # import classic settings
 winamp-rs ui song.flac                # desktop interface
 winamp-rs ui --snapshot shot.png song.flac   # render the windows to a PNG and exit
+winamp-rs ui --skin theme.wsz song.flac    # use a skin file instead of the built-in default
 ```
 
 With `--stdin`, the player accepts `pause`, `play`/`resume`, `stop`, `next`, `prev`,
@@ -62,6 +63,8 @@ Exit codes: `0` success, `1` runtime failure, `2` usage error, `3` configuration
 | `wa-output-cpal` | cpal output backend (device enumeration and selection, latency reporting) |
 | `wa-playlist` | Playlist model, operations, M3U/M3U8/PLS formats, directory scanning |
 | `wa-player` | Transport state machine, playlist integration, event and status publication |
+| `wa-skin` | Skin archives (`.wsz`/`.zip`/`.wal`): classic sprite skins and the modern WasabiXML static subset |
+| `wa-ui` | Retained-model windows rendered through a `Canvas` trait (software and `wgpu` backends) |
 | `wa-app` | Binary: argument parsing, diagnostics, command dispatch |
 
 Crates for metadata, the media library, plugins, skins and the user interface arrive with the milestones that need them — see [ADR-0002](docs/architecture/adr/0002-workspace-and-crate-boundaries.md).
