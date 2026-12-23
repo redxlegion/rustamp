@@ -252,6 +252,64 @@ fn requested_skin_load_swaps_the_active_skin() {
 }
 
 #[test]
+fn two_concurrent_skin_loads_both_deliver_last_wins() {
+    fn skin_bytes(colour: (u8, u8, u8)) -> Vec<u8> {
+        let mut buffer = std::io::Cursor::new(Vec::new());
+        {
+            let mut writer = zip::ZipWriter::new(&mut buffer);
+            let options: zip::write::FileOptions<'_, '_, ()> = zip::write::FileOptions::default()
+                .compression_method(zip::CompressionMethod::Stored);
+            writer.start_file("main.bmp", options).unwrap();
+            writer.write_all(&bmp24(275, 116, |_, _| colour)).unwrap();
+            writer.finish().unwrap();
+        }
+        buffer.into_inner()
+    }
+
+    let mut app = app();
+    let dir = std::env::temp_dir().join(format!("winamp-rs-skin-test-two-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let first = dir.join("first.wsz");
+    let second = dir.join("second.wsz");
+    std::fs::write(&first, skin_bytes((255, 0, 0))).unwrap();
+    std::fs::write(&second, skin_bytes((0, 255, 0))).unwrap();
+
+    app.request_skin_load(first.clone());
+    app.request_skin_load(second.clone());
+    let mut events = Vec::new();
+    wait_until("both skin loads to complete", || {
+        events.extend(app.poll_skin_loads());
+        events.len() == 2
+    });
+    // Both loads deliver, in completion order (worker threads race).
+    let delivered: Vec<&PathBuf> = events
+        .iter()
+        .filter_map(|event| match event {
+            SkinLoadEvent::Loaded { path } => Some(path),
+            SkinLoadEvent::Failed { .. } => None,
+        })
+        .collect();
+    assert_eq!(delivered.len(), 2);
+    assert!(delivered.contains(&&first));
+    assert!(delivered.contains(&&second));
+    // The last delivered load wins: the active main.bmp matches the last
+    // event's skin (first is red, second is green).
+    let last = events.last().expect("at least one event");
+    let expected = match last {
+        SkinLoadEvent::Loaded { path } if path == &first => wa_ui::Color::rgb(255, 0, 0),
+        SkinLoadEvent::Loaded { path } if path == &second => wa_ui::Color::rgb(0, 255, 0),
+        other => panic!("unexpected last event: {other:?}"),
+    };
+    let sprite = app
+        .active_skin()
+        .sprite("main.bmp")
+        .expect("active skin has main.bmp");
+    assert_eq!(sprite.pixel(0, 0), Some(expected));
+
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn failed_skin_load_keeps_the_current_skin() {
     let mut app = app();
     let before = app.active_skin();

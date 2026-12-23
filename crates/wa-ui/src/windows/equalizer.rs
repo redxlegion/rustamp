@@ -104,6 +104,10 @@ fn draw_equalizer(canvas: &mut impl Canvas, model: &UiModel, skin: &ActiveSkin) 
         skin.palette.dim_text,
         1,
     );
+
+    if let Some(shape) = skin.mask("eq") {
+        canvas.apply_shape(&shape);
+    }
 }
 
 /// Returns the part of the equalizer window at `(x, y)`, in logical pixels.

@@ -60,10 +60,17 @@ impl<C: Canvas> Canvas for ScaledCanvas<'_, C> {
         if source.width == 0 || source.height == 0 || dest.width <= 0 || dest.height <= 0 {
             return;
         }
-        // Scale the sprite once (nearest neighbour) into a scaled sprite, then
-        // blit once: the inner canvas receives a single `blit` call, so a GPU
-        // backend can upload the sprite once instead of once per pixel.
-        let scaled = scale_sprite(source, dest.width, dest.height);
+        // Scale the sprite once (nearest neighbour) to the *physical* dest
+        // size, then blit once: the inner canvas receives a single `blit`
+        // call, so a GPU backend can upload the sprite once instead of once
+        // per pixel. The inner `blit` maps source pixels 1:1, so scaling to
+        // the logical size would leave the rest of the physical dest blank.
+        let factor = i32::try_from(self.scale).unwrap_or(1);
+        let scaled = scale_sprite(
+            source,
+            dest.width.saturating_mul(factor),
+            dest.height.saturating_mul(factor),
+        );
         self.canvas.blit(&scaled, self.scale_rect(dest));
     }
 

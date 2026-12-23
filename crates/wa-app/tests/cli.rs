@@ -527,3 +527,42 @@ fn ui_snapshot_with_a_missing_fixture_exits_with_the_input_code() {
     assert_eq!(output.status.code(), Some(5), "{}", stderr(&output));
     assert!(!snapshot.exists(), "no snapshot should be written");
 }
+
+#[test]
+fn ui_snapshot_with_a_skin_renders_differently_from_the_builtin_skin() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let skin = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/skins/default.wsz");
+    let plain = dir.path().join("plain.png");
+    let skinned = dir.path().join("skinned.png");
+
+    let output = run(
+        dir.path(),
+        &[
+            "ui",
+            "--snapshot",
+            &plain.to_string_lossy(),
+            &fixture_arg("chirp_44100_stereo.wav"),
+        ],
+    );
+    assert!(output.status.success(), "{}", stderr(&output));
+    let output = run(
+        dir.path(),
+        &[
+            "ui",
+            "--snapshot",
+            &skinned.to_string_lossy(),
+            "--skin",
+            &skin.to_string_lossy(),
+            &fixture_arg("chirp_44100_stereo.wav"),
+        ],
+    );
+    assert!(output.status.success(), "{}", stderr(&output));
+
+    let plain_bytes = fs::read(&plain).expect("plain snapshot was written");
+    let skinned_bytes = fs::read(&skinned).expect("skinned snapshot was written");
+    assert!(skinned_bytes.starts_with(b"\x89PNG\r\n\x1a\n"), "not a PNG");
+    assert_ne!(
+        plain_bytes, skinned_bytes,
+        "the skin did not change the rendered snapshot"
+    );
+}

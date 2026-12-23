@@ -75,6 +75,10 @@ fn draw_visualization(canvas: &mut impl Canvas, model: &UiModel, skin: &ActiveSk
     if !footer.is_empty() {
         draw_centred_text(canvas, footer, "40 Hz - 16 kHz", skin.palette.dim_text);
     }
+
+    if let Some(shape) = skin.mask("mb") {
+        canvas.apply_shape(&shape);
+    }
 }
 
 /// Returns the part of the visualisation window at `(x, y)`, in logical pixels.

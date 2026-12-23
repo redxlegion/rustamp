@@ -15,8 +15,7 @@ use wa_output_cpal::{CpalSink, DeviceSelector};
 use wa_player::{Player, PlayerEventKind, PlayerRequest, PlayerStatus, RepeatMode};
 use wa_playlist::Playlist;
 use wa_ui::{
-    ActiveSkin, HostOptions, PlaylistRow, UiAction, UiApp, UiModel, UiSettings, host,
-    render_snapshot,
+    HostOptions, PlaylistRow, UiAction, UiApp, UiModel, UiSettings, host, render_snapshot,
 };
 
 /// Runs the command selected on the command line.
@@ -340,7 +339,7 @@ fn ui(
     let scale = scale.unwrap_or(config.ui.scale).max(1);
 
     if let Some(snapshot) = snapshot {
-        let bytes = render_snapshot_from_files(paths, scale)?;
+        let bytes = render_snapshot_from_files(paths, scale, skin)?;
         std::fs::write(snapshot, &bytes)
             .with_context(|| format!("cannot write snapshot to {}", snapshot.display()))?;
         println!("wrote {}", snapshot.display());
@@ -388,7 +387,11 @@ fn ui(
 }
 
 /// Builds a deterministic model from the input files and renders all four windows.
-fn render_snapshot_from_files(paths: &[PathBuf], scale: u32) -> anyhow::Result<Vec<u8>> {
+fn render_snapshot_from_files(
+    paths: &[PathBuf],
+    scale: u32,
+    skin: Option<&Path>,
+) -> anyhow::Result<Vec<u8>> {
     let mut rows = Vec::new();
     let mut output = StreamFormat::new(48_000, 2).context("invalid snapshot output format")?;
     for path in paths {
@@ -430,7 +433,20 @@ fn render_snapshot_from_files(paths: &[PathBuf], scale: u32) -> anyhow::Result<V
     };
     model.bands = (0..32).map(|i| ((i * 7 % 5) as f32) / 4.0).collect();
 
-    render_snapshot(&model, &ActiveSkin::builtin(), scale).context("cannot render the snapshot")
+    let active = match skin {
+        Some(path) => match wa_skin::load_file(path) {
+            Ok(skin) => wa_ui::ActiveSkin::from_skin(skin),
+            Err(err) => {
+                eprintln!(
+                    "winamp-rs: cannot load skin {} ({err}); rendering with the built-in skin",
+                    path.display()
+                );
+                wa_ui::ActiveSkin::builtin()
+            }
+        },
+        None => wa_ui::ActiveSkin::builtin(),
+    };
+    render_snapshot(&model, &active, scale).context("cannot render the snapshot")
 }
 
 /// What a line of standard input asks the player to do.

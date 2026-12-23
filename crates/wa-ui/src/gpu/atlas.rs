@@ -122,8 +122,13 @@ impl Atlas {
         Some(rect)
     }
 
-    /// Copies `source`'s pixels into the atlas buffer at `rect`.
+    /// Copies `source`'s pixels into the atlas buffer at `rect`. A sprite
+    /// whose pixel buffer is shorter than `width * height` is skipped rather
+    /// than panicking.
     fn write_pixels(&mut self, source: &Sprite, rect: Rect) {
+        if source.pixels.len() < source.width as usize * source.height as usize {
+            return;
+        }
         let width = usize::try_from(self.width).unwrap_or(0);
         let x0 = usize::try_from(rect.x).unwrap_or(0);
         let y0 = usize::try_from(rect.y).unwrap_or(0);
@@ -169,10 +174,20 @@ impl Atlas {
             }
         }
     }
+
+    /// The atlas rect of the entry with content hash `hash`, if present.
+    /// Used to re-resolve recorded quads after an atlas growth re-packs
+    /// every entry.
+    pub fn rect_for_hash(&self, hash: u64) -> Option<Rect> {
+        self.entries
+            .iter()
+            .find(|(entry_hash, _, _)| *entry_hash == hash)
+            .map(|(_, rect, _)| *rect)
+    }
 }
 
 /// Content hash of a sprite: dimensions plus every pixel channel.
-fn hash_sprite(sprite: &Sprite) -> u64 {
+pub(crate) fn hash_sprite(sprite: &Sprite) -> u64 {
     let mut hasher = DefaultHasher::new();
     sprite.width.hash(&mut hasher);
     sprite.height.hash(&mut hasher);

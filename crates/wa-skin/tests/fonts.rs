@@ -128,7 +128,8 @@ fn glyph_out_of_range_returns_none() {
 
 #[test]
 fn font_returns_none_when_sprite_missing_or_too_small() {
-    let empty = classic_with(vec![]);
+    // A skin with a sprite, but no text.bmp.
+    let empty = classic_with(vec![("main.bmp", bmp24(1, 1, |_, _| (0, 0, 0)))]);
     assert!(empty.font(FontKind::Text).is_none());
     // Two rows only: the third row (y = 12) cannot be cut.
     let short = bmp24(155, 12, |_x, _y| (0, 0, 0));

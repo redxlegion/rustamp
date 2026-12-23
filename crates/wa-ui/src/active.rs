@@ -4,9 +4,12 @@
 
 use std::sync::Arc;
 
-use wa_skin::{Bitmap, ClassicSkin, FontKind, ModernSkin, Pixel, SpriteFont};
+use wa_skin::{
+    Bitmap, ClassicSkin, FontKind, ModernSkin, Pixel, SpriteFont, mask_shape,
+    transparency_key_pixels,
+};
 
-use crate::canvas::{Color, Sprite};
+use crate::canvas::{Color, Shape, Sprite};
 use crate::skin::Skin;
 
 /// The active skin for rendering.
@@ -84,6 +87,16 @@ impl ActiveSkin {
     /// and large enough.
     pub fn sprite_font(&self, kind: FontKind) -> Option<SpriteFont> {
         self.classic.as_deref().and_then(|skin| skin.font(kind))
+    }
+
+    /// The `*.bmpskn` window shape for `window` (e.g. `"main"`), as a
+    /// [`Shape::Mask`]. `None` when the skin has no mask for the window.
+    pub fn mask(&self, window: &str) -> Option<Shape> {
+        let bitmap = self.classic.as_deref()?.mask(window)?;
+        Some(Shape::Mask(mask_shape(
+            bitmap,
+            transparency_key_pixels(bitmap),
+        )))
     }
 
     /// The modern skin's background image scaled (nearest-neighbour) to

@@ -6,7 +6,7 @@
 //! buffers at render time.
 
 use crate::canvas::{Color, Rect, Sprite};
-use crate::gpu::atlas::Atlas;
+use crate::gpu::atlas::{Atlas, hash_sprite};
 
 /// A single draw: a rectangle in canvas pixel space, either a solid colour
 /// (`uv` is `None`) or a textured region (`uv` is `(sx, sy, sw, sh)` in
@@ -22,7 +22,12 @@ pub struct Quad {
     /// Height in canvas pixels.
     pub h: u32,
     /// Atlas region `(sx, sy, sw, sh)` for textured quads, `None` for solid.
+    /// Valid only until the atlas next grows; call
+    /// [`QuadBatch::resolve_uvs`] after recording to refresh it.
     pub uv: Option<(u32, u32, u32, u32)>,
+    /// Content hash of the textured sprite, so `uv` can be re-resolved
+    /// after an atlas growth re-packs every entry. `None` for solid quads.
+    pub sprite_hash: Option<u64>,
     /// The quad colour; for textured quads this is the modulation colour.
     pub color: Color,
 }
@@ -50,6 +55,7 @@ impl QuadBatch {
             w: u32::try_from(rect.width).unwrap_or(0),
             h: u32::try_from(rect.height).unwrap_or(0),
             uv: None,
+            sprite_hash: None,
             color,
         });
     }
@@ -76,10 +82,30 @@ impl QuadBatch {
                     u32::try_from(atlas_rect.width).unwrap_or(0),
                     u32::try_from(atlas_rect.height).unwrap_or(0),
                 )),
+                sprite_hash: Some(hash_sprite(source)),
                 color: Color::rgba(255, 255, 255, 255),
             });
         }
         Some(atlas_rect)
+    }
+
+    /// Re-resolves every textured quad's `uv` against the atlas's current
+    /// packing. Must be called after all recording, before the batch is
+    /// expanded into vertices: an atlas growth during recording re-packs
+    /// every entry, invalidating the `uv` recorded at insert time.
+    pub fn resolve_uvs(&mut self, atlas: &Atlas) {
+        for quad in &mut self.quads {
+            if let Some(hash) = quad.sprite_hash
+                && let Some(rect) = atlas.rect_for_hash(hash)
+            {
+                quad.uv = Some((
+                    u32::try_from(rect.x).unwrap_or(0),
+                    u32::try_from(rect.y).unwrap_or(0),
+                    u32::try_from(rect.width).unwrap_or(0),
+                    u32::try_from(rect.height).unwrap_or(0),
+                ));
+            }
+        }
     }
 
     /// Records `text` in the built-in 8×8 bitmap font, one quad per set

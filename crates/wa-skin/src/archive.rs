@@ -59,20 +59,31 @@ impl Archive {
                     limit: MAX_ENTRY_BYTES,
                 });
             }
-            total = total.checked_add(size).ok_or(SkinError::TotalTooLarge {
-                size: u64::MAX,
-                limit: MAX_TOTAL_BYTES,
-            })?;
+            let mut buffer = Vec::with_capacity(usize::try_from(size).unwrap_or(0));
+            entry
+                .read_to_end(&mut buffer)
+                .map_err(|error| SkinError::Zip(error.to_string()))?;
+            // Enforce the caps on the bytes actually read, not only on the
+            // header-declared size.
+            if u64::try_from(buffer.len()).is_ok_and(|len| len > MAX_ENTRY_BYTES) {
+                return Err(SkinError::EntryTooLarge {
+                    name: raw_name,
+                    size: u64::try_from(buffer.len()).unwrap_or(u64::MAX),
+                    limit: MAX_ENTRY_BYTES,
+                });
+            }
+            total = total
+                .checked_add(u64::try_from(buffer.len()).unwrap_or(u64::MAX))
+                .ok_or(SkinError::TotalTooLarge {
+                    size: u64::MAX,
+                    limit: MAX_TOTAL_BYTES,
+                })?;
             if total > MAX_TOTAL_BYTES {
                 return Err(SkinError::TotalTooLarge {
                     size: total,
                     limit: MAX_TOTAL_BYTES,
                 });
             }
-            let mut buffer = Vec::with_capacity(usize::try_from(size).unwrap_or(0));
-            entry
-                .read_to_end(&mut buffer)
-                .map_err(|error| SkinError::Zip(error.to_string()))?;
             entries.insert(normalized, buffer);
         }
         Ok(Self { entries })

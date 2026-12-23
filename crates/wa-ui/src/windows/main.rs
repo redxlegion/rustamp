@@ -7,6 +7,7 @@
 
 use wa_core::PlaybackState;
 use wa_player::RepeatMode;
+use wa_skin::{MAIN_WINDOW_WIDTH, TITLEBAR_HEIGHT};
 
 use super::draw_backdrop;
 use crate::active::ActiveSkin;
@@ -184,10 +185,15 @@ fn draw_main(canvas: &mut impl Canvas, model: &UiModel, skin: &ActiveSkin) {
     draw_backdrop(canvas, skin);
 
     // Sprites draw over the cleared background; the palette rects below
-    // (time display, visualizer, buttons, ...) stay on top.
-    if let Some(main) = skin.sprite("main.bmp") {
+    // (time display, visualizer, buttons, ...) stay on top. A sprite only
+    // counts when it has the layout geometry; wrong-size art falls back to
+    // the palette drawing.
+    let main = skin
+        .sprite("main.bmp")
+        .filter(|sprite| (sprite.width, sprite.height) == MAIN_WINDOW_SIZE);
+    if let Some(main) = &main {
         canvas.blit(
-            &main,
+            main,
             Rect::new(
                 0,
                 0,
@@ -196,7 +202,10 @@ fn draw_main(canvas: &mut impl Canvas, model: &UiModel, skin: &ActiveSkin) {
             ),
         );
     }
-    if let Some(titlebar) = skin.sprite("titlebar.bmp") {
+    if let Some(titlebar) = skin
+        .sprite("titlebar.bmp")
+        .filter(|sprite| (sprite.width, sprite.height) == (MAIN_WINDOW_WIDTH, TITLEBAR_HEIGHT))
+    {
         canvas.blit(
             &titlebar,
             Rect::new(
@@ -207,7 +216,7 @@ fn draw_main(canvas: &mut impl Canvas, model: &UiModel, skin: &ActiveSkin) {
             ),
         );
     }
-    if skin.sprite("main.bmp").is_none() {
+    if main.is_none() {
         canvas.fill_rect(layout.title_bar, skin.palette.title_bar);
         draw_centred_text(
             canvas,
@@ -260,6 +269,10 @@ fn draw_main(canvas: &mut impl Canvas, model: &UiModel, skin: &ActiveSkin) {
     draw_visualizer_bands(canvas, layout.visualizer, &model.bands, skin.palette);
 
     draw_main_controls(canvas, model, skin, &layout);
+
+    if let Some(shape) = skin.mask("main") {
+        canvas.apply_shape(&shape);
+    }
 }
 
 /// Draws the transport buttons, sliders, and toggles over the main window.

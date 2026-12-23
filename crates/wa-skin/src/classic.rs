@@ -115,6 +115,11 @@ pub fn assemble_classic(archive: &Archive) -> Result<ClassicSkin, SkinError> {
         .get("viscolor.txt")
         .map(|bytes| VisColor::parse(&String::from_utf8_lossy(bytes)))
         .unwrap_or_default();
+    if sprites.is_empty() {
+        return Err(SkinError::Unsupported(
+            "classic skin has no usable sprite assets".to_owned(),
+        ));
+    }
     Ok(ClassicSkin {
         sprites,
         masks,

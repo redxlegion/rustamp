@@ -133,3 +133,35 @@ fn choose_backend_matches_availability() {
     assert_eq!(choose_backend(true), Backend::Gpu);
     assert_eq!(choose_backend(false), Backend::Software);
 }
+
+#[test]
+fn resolve_uvs_repairs_quads_after_atlas_growth() {
+    // A tiny atlas forces growth while recording: quads recorded before
+    // the growth carry stale UVs until resolve_uvs refreshes them.
+    let mut atlas = Atlas::new(8, 8);
+    let mut batch = QuadBatch::new();
+    let sprites: Vec<Sprite> = (0..4u8).map(|i| solid(8, 8, Color::rgb(i, 0, 0))).collect();
+    for sprite in &sprites {
+        batch
+            .record_sprite(sprite, Rect::new(0, 0, 8, 8), &mut atlas)
+            .expect("sprite fits after growth");
+    }
+    assert_ne!(atlas.size(), (8, 8), "recording must have grown the atlas");
+    batch.resolve_uvs(&atlas);
+    for (quad, sprite) in batch.quads().iter().zip(&sprites) {
+        let (sx, sy, sw, sh) = quad.uv.expect("textured quad");
+        assert_eq!((sw, sh), (sprite.width, sprite.height));
+        for row in 0..sprite.height {
+            for col in 0..sprite.width {
+                let index = (sy as usize + row as usize) * atlas.size().0 as usize
+                    + sx as usize
+                    + col as usize;
+                assert_eq!(
+                    atlas.pixels()[index],
+                    sprite.pixels[row as usize * sprite.width as usize + col as usize],
+                    "quad {quad:?} samples the wrong atlas region"
+                );
+            }
+        }
+    }
+}

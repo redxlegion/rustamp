@@ -176,15 +176,29 @@ fn assemble_classic_indexes_sprites_case_insensitively() {
 
 #[test]
 fn assemble_classic_collects_bmpskn_masks_by_window() {
-    let archive = Archive::open(&make_zip(&named(vec![(
-        "main.bmpskn",
-        bmp24(2, 1, |_, _| (255, 0, 255)),
-    )])))
+    let archive = Archive::open(&make_zip(&named(vec![
+        ("main.bmpskn", bmp24(2, 1, |_, _| (255, 0, 255))),
+        ("main.bmp", bmp24(1, 1, |_, _| (1, 2, 3))),
+    ])))
     .unwrap();
     let skin = assemble_classic(&archive).unwrap();
     assert!(skin.mask("main").is_some());
     assert!(skin.mask("MAIN").is_some());
     assert!(skin.mask("eq").is_none());
+}
+
+#[test]
+fn assemble_classic_without_any_sprite_is_a_hard_error() {
+    let archive = Archive::open(&make_zip(&named(vec![(
+        "notes.txt",
+        b"not a skin".to_vec(),
+    )])))
+    .unwrap();
+    let error = assemble_classic(&archive).expect_err("a sprite-less archive must not load");
+    assert!(
+        matches!(error, wa_skin::SkinError::Unsupported(_)),
+        "{error}"
+    );
 }
 
 #[test]

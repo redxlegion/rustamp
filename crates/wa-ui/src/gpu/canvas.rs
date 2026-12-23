@@ -183,14 +183,21 @@ impl<'window> GpuCanvas<'window> {
         let surface_texture = match current {
             wgpu::CurrentSurfaceTexture::Success(texture)
             | wgpu::CurrentSurfaceTexture::Suboptimal(texture) => texture,
-            wgpu::CurrentSurfaceTexture::Timeout
-            | wgpu::CurrentSurfaceTexture::Occluded
-            | wgpu::CurrentSurfaceTexture::Lost
-            | wgpu::CurrentSurfaceTexture::Validation => {
-                return Ok(());
+            wgpu::CurrentSurfaceTexture::Timeout => {
+                return Err(UiError::Host("GPU surface timed out".to_owned()));
+            }
+            wgpu::CurrentSurfaceTexture::Occluded => {
+                return Err(UiError::Host("GPU surface occluded".to_owned()));
+            }
+            wgpu::CurrentSurfaceTexture::Lost => {
+                return Err(UiError::Host("GPU surface lost".to_owned()));
+            }
+            wgpu::CurrentSurfaceTexture::Validation => {
+                return Err(UiError::Host("GPU surface validation failed".to_owned()));
             }
             wgpu::CurrentSurfaceTexture::Outdated => {
-                // Reconfigure with the current size and skip this frame.
+                // Reconfigure with the current size, then report the failure
+                // so the host falls back to the software backend.
                 let config = wgpu::SurfaceConfiguration {
                     usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
                     format: wgpu::TextureFormat::Bgra8Unorm,
@@ -203,7 +210,7 @@ impl<'window> GpuCanvas<'window> {
                     view_formats: Vec::new(),
                 };
                 self.surface.configure(&self.device, &config);
-                return Ok(());
+                return Err(UiError::Host("GPU surface outdated".to_owned()));
             }
         };
 
@@ -217,6 +224,9 @@ impl<'window> GpuCanvas<'window> {
             return Ok(());
         };
 
+        // Atlas growth during recording re-packed every entry; refresh the
+        // recorded UVs before expanding into vertices.
+        self.batch.resolve_uvs(&self.atlas);
         let vertices = build_vertices(self.batch.quads(), self.size, self.atlas.size());
         let vertex_buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
@@ -377,7 +387,14 @@ impl<'window> GpuCanvas<'window> {
                 }
                 (width, height, flags)
             }
-            Shape::Mask(flags) => (self.size.0, self.size.1, flags.clone()),
+            Shape::Mask(flags) => {
+                // Pad or truncate to the canvas size so the mask texture
+                // always matches the surface dimensions.
+                let mut flags = flags.clone();
+                let expected = self.size.0 as usize * self.size.1 as usize;
+                flags.resize(expected, false);
+                (self.size.0, self.size.1, flags)
+            }
         }
     }
 

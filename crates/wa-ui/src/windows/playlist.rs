@@ -140,6 +140,10 @@ fn draw_playlist(canvas: &mut impl Canvas, model: &UiModel, skin: &ActiveSkin) {
         &format!("{} tracks", model.playlist.len()),
         skin.palette.title_text,
     );
+
+    if let Some(shape) = skin.mask("ple") {
+        canvas.apply_shape(&shape);
+    }
 }
 
 /// Number of rows that fit in the list.

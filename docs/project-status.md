@@ -19,7 +19,7 @@
 | M2 — Audio playback (vertical slice) | ✅ complete | fmt / clippy `-D warnings` / check / **171 tests**, including a no-allocation proof |
 | M3 — Media management | ✅ complete | fmt / clippy `-D warnings` / check / **235 tests** |
 | M4 — User interface | ✅ complete | fmt / clippy `-D warnings` / check / **312 tests**, including reference-image, stall and equalizer-latency regression tests |
-| M5 — Skinning | ✅ complete | fmt / clippy `-D warnings` / check / **396 tests**, including skin archive, font, mask, backdrop and GPU-core tests |
+| M5 — Skinning | ✅ complete | fmt / clippy `-D warnings` / check / **401 tests**, including skin archive, font, mask, backdrop and GPU-core tests |
 | M6 — DSP and plugins | ⬜ not started | — |
 | M7 — Advanced features | ⬜ not started | — |
 | M8 — Production readiness | ⬜ not started | — |
@@ -133,13 +133,14 @@ git -C <upstream> status --porcelain                    → empty (upstream unto
 **Crates added:** `wa-skin` (archive reader, BMP decode, classic assembly, sprite fonts, window masks, modern WasabiXML static subset, embedded default skin); `wa-ui` gained the `wgpu` backend (`GpuCanvas`, `QuadBatch`, sprite atlas), `ActiveSkin`, shape ops, classic-sprite rendering and modern backdrop rendering; `wa-app` gained `ui --skin`.
 
 - **`wa-skin`** — `.wsz`/`.zip`/`.wal` archives with untrusted-input caps (256 entries, 16 MiB per entry, 64 MiB total, BMP dims ≤ 4096×4096, path-traversal rejection); `pledit.txt`/`viscolor.txt` tolerant parsing; sprite fonts from `text.bmp`/`numbers.bmp`/`nums_ex.bmp` using the upstream `getXYfromChar` cell mapping; `*.bmpskn` masks with the magenta transparency key; modern skins as a static subset (first `<Background>` + static `<Image>` elements, scripts detected and ignored).
-- **`wa-ui`** — `Canvas::clear_transparent`/`apply_shape` (software + GPU); `ScaledCanvas::blit` scales a sprite once; render functions take `ActiveSkin` and blit classic sprites over the palette background with per-window fallback; `draw_backdrop` draws modern background art under classic widgets; `GpuCanvas` batches quads and packs sprites into a content-addressed atlas; the host selects the GPU backend once and falls back to software on any GPU error.
+- **`wa-ui`** — `Canvas::clear_transparent`/`apply_shape` (software + GPU); `ScaledCanvas::blit` scales a sprite once; render functions take `ActiveSkin` and blit classic background sprites over the palette drawing with per-asset fallback, and apply `*.bmpskn` window masks; `draw_backdrop` draws modern background art under classic widgets; `GpuCanvas` batches quads and packs sprites into a content-addressed atlas; the host selects the GPU backend once and falls back to software on any GPU error.
 - **Live skin switching** — `UiApp::request_skin_load` parses on a worker thread and `poll_skin_loads` swaps the active skin atomically; `Ctrl+Shift+S` cycles the skins in the data directory's `skins/` folder. `ui --skin PATH` sets the initial skin; without it, the embedded default skin (`scripts/gen-skins.py`) is used.
 - **Known limitations carried into M6:**
   - The on-screen `wgpu` path is verified manually (CI has no GPU); the headless core is unit-tested.
   - The `.bmpskn` magenta transparency key is a recorded assumption (no `bmpskn` literal exists upstream); a mask without a magenta key is treated as fully opaque.
   - Modern skins are a static subset: scripts are ignored and modern windows never drive widgets (Maki VM out of scope).
   - The softbuffer host ignores window shapes (opaque windows) — a recorded limitation.
+  - Per-element control sprites (transport buttons, sliders, toggles) are not yet wired: controls draw from the palette over the background sprite.
 
 **Verification (macOS 27.2.1, rustc/cargo 1.100.1):**
 
@@ -147,7 +148,7 @@ git -C <upstream> status --porcelain                    → empty (upstream unto
 cargo fmt --all -- --check                              → clean
 cargo clippy --workspace --all-targets -- -D warnings   → clean
 cargo check --workspace --all-targets                   → clean
-cargo test --workspace                                  → 396 passed, 0 failed
+cargo test --workspace                                  → 401 passed, 0 failed
 git -C <upstream> status --porcelain                    → empty (upstream untouched)
 ```
 

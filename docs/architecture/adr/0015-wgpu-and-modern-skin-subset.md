@@ -29,13 +29,15 @@ rasteriser.
    classic windows draw on top, so transport stays fully interactive.
    Modern skins never drive widgets; the Maki VM stays out of scope
    (ADR-0011).
-3. **Classic skins are full fidelity for the sprite assets we decode.**
-   `pledit.txt`/`viscolor.txt` are parsed tolerantly; sprite fonts come
-   from `text.bmp`/`numbers.bmp`/`nums_ex.bmp` using the upstream
-   `getXYfromChar` cell mapping; `*.bmpskn` window masks use the magenta
-   transparency key (`0xFF00FF` — the community convention; no `bmpskn`
-   literal exists in the upstream sources, so this is recorded as an
-   assumption with a per-asset fallback).
+3. **Classic skins render background sprites, sprite fonts and window
+   masks.** `pledit.txt`/`viscolor.txt` are parsed tolerantly; sprite
+   fonts come from `text.bmp`/`numbers.bmp`/`nums_ex.bmp` using the
+   upstream `getXYfromChar` cell mapping; `*.bmpskn` window masks use
+   the magenta transparency key (`0xFF00FF` — the community convention;
+   no `bmpskn` literal exists in the upstream sources, so this is
+   recorded as an assumption with a per-asset fallback). Per-element
+   control sprites (transport buttons, sliders, toggles) are not yet
+   wired: controls draw from the palette over the background sprite.
 4. **Skin switching is live.** `UiApp::request_skin_load` parses on a
    worker thread; `poll_skin_loads` swaps the `Arc<ActiveSkin>` atomically.
    A failed load keeps the current skin and reports a defect. The initial
@@ -44,9 +46,9 @@ rasteriser.
 
 ## Trade-off
 
-- **Gained:** real third-party classic skins render with sprite art and
-  sprite fonts; modern skins show their background art; skin changes
-  never interrupt playback.
+- **Gained:** real third-party classic skins render with background
+  sprite art, sprite fonts and window masks; modern skins show their
+  background art; skin changes never interrupt playback.
 - **Deferred:** Maki scripts, modern widgets, gen-plugin skins, skin
   editing, and non-rectangular windows on alpha-less platforms (the
   softbuffer host ignores shapes). The `.bmpskn` magenta key is an

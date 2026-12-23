@@ -163,7 +163,9 @@ fn scaled_canvas_blit_records_one_blit() {
         let mut scaled = ScaledCanvas::new(&mut recording, 2);
         scaled.blit(&sprite, Rect::new(0, 0, 4, 4));
     }
-    assert_eq!(recording.blits, vec![(4, 4)]);
+    // The inner canvas receives the sprite scaled to the physical dest:
+    // 4 logical pixels at scale 2 is 8 physical pixels.
+    assert_eq!(recording.blits, vec![(8, 8)]);
 }
 
 #[test]
@@ -206,13 +208,43 @@ fn missing_main_bitmap_falls_back_to_palette() {
 }
 
 #[test]
-fn sprite_smaller_than_layout_rect_is_clipped() {
+fn wrong_geometry_main_bitmap_falls_back_to_palette() {
+    // A main.bmp without the 275x116 layout geometry is not blitted; the
+    // palette background draws instead.
     let skin = classic_skin(&[("main.bmp".to_owned(), bmp24(10, 10, |_, _| (255, 0, 0)))]);
 
     let mut canvas = SoftwareCanvas::new(275, 116);
     render_main(&mut canvas, &model(), &skin, 1);
-    assert_eq!(canvas.pixel(5, 5), Some(Color::rgb(255, 0, 0)));
-    assert_ne!(canvas.pixel(20, 20), Some(Color::rgb(255, 0, 0)));
+    // The 10x10 sprite was not blitted anywhere; the palette background
+    // shows instead of the sprite colour.
+    assert_ne!(canvas.pixel(5, 5), Some(Color::rgb(255, 0, 0)));
+    assert_eq!(canvas.pixel(100, 60), Some(Skin::builtin().background));
+}
+
+#[test]
+fn bmpskn_mask_makes_outside_pixels_transparent() {
+    // main.bmp fully red; main.bmpskn magenta (transparent key) everywhere
+    // except a single opaque pixel at (10, 10).
+    let skin = classic_skin(&[
+        ("main.bmp".to_owned(), bmp24(275, 116, |_, _| (255, 0, 0))),
+        (
+            "main.bmpskn".to_owned(),
+            bmp24(275, 116, |x, y| {
+                if (x, y) == (10, 10) {
+                    (0, 0, 0)
+                } else {
+                    (255, 0, 255)
+                }
+            }),
+        ),
+    ]);
+
+    let mut canvas = SoftwareCanvas::new(275, 116);
+    render_main(&mut canvas, &model(), &skin, 1);
+    // The mask is applied after drawing: outside the mask the pixel is
+    // transparent, inside it the drawn sprite shows.
+    assert_eq!(canvas.pixel(10, 10), Some(Color::rgb(255, 0, 0)));
+    assert_eq!(canvas.pixel(0, 0).map(|color| color.a), Some(0));
 }
 
 #[test]

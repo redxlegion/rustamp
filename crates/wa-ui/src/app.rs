@@ -100,8 +100,9 @@ pub struct UiApp {
     title_scroll_accum: f32,
     /// The skin currently drawn by the windows.
     active_skin: Arc<ActiveSkin>,
-    /// The latest skin loaded on a worker thread, for `poll_skin_loads`.
-    pending_skin: Arc<Mutex<Option<SkinLoadResult>>>,
+    /// Skins loaded on worker threads, for `poll_skin_loads`. A queue, so
+    /// several in-flight loads each deliver their result in order.
+    pending_skin: Arc<Mutex<Vec<SkinLoadResult>>>,
 }
 
 impl UiApp {
@@ -136,7 +137,7 @@ impl UiApp {
             tap,
             title_scroll_accum: 0.0,
             active_skin: Arc::new(ActiveSkin::builtin()),
-            pending_skin: Arc::new(Mutex::new(None)),
+            pending_skin: Arc::new(Mutex::new(Vec::new())),
         })
     }
 
@@ -157,34 +158,37 @@ impl UiApp {
         let pending = Arc::clone(&self.pending_skin);
         std::thread::spawn(move || {
             let skin = load_file(&path).map_err(|err| err.to_string());
-            if let Ok(mut slot) = pending.lock() {
-                *slot = Some(SkinLoadResult { path, skin });
+            if let Ok(mut queue) = pending.lock() {
+                queue.push(SkinLoadResult { path, skin });
             }
         });
     }
 
-    /// Applies any skin load completed on a worker thread, returning the
-    /// events so the host can report failures. A successful load swaps the
-    /// active skin; a failed load keeps the current skin.
+    /// Applies any skin loads completed on worker threads, returning the
+    /// events so the host can report failures. Loads apply in request
+    /// order, so the last successful load wins; a failed load keeps the
+    /// current skin.
     pub fn poll_skin_loads(&mut self) -> Vec<SkinLoadEvent> {
-        let Some(result) = self
+        let results = self
             .pending_skin
             .lock()
             .ok()
-            .and_then(|mut slot| slot.take())
-        else {
-            return Vec::new();
-        };
-        match result.skin {
-            Ok(skin) => {
-                self.active_skin = Arc::new(ActiveSkin::from_skin(skin));
-                vec![SkinLoadEvent::Loaded { path: result.path }]
+            .map(|mut queue| std::mem::take(&mut *queue))
+            .unwrap_or_default();
+        let mut events = Vec::with_capacity(results.len());
+        for result in results {
+            match result.skin {
+                Ok(skin) => {
+                    self.active_skin = Arc::new(ActiveSkin::from_skin(skin));
+                    events.push(SkinLoadEvent::Loaded { path: result.path });
+                }
+                Err(error) => events.push(SkinLoadEvent::Failed {
+                    path: result.path,
+                    error,
+                }),
             }
-            Err(error) => vec![SkinLoadEvent::Failed {
-                path: result.path,
-                error,
-            }],
         }
+        events
     }
 
     /// Returns the retained model the windows render.
