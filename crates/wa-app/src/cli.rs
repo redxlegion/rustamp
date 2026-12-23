@@ -112,6 +112,10 @@ pub enum Command {
         /// Render the four windows to this PNG and exit instead of opening windows.
         #[arg(long, value_name = "PATH")]
         snapshot: Option<PathBuf>,
+
+        /// Load this skin file instead of the built-in default skin.
+        #[arg(long, value_name = "PATH")]
+        skin: Option<PathBuf>,
     },
 }
 
@@ -218,6 +222,25 @@ mod tests {
                 action: ConfigAction::Show
             }
         ));
+    }
+
+    #[test]
+    fn ui_accepts_a_skin_path() {
+        let cli =
+            Cli::try_parse_from(["winamp-rs", "ui", "--skin", "/tmp/theme.wsz"]).expect("parse");
+        assert!(matches!(
+            cli.command,
+            Command::Ui {
+                skin: Some(path),
+                ..
+            } if path == std::path::Path::new("/tmp/theme.wsz")
+        ));
+    }
+
+    #[test]
+    fn ui_skin_defaults_to_none() {
+        let cli = Cli::try_parse_from(["winamp-rs", "ui"]).expect("parse");
+        assert!(matches!(cli.command, Command::Ui { skin: None, .. }));
     }
 
     #[test]

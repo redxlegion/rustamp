@@ -92,7 +92,15 @@ pub fn run(cli: &Cli) -> anyhow::Result<()> {
             null,
             scale,
             snapshot,
-        } => ui(paths, *null, *scale, snapshot.as_deref(), config)?,
+            skin,
+        } => ui(
+            paths,
+            *null,
+            *scale,
+            snapshot.as_deref(),
+            skin.as_deref(),
+            config,
+        )?,
     }
 
     Ok(())
@@ -326,6 +334,7 @@ fn ui(
     null: bool,
     scale: Option<u32>,
     snapshot: Option<&Path>,
+    skin: Option<&Path>,
     config: &wa_config::Config,
 ) -> anyhow::Result<()> {
     let scale = scale.unwrap_or(config.ui.scale).max(1);
@@ -352,13 +361,27 @@ fn ui(
         app.handle_action(UiAction::AddPaths(paths.to_vec()))
             .context("cannot open the input files")?;
     }
+    let host_skin = skin.map(|path| wa_ui::SkinSource::Path(path.to_path_buf()));
+    if host_skin.is_none() {
+        match wa_skin::embedded_default() {
+            Ok(skin) => app.set_active_skin(wa_ui::ActiveSkin::from_skin(skin)),
+            Err(err) => {
+                eprintln!(
+                    "winamp-rs: embedded default skin failed to load ({err}); using the built-in skin"
+                );
+            }
+        }
+    }
+    let skins_dir = wa_config::Paths::discover()
+        .ok()
+        .map(|paths| paths.data_dir().join("skins"));
     host::run(
         app,
         HostOptions {
             scale,
             always_on_top,
-            skin: None,
-            skins_dir: None,
+            skin: host_skin,
+            skins_dir,
         },
     )
     .map_err(anyhow::Error::from)

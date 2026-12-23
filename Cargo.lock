@@ -3217,6 +3217,7 @@ dependencies = [
  "wa-output-cpal",
  "wa-player",
  "wa-playlist",
+ "wa-skin",
  "wa-ui",
 ]
 
