@@ -2,6 +2,7 @@
 
 use wa_core::time::format_mmss;
 
+use crate::active::ActiveSkin;
 use crate::canvas::{Canvas, Rect};
 use crate::model::{HitTarget, UiAction, UiModel};
 use crate::scale::ScaledCanvas;
@@ -46,7 +47,7 @@ pub fn playlist_layout(skin: &Skin) -> PlaylistLayout {
 
 /// Renders the playlist window into `canvas`, which must be [`PLAYLIST_WINDOW_SIZE`] times
 /// `scale`.
-pub fn render_playlist(canvas: &mut impl Canvas, model: &UiModel, skin: &Skin, scale: u32) {
+pub fn render_playlist(canvas: &mut impl Canvas, model: &UiModel, skin: &ActiveSkin, scale: u32) {
     let scale = scale.max(1);
     if scale == 1 {
         draw_playlist(canvas, model, skin);
@@ -58,14 +59,30 @@ pub fn render_playlist(canvas: &mut impl Canvas, model: &UiModel, skin: &Skin, s
 }
 
 /// Draws the window at logical scale.
-fn draw_playlist(canvas: &mut impl Canvas, model: &UiModel, skin: &Skin) {
-    let layout = playlist_layout(skin);
-    canvas.clear(skin.background);
+fn draw_playlist(canvas: &mut impl Canvas, model: &UiModel, skin: &ActiveSkin) {
+    let layout = playlist_layout(skin.palette);
+    canvas.clear(skin.palette.background);
+    if let Some(background) = skin.sprite("plext.bmp") {
+        canvas.blit(
+            &background,
+            Rect::new(
+                0,
+                0,
+                i32::try_from(background.width).unwrap_or(i32::MAX),
+                i32::try_from(background.height).unwrap_or(i32::MAX),
+            ),
+        );
+    }
 
-    canvas.fill_rect(layout.title_bar, skin.title_bar);
-    draw_centred_text(canvas, layout.title_bar, "PLAYLIST", skin.title_text);
+    canvas.fill_rect(layout.title_bar, skin.palette.title_bar);
+    draw_centred_text(
+        canvas,
+        layout.title_bar,
+        "PLAYLIST",
+        skin.palette.title_text,
+    );
 
-    canvas.fill_rect(layout.list, skin.panel);
+    canvas.fill_rect(layout.list, skin.palette.panel);
 
     let start = clamped_scroll(model, &layout);
     let visible = visible_rows(&layout);
@@ -78,11 +95,11 @@ fn draw_playlist(canvas: &mut impl Canvas, model: &UiModel, skin: &Skin) {
 
         let selected = model.selected == Some(row.index);
         let fill = if selected {
-            skin.button_active
+            skin.palette.button_active
         } else if row.playing {
-            skin.toggle_on
+            skin.palette.toggle_on
         } else {
-            skin.panel
+            skin.palette.panel
         };
         canvas.fill_rect(
             Rect::new(layout.list.x, y, layout.list.width, PLAYLIST_ROW_HEIGHT),
@@ -93,29 +110,33 @@ fn draw_playlist(canvas: &mut impl Canvas, model: &UiModel, skin: &Skin) {
         let label = format!("{marker}{}  {}", row.index + 1, row.title);
         let text = truncate_to_width(&label, layout.list.width - 4);
         let color = if selected || row.playing {
-            skin.button_text
+            skin.palette.button_text
         } else {
-            skin.text
+            skin.palette.text
         };
-        canvas.draw_text(layout.list.x + 2, y + 4, &text, color, 1);
+        if let Some(font) = skin.sprite_font(wa_skin::FontKind::Text) {
+            crate::sprite_font::draw_sprite_text(canvas, &font, layout.list.x + 2, y + 4, &text);
+        } else {
+            canvas.draw_text(layout.list.x + 2, y + 4, &text, color, 1);
+        }
 
         if let Some(length) = row.length {
             let length_text = format_mmss(length);
             let x = layout.list.right() - 4 - text_width(&length_text);
             if x > layout.list.x {
-                canvas.draw_text(x, y + 4, &length_text, skin.dim_text, 1);
+                canvas.draw_text(x, y + 4, &length_text, skin.palette.dim_text, 1);
             }
         }
 
         y += PLAYLIST_ROW_HEIGHT;
     }
 
-    canvas.fill_rect(layout.footer, skin.title_bar);
+    canvas.fill_rect(layout.footer, skin.palette.title_bar);
     draw_centred_text(
         canvas,
         layout.footer,
         &format!("{} tracks", model.playlist.len()),
-        skin.title_text,
+        skin.palette.title_text,
     );
 }
 

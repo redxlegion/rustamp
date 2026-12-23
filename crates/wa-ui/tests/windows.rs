@@ -6,10 +6,10 @@ use std::time::Duration;
 use wa_core::{Pan, PlaybackState, StreamFormat, Volume};
 use wa_player::{PlayerStatus, RepeatMode};
 use wa_ui::{
-    EQ_WINDOW_SIZE, HitTarget, PLAYLIST_WINDOW_SIZE, PlaylistRow, Rect, Skin, SoftwareCanvas,
-    UiAction, UiModel, VIS_WINDOW_SIZE, equalizer_action, equalizer_hit_test, equalizer_layout,
-    playlist_action, playlist_hit_test, playlist_layout, render_equalizer, render_playlist,
-    render_visualization, visualization_hit_test, visualization_layout,
+    ActiveSkin, EQ_WINDOW_SIZE, HitTarget, PLAYLIST_WINDOW_SIZE, PlaylistRow, Rect, Skin,
+    SoftwareCanvas, UiAction, UiModel, VIS_WINDOW_SIZE, equalizer_action, equalizer_hit_test,
+    equalizer_layout, playlist_action, playlist_hit_test, playlist_layout, render_equalizer,
+    render_playlist, render_visualization, visualization_hit_test, visualization_layout,
 };
 
 fn status(position: Duration, duration: Option<Duration>) -> PlayerStatus {
@@ -62,19 +62,19 @@ fn playlist_model() -> UiModel {
 
 fn rendered_playlist(model: &UiModel) -> SoftwareCanvas {
     let mut canvas = SoftwareCanvas::new(PLAYLIST_WINDOW_SIZE.0, PLAYLIST_WINDOW_SIZE.1);
-    render_playlist(&mut canvas, model, Skin::builtin(), 1);
+    render_playlist(&mut canvas, model, &ActiveSkin::builtin(), 1);
     canvas
 }
 
 fn rendered_equalizer(model: &UiModel) -> SoftwareCanvas {
     let mut canvas = SoftwareCanvas::new(EQ_WINDOW_SIZE.0, EQ_WINDOW_SIZE.1);
-    render_equalizer(&mut canvas, model, Skin::builtin(), 1);
+    render_equalizer(&mut canvas, model, &ActiveSkin::builtin(), 1);
     canvas
 }
 
 fn rendered_visualization(model: &UiModel) -> SoftwareCanvas {
     let mut canvas = SoftwareCanvas::new(VIS_WINDOW_SIZE.0, VIS_WINDOW_SIZE.1);
-    render_visualization(&mut canvas, model, Skin::builtin(), 1);
+    render_visualization(&mut canvas, model, &ActiveSkin::builtin(), 1);
     canvas
 }
 

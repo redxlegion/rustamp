@@ -9,6 +9,7 @@ publish.workspace = true
 
 [dependencies]
 wa-audio = { workspace = true }
+wa-skin = { workspace = true }
 wa-core = { workspace = true }
 wa-player = { workspace = true }
 wa-playlist = { workspace = true }
@@ -22,6 +23,7 @@ softbuffer = { workspace = true }
 
 [dev-dependencies]
 wa-codec = { workspace = true }
+zip = { workspace = true }
 
 [lints]
 workspace = true

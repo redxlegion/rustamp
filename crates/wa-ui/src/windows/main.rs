@@ -8,6 +8,7 @@
 use wa_core::PlaybackState;
 use wa_player::RepeatMode;
 
+use crate::active::ActiveSkin;
 use crate::canvas::{Canvas, Rect};
 use crate::model::{HitTarget, TransportButton, UiAction, UiModel};
 use crate::scale::ScaledCanvas;
@@ -164,7 +165,7 @@ pub fn main_action(target: HitTarget, x: i32, skin: &Skin) -> Option<UiAction> {
 
 /// Renders the main window into `canvas`, which must be [`MAIN_WINDOW_SIZE`] times
 /// `scale`.
-pub fn render_main(canvas: &mut impl Canvas, model: &UiModel, skin: &Skin, scale: u32) {
+pub fn render_main(canvas: &mut impl Canvas, model: &UiModel, skin: &ActiveSkin, scale: u32) {
     let scale = scale.max(1);
     if scale == 1 {
         draw_main(canvas, model, skin);
@@ -176,14 +177,45 @@ pub fn render_main(canvas: &mut impl Canvas, model: &UiModel, skin: &Skin, scale
 }
 
 /// Draws the window at logical scale.
-fn draw_main(canvas: &mut impl Canvas, model: &UiModel, skin: &Skin) {
-    let layout = main_layout(skin);
-    canvas.clear(skin.background);
+fn draw_main(canvas: &mut impl Canvas, model: &UiModel, skin: &ActiveSkin) {
+    let layout = main_layout(skin.palette);
+    canvas.clear(skin.palette.background);
 
-    canvas.fill_rect(layout.title_bar, skin.title_bar);
-    draw_centred_text(canvas, layout.title_bar, "WINAMP-RS", skin.title_text);
+    // Sprites draw over the cleared background; the palette rects below
+    // (time display, visualizer, buttons, ...) stay on top.
+    if let Some(main) = skin.sprite("main.bmp") {
+        canvas.blit(
+            &main,
+            Rect::new(
+                0,
+                0,
+                i32::try_from(main.width).unwrap_or(i32::MAX),
+                i32::try_from(main.height).unwrap_or(i32::MAX),
+            ),
+        );
+    }
+    if let Some(titlebar) = skin.sprite("titlebar.bmp") {
+        canvas.blit(
+            &titlebar,
+            Rect::new(
+                0,
+                0,
+                i32::try_from(titlebar.width).unwrap_or(i32::MAX),
+                i32::try_from(titlebar.height).unwrap_or(i32::MAX),
+            ),
+        );
+    }
+    if skin.sprite("main.bmp").is_none() {
+        canvas.fill_rect(layout.title_bar, skin.palette.title_bar);
+        draw_centred_text(
+            canvas,
+            layout.title_bar,
+            "WINAMP-RS",
+            skin.palette.title_text,
+        );
+    }
 
-    canvas.fill_rect(layout.time_display, skin.panel);
+    canvas.fill_rect(layout.time_display, skin.palette.panel);
     let time_text = model.time_text();
     // Long durations fall back to the small font so the text stays inside the display.
     let time_scale = if text_width(&time_text) * 2 + 8 <= layout.time_display.width {
@@ -195,20 +227,20 @@ fn draw_main(canvas: &mut impl Canvas, model: &UiModel, skin: &Skin) {
         layout.time_display.x + 4,
         layout.time_display.y + 2,
         &time_text,
-        skin.panel_text,
+        skin.palette.panel_text,
         time_scale,
     );
 
-    canvas.fill_rect(layout.title, skin.panel);
+    canvas.fill_rect(layout.title, skin.palette.panel);
     draw_marquee(
         canvas,
         layout.title,
         &model.title_text(),
         model.title_scroll,
-        skin.text,
+        skin.palette.text,
     );
 
-    canvas.fill_rect(layout.info, skin.panel);
+    canvas.fill_rect(layout.info, skin.palette.panel);
     let info = format!(
         "{} kHz  {} ch",
         model.status.output.sample_rate() / 1_000,
@@ -218,13 +250,23 @@ fn draw_main(canvas: &mut impl Canvas, model: &UiModel, skin: &Skin) {
         layout.info.x + 2,
         layout.info.y + 3,
         &info,
-        skin.dim_text,
+        skin.palette.dim_text,
         1,
     );
 
-    canvas.fill_rect(layout.visualizer, skin.panel);
-    draw_visualizer_bands(canvas, layout.visualizer, &model.bands, skin);
+    canvas.fill_rect(layout.visualizer, skin.palette.panel);
+    draw_visualizer_bands(canvas, layout.visualizer, &model.bands, skin.palette);
 
+    draw_main_controls(canvas, model, skin, &layout);
+}
+
+/// Draws the transport buttons, sliders, and toggles over the main window.
+fn draw_main_controls(
+    canvas: &mut impl Canvas,
+    model: &UiModel,
+    skin: &ActiveSkin,
+    layout: &MainLayout,
+) {
     for (button, rect) in layout.buttons {
         let (label, active) = match button {
             TransportButton::Previous => ("|<", false),
@@ -234,43 +276,54 @@ fn draw_main(canvas: &mut impl Canvas, model: &UiModel, skin: &Skin) {
             TransportButton::Next => (">|", false),
             TransportButton::Eject => ("^", false),
         };
-        draw_button(canvas, rect, label, active, skin);
+        draw_button(canvas, rect, label, active, skin.palette);
     }
 
     draw_slider(
         canvas,
         layout.position_bar,
         model.position_fraction().unwrap_or(0.0),
-        skin,
+        skin.palette,
     );
-    draw_slider(canvas, layout.volume, model.status.volume.get(), skin);
+    draw_slider(
+        canvas,
+        layout.volume,
+        model.status.volume.get(),
+        skin.palette,
+    );
     draw_slider(
         canvas,
         layout.pan,
         f32::midpoint(model.status.pan.get(), 1.0),
-        skin,
+        skin.palette,
     );
 
-    draw_toggle(canvas, layout.shuffle, "SHUF", model.status.shuffle, skin);
+    draw_toggle(
+        canvas,
+        layout.shuffle,
+        "SHUF",
+        model.status.shuffle,
+        skin.palette,
+    );
     draw_toggle(
         canvas,
         layout.repeat,
         "REP",
         model.status.repeat != RepeatMode::Off,
-        skin,
+        skin.palette,
     );
     draw_toggle(
         canvas,
         layout.equalizer_toggle,
         "EQ",
         model.eq.enabled,
-        skin,
+        skin.palette,
     );
     draw_toggle(
         canvas,
         layout.playlist_toggle,
         "PL",
         !model.playlist.is_empty(),
-        skin,
+        skin.palette,
     );
 }

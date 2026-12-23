@@ -15,7 +15,8 @@ use wa_output_cpal::{CpalSink, DeviceSelector};
 use wa_player::{Player, PlayerEventKind, PlayerRequest, PlayerStatus, RepeatMode};
 use wa_playlist::Playlist;
 use wa_ui::{
-    HostOptions, PlaylistRow, Skin, UiAction, UiApp, UiModel, UiSettings, host, render_snapshot,
+    ActiveSkin, HostOptions, PlaylistRow, UiAction, UiApp, UiModel, UiSettings, host,
+    render_snapshot,
 };
 
 /// Runs the command selected on the command line.
@@ -404,7 +405,7 @@ fn render_snapshot_from_files(paths: &[PathBuf], scale: u32) -> anyhow::Result<V
     };
     model.bands = (0..32).map(|i| ((i * 7 % 5) as f32) / 4.0).collect();
 
-    render_snapshot(&model, Skin::builtin(), scale).context("cannot render the snapshot")
+    render_snapshot(&model, &ActiveSkin::builtin(), scale).context("cannot render the snapshot")
 }
 
 /// What a line of standard input asks the player to do.

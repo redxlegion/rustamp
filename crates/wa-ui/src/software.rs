@@ -1,6 +1,6 @@
 //! CPU rasteriser: the canvas backend used for tests, snapshots and window presentation.
 
-use crate::canvas::{Canvas, Color, Rect, Sprite, pixel_count};
+use crate::canvas::{Canvas, Color, Rect, Shape, Sprite, pixel_count};
 
 /// An RGBA8 framebuffer drawn by the CPU.
 ///
@@ -140,6 +140,45 @@ impl SoftwareCanvas {
     }
 }
 
+impl SoftwareCanvas {
+    fn apply_ellipse(&mut self) {
+        let (width, height) = (self.width, self.height);
+        if width == 0 || height == 0 {
+            return;
+        }
+        let cx = width as f32 / 2.0;
+        let cy = height as f32 / 2.0;
+        let rx = cx;
+        let ry = cy;
+        for y in 0..height {
+            for x in 0..width {
+                let dx = (x as f32 + 0.5 - cx) / rx;
+                let dy = (y as f32 + 0.5 - cy) / ry;
+                if dx * dx + dy * dy > 1.0
+                    && let Some(index) = self.index(x, y)
+                {
+                    self.pixels[index..index + 4].fill(0);
+                }
+            }
+        }
+    }
+
+    fn apply_mask(&mut self, mask: &[bool]) {
+        let (width, height) = (self.width, self.height);
+        for y in 0..height {
+            for x in 0..width {
+                let index = usize::try_from(y).unwrap_or(0) * usize::try_from(width).unwrap_or(0)
+                    + usize::try_from(x).unwrap_or(0);
+                if !mask.get(index).copied().unwrap_or(false)
+                    && let Some(byte_index) = self.index(x, y)
+                {
+                    self.pixels[byte_index..byte_index + 4].fill(0);
+                }
+            }
+        }
+    }
+}
+
 impl Canvas for SoftwareCanvas {
     fn size(&self) -> (u32, u32) {
         (self.width, self.height)
@@ -205,6 +244,18 @@ impl Canvas for SoftwareCanvas {
                     );
                 }
             }
+        }
+    }
+
+    fn clear_transparent(&mut self) {
+        self.pixels.fill(0);
+    }
+
+    fn apply_shape(&mut self, shape: &Shape) {
+        match shape {
+            Shape::Rect => {}
+            Shape::Ellipse => self.apply_ellipse(),
+            Shape::Mask(mask) => self.apply_mask(mask),
         }
     }
 

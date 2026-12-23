@@ -22,6 +22,7 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{Key, NamedKey};
 use winit::window::{Window, WindowId, WindowLevel};
 
+use crate::active::ActiveSkin;
 use crate::app::UiApp;
 use crate::canvas::Rect;
 use crate::error::UiError;
@@ -384,13 +385,13 @@ impl Host {
         };
 
         let mut canvas = SoftwareCanvas::new(width.get(), height.get());
-        let skin = Skin::builtin();
+        let skin = ActiveSkin::builtin();
         let model = self.app.model();
         match kind {
-            WindowKind::Main => render_main(&mut canvas, model, skin, scale),
-            WindowKind::Equalizer => render_equalizer(&mut canvas, model, skin, scale),
-            WindowKind::Playlist => render_playlist(&mut canvas, model, skin, scale),
-            WindowKind::Visualization => render_visualization(&mut canvas, model, skin, scale),
+            WindowKind::Main => render_main(&mut canvas, model, &skin, scale),
+            WindowKind::Equalizer => render_equalizer(&mut canvas, model, &skin, scale),
+            WindowKind::Playlist => render_playlist(&mut canvas, model, &skin, scale),
+            WindowKind::Visualization => render_visualization(&mut canvas, model, &skin, scale),
         }
 
         let surface = &mut self.windows[index].surface;

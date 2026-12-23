@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use wa_core::{Pan, PlaybackState, StreamFormat, Volume};
 use wa_player::{PlayerStatus, RepeatMode};
-use wa_ui::{PlaylistRow, Skin, UiModel, render_snapshot};
+use wa_ui::{ActiveSkin, PlaylistRow, UiModel, render_snapshot};
 
 /// Builds the model every reference image is drawn from.
 fn fixed_model() -> UiModel {
@@ -73,7 +73,7 @@ fn decode_png(bytes: &[u8]) -> (u32, u32, Vec<u8>) {
 
 #[test]
 fn windows_match_their_reference_images() {
-    let bytes = render_snapshot(&fixed_model(), Skin::builtin(), 1).expect("snapshot");
+    let bytes = render_snapshot(&fixed_model(), &ActiveSkin::builtin(), 1).expect("snapshot");
     let (width, height, pixels) = decode_png(&bytes);
     let path = reference_path("windows.png");
 

@@ -189,4 +189,26 @@ pub trait Canvas {
 
     /// Draws text with the built-in bitmap font.
     fn draw_text(&mut self, x: i32, y: i32, text: &str, color: Color, scale: u32);
+
+    /// Clears the whole surface to transparent.
+    fn clear_transparent(&mut self);
+
+    /// Makes every pixel outside `shape` transparent.
+    ///
+    /// A [`Shape::Rect`] is a no-op; [`Shape::Ellipse`] is inscribed in the
+    /// surface; [`Shape::Mask`] is row-major with one entry per surface
+    /// column, so a mask shorter than the surface leaves the remaining rows
+    /// transparent and a longer mask is clipped.
+    fn apply_shape(&mut self, shape: &Shape);
+}
+
+/// The non-rectangular outline of a window.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Shape {
+    /// The full rectangle; applying it changes nothing.
+    Rect,
+    /// An ellipse inscribed in the surface.
+    Ellipse,
+    /// A per-pixel mask, row-major, one entry per surface column.
+    Mask(Vec<bool>),
 }

@@ -2,6 +2,7 @@
 
 use wa_dsp::EQ_MAX_DB;
 
+use crate::active::ActiveSkin;
 use crate::canvas::{Canvas, Rect};
 use crate::model::{HitTarget, UiAction, UiModel};
 use crate::scale::ScaledCanvas;
@@ -44,7 +45,7 @@ pub fn equalizer_layout(skin: &Skin) -> EqualizerLayout {
 
 /// Renders the equalizer window into `canvas`, which must be [`EQ_WINDOW_SIZE`] times
 /// `scale`.
-pub fn render_equalizer(canvas: &mut impl Canvas, model: &UiModel, skin: &Skin, scale: u32) {
+pub fn render_equalizer(canvas: &mut impl Canvas, model: &UiModel, skin: &ActiveSkin, scale: u32) {
     let scale = scale.max(1);
     if scale == 1 {
         draw_equalizer(canvas, model, skin);
@@ -56,25 +57,41 @@ pub fn render_equalizer(canvas: &mut impl Canvas, model: &UiModel, skin: &Skin, 
 }
 
 /// Draws the window at logical scale.
-fn draw_equalizer(canvas: &mut impl Canvas, model: &UiModel, skin: &Skin) {
-    let layout = equalizer_layout(skin);
-    canvas.clear(skin.background);
+fn draw_equalizer(canvas: &mut impl Canvas, model: &UiModel, skin: &ActiveSkin) {
+    let layout = equalizer_layout(skin.palette);
+    canvas.clear(skin.palette.background);
+    if let Some(background) = skin.sprite("eqmain.bmp") {
+        canvas.blit(
+            &background,
+            Rect::new(
+                0,
+                0,
+                i32::try_from(background.width).unwrap_or(i32::MAX),
+                i32::try_from(background.height).unwrap_or(i32::MAX),
+            ),
+        );
+    }
 
-    canvas.fill_rect(layout.title_bar, skin.title_bar);
-    draw_centred_text(canvas, layout.title_bar, "EQUALIZER", skin.title_text);
+    canvas.fill_rect(layout.title_bar, skin.palette.title_bar);
+    draw_centred_text(
+        canvas,
+        layout.title_bar,
+        "EQUALIZER",
+        skin.palette.title_text,
+    );
 
     draw_vertical_slider(
         canvas,
         layout.preamp,
         fraction_from_db(model.eq.preamp_db),
-        skin,
+        skin.palette,
     );
     for (index, rect) in layout.bands.iter().enumerate() {
         draw_vertical_slider(
             canvas,
             *rect,
             fraction_from_db(model.eq.bands_db[index]),
-            skin,
+            skin.palette,
         );
     }
 
@@ -82,7 +99,7 @@ fn draw_equalizer(canvas: &mut impl Canvas, model: &UiModel, skin: &Skin) {
         layout.preamp_label.x,
         layout.preamp_label.y,
         "PRE",
-        skin.dim_text,
+        skin.palette.dim_text,
         1,
     );
 }

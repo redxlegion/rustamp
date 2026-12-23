@@ -1,6 +1,6 @@
 //! Integer scaling for high-density displays.
 
-use crate::canvas::{Canvas, Color, Rect, Sprite};
+use crate::canvas::{Canvas, Color, Rect, Shape, Sprite};
 
 /// Draws into a canvas at an integer scale.
 ///
@@ -57,25 +57,14 @@ impl<C: Canvas> Canvas for ScaledCanvas<'_, C> {
     }
 
     fn blit(&mut self, source: &Sprite, dest: Rect) {
-        if source.width == 0 || source.height == 0 {
+        if source.width == 0 || source.height == 0 || dest.width <= 0 || dest.height <= 0 {
             return;
         }
-        // Sprites are small and blits are rare, so scaling pixel by pixel avoids
-        // allocating a scaled copy on every frame.
-        let width = i32::try_from(source.width).unwrap_or(0);
-        for (index, colour) in source.pixels.iter().enumerate() {
-            if colour.a == 0 {
-                continue;
-            }
-
-            let offset = i32::try_from(index).unwrap_or(0);
-            let pixel = Rect::new(dest.x + offset % width, dest.y + offset / width, 1, 1);
-            if colour.a == 255 {
-                self.canvas.fill_rect(self.scale_rect(pixel), *colour);
-            } else {
-                self.canvas.blend_rect(self.scale_rect(pixel), *colour);
-            }
-        }
+        // Scale the sprite once (nearest neighbour) into a scaled sprite, then
+        // blit once: the inner canvas receives a single `blit` call, so a GPU
+        // backend can upload the sprite once instead of once per pixel.
+        let scaled = scale_sprite(source, dest.width, dest.height);
+        self.canvas.blit(&scaled, self.scale_rect(dest));
     }
 
     fn draw_text(&mut self, x: i32, y: i32, text: &str, color: Color, scale: u32) {
@@ -88,4 +77,66 @@ impl<C: Canvas> Canvas for ScaledCanvas<'_, C> {
             scale.max(1).saturating_mul(self.scale),
         );
     }
+
+    fn clear_transparent(&mut self) {
+        self.canvas.clear_transparent();
+    }
+
+    fn apply_shape(&mut self, shape: &Shape) {
+        match shape {
+            Shape::Mask(mask) => {
+                let (width, height) = self.canvas.size();
+                let expanded = expand_mask(
+                    mask,
+                    width / self.scale.max(1),
+                    height / self.scale.max(1),
+                    self.scale,
+                );
+                self.canvas.apply_shape(&Shape::Mask(expanded));
+            }
+            _ => self.canvas.apply_shape(shape),
+        }
+    }
+}
+
+/// Nearest-neighbour scaling of a sprite to `width` x `height` pixels.
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss
+)]
+fn scale_sprite(source: &Sprite, width: i32, height: i32) -> Sprite {
+    let width = usize::try_from(width.max(1)).unwrap_or(1);
+    let height = usize::try_from(height.max(1)).unwrap_or(1);
+    let mut pixels = Vec::with_capacity(width * height);
+    for dy in 0..height {
+        for dx in 0..width {
+            let sx = (dx as f32 / width as f32 * source.width as f32) as u32;
+            let sy = (dy as f32 / height as f32 * source.height as f32) as u32;
+            pixels.push(source.pixel(sx, sy).unwrap_or(Color::rgba(0, 0, 0, 0)));
+        }
+    }
+    Sprite {
+        width: width as u32,
+        height: height as u32,
+        pixels,
+    }
+}
+
+/// Expands a logical-resolution mask by `factor` in each direction.
+fn expand_mask(mask: &[bool], width: u32, height: u32, factor: u32) -> Vec<bool> {
+    let width = usize::try_from(width).unwrap_or(0);
+    let height = usize::try_from(height).unwrap_or(0);
+    let factor = usize::try_from(factor).unwrap_or(1).max(1);
+    let mut expanded = Vec::with_capacity(width * factor * height * factor);
+    for y in 0..height * factor {
+        for x in 0..width * factor {
+            expanded.push(
+                mask.get((y / factor) * width + x / factor)
+                    .copied()
+                    .unwrap_or(false),
+            );
+        }
+    }
+    expanded
 }

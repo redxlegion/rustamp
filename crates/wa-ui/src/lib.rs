@@ -6,6 +6,7 @@
 
 #![deny(unsafe_code)]
 
+pub mod active;
 pub mod app;
 pub mod canvas;
 pub mod error;
@@ -19,11 +20,13 @@ pub mod scale;
 pub mod skin;
 pub mod snapshot;
 pub mod software;
+pub mod sprite_font;
 pub mod widgets;
 pub mod windows;
 
+pub use active::ActiveSkin;
 pub use app::{UiApp, UiSettings};
-pub use canvas::{Canvas, Color, Rect, Sprite};
+pub use canvas::{Canvas, Color, Rect, Shape, Sprite};
 pub use error::UiError;
 pub use host::{HostOptions, WindowKind, WindowLayout, docked_layout, shade_height, snap_position};
 pub use model::{HitTarget, PlaylistRow, TimeMode, TransportButton, UiAction, UiModel};
@@ -31,6 +34,7 @@ pub use scale::ScaledCanvas;
 pub use skin::Skin;
 pub use snapshot::{encode_png, render_snapshot};
 pub use software::SoftwareCanvas;
+pub use sprite_font::draw_sprite_text;
 pub use windows::equalizer::{
     EQ_WINDOW_SIZE, EqualizerLayout, equalizer_action, equalizer_hit_test, equalizer_layout,
     render_equalizer,

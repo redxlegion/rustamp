@@ -1,10 +1,11 @@
 //! The visualisation window: the spectrum analyser's output, drawn as bars.
 
+use crate::active::ActiveSkin;
 use crate::canvas::{Canvas, Rect};
 use crate::model::{HitTarget, UiAction, UiModel};
 use crate::scale::ScaledCanvas;
 use crate::skin::Skin;
-use crate::widgets::{draw_centred_text, draw_visualizer_bands};
+use crate::widgets::draw_centred_text;
 
 /// Size of the visualisation window in logical pixels.
 pub const VIS_WINDOW_SIZE: (u32, u32) = (275, 116);
@@ -31,7 +32,12 @@ pub fn visualization_layout(skin: &Skin) -> VisualizationLayout {
 
 /// Renders the visualisation window into `canvas`, which must be [`VIS_WINDOW_SIZE`] times
 /// `scale`.
-pub fn render_visualization(canvas: &mut impl Canvas, model: &UiModel, skin: &Skin, scale: u32) {
+pub fn render_visualization(
+    canvas: &mut impl Canvas,
+    model: &UiModel,
+    skin: &ActiveSkin,
+    scale: u32,
+) {
     let scale = scale.max(1);
     if scale == 1 {
         draw_visualization(canvas, model, skin);
@@ -43,15 +49,20 @@ pub fn render_visualization(canvas: &mut impl Canvas, model: &UiModel, skin: &Sk
 }
 
 /// Draws the window at logical scale.
-fn draw_visualization(canvas: &mut impl Canvas, model: &UiModel, skin: &Skin) {
-    let layout = visualization_layout(skin);
-    canvas.clear(skin.background);
+fn draw_visualization(canvas: &mut impl Canvas, model: &UiModel, skin: &ActiveSkin) {
+    let layout = visualization_layout(skin.palette);
+    canvas.clear(skin.palette.background);
 
-    canvas.fill_rect(layout.title_bar, skin.title_bar);
-    draw_centred_text(canvas, layout.title_bar, "SPECTRUM", skin.title_text);
+    canvas.fill_rect(layout.title_bar, skin.palette.title_bar);
+    draw_centred_text(
+        canvas,
+        layout.title_bar,
+        "SPECTRUM",
+        skin.palette.title_text,
+    );
 
-    canvas.fill_rect(layout.area, skin.panel);
-    draw_visualizer_bands(canvas, layout.area, &model.bands, skin);
+    canvas.fill_rect(layout.area, skin.palette.panel);
+    draw_visualization_bars(canvas, layout.area, &model.bands, skin);
 
     let footer = Rect::new(
         0,
@@ -60,7 +71,7 @@ fn draw_visualization(canvas: &mut impl Canvas, model: &UiModel, skin: &Skin) {
         i32::try_from(VIS_WINDOW_SIZE.1).unwrap_or(116) - layout.area.bottom(),
     );
     if !footer.is_empty() {
-        draw_centred_text(canvas, footer, "40 Hz - 16 kHz", skin.dim_text);
+        draw_centred_text(canvas, footer, "40 Hz - 16 kHz", skin.palette.dim_text);
     }
 }
 
@@ -90,4 +101,22 @@ pub fn visualization_action(
     _skin: &Skin,
 ) -> Option<UiAction> {
     None
+}
+
+/// Draws the spectrum bars, from a classic skin's `viscolor.txt` when
+/// available, falling back to the palette bar colour.
+fn draw_visualization_bars(canvas: &mut impl Canvas, rect: Rect, bands: &[f32], skin: &ActiveSkin) {
+    if let Some(classic) = skin.classic() {
+        let colors: Vec<crate::canvas::Color> = classic
+            .viscolor()
+            .colors
+            .iter()
+            .map(|pixel| crate::active::color_from_pixel(*pixel))
+            .collect();
+        if !colors.is_empty() {
+            crate::widgets::draw_visualizer_bands_colors(canvas, rect, bands, &colors);
+            return;
+        }
+    }
+    crate::widgets::draw_visualizer_bands(canvas, rect, bands, skin.palette);
 }

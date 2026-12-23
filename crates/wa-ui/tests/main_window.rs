@@ -6,8 +6,8 @@ use std::time::Duration;
 use wa_core::{Pan, PlaybackState, StreamFormat, Volume};
 use wa_player::{PlayerStatus, RepeatMode};
 use wa_ui::{
-    Color, HitTarget, MAIN_WINDOW_SIZE, Rect, Skin, SoftwareCanvas, TransportButton, UiAction,
-    UiModel, main_action, main_hit_test, main_layout, render_main,
+    ActiveSkin, Color, HitTarget, MAIN_WINDOW_SIZE, Rect, Skin, SoftwareCanvas, TransportButton,
+    UiAction, UiModel, main_action, main_hit_test, main_layout, render_main,
 };
 
 fn status(position: Duration, duration: Option<Duration>) -> PlayerStatus {
@@ -35,7 +35,7 @@ fn model(position: Duration, duration: Option<Duration>) -> UiModel {
 
 fn rendered(model: &UiModel) -> SoftwareCanvas {
     let mut canvas = SoftwareCanvas::new(MAIN_WINDOW_SIZE.0, MAIN_WINDOW_SIZE.1);
-    render_main(&mut canvas, model, Skin::builtin(), 1);
+    render_main(&mut canvas, model, &ActiveSkin::builtin(), 1);
     canvas
 }
 
@@ -243,7 +243,7 @@ fn rendering_at_scale_covers_the_whole_surface() {
     let model = model(Duration::from_secs(42), Some(Duration::from_secs(180)));
     let mut canvas = SoftwareCanvas::new(MAIN_WINDOW_SIZE.0 * 2, MAIN_WINDOW_SIZE.1 * 2);
 
-    render_main(&mut canvas, &model, Skin::builtin(), 2);
+    render_main(&mut canvas, &model, &ActiveSkin::builtin(), 2);
 
     let transparent = canvas
         .pixels()

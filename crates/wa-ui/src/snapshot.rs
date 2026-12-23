@@ -1,10 +1,10 @@
 //! PNG snapshots of a rendered canvas.
 
+use crate::active::ActiveSkin;
 use crate::canvas::{Canvas, Rect, Sprite};
 use crate::error::UiError;
 use crate::host::{WindowKind, docked_layout};
 use crate::model::UiModel;
-use crate::skin::Skin;
 use crate::software::SoftwareCanvas;
 use crate::windows::{render_equalizer, render_main, render_playlist, render_visualization};
 
@@ -40,7 +40,7 @@ pub fn encode_png(canvas: &SoftwareCanvas) -> Result<Vec<u8>, UiError> {
 /// # Errors
 ///
 /// Returns an error when the PNG encoder rejects the framebuffer.
-pub fn render_snapshot(model: &UiModel, skin: &Skin, scale: u32) -> Result<Vec<u8>, UiError> {
+pub fn render_snapshot(model: &UiModel, skin: &ActiveSkin, scale: u32) -> Result<Vec<u8>, UiError> {
     let scale = scale.max(1);
     let layout = docked_layout((0, 0), scale);
     let mut canvas = SoftwareCanvas::new(
