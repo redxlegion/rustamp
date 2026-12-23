@@ -41,4 +41,7 @@ pub enum SkinError {
     /// The skin is understood but unsupported by this implementation.
     #[error("{0}")]
     Unsupported(String),
+    /// Reading the skin file from disk failed.
+    #[error("io error: {0}")]
+    Io(String),
 }

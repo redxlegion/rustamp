@@ -26,11 +26,14 @@ pub mod widgets;
 pub mod windows;
 
 pub use active::ActiveSkin;
-pub use app::{UiApp, UiSettings};
+pub use app::{SkinLoadEvent, UiApp, UiSettings};
 pub use canvas::{Canvas, Color, Rect, Shape, Sprite};
 pub use error::UiError;
 pub use gpu::{Backend, GpuCanvas, GpuContext, choose_backend};
-pub use host::{HostOptions, WindowKind, WindowLayout, docked_layout, shade_height, snap_position};
+pub use host::{
+    HostOptions, SkinSource, WindowKind, WindowLayout, docked_layout, run, shade_height,
+    skins_in_dir, snap_position,
+};
 pub use model::{HitTarget, PlaylistRow, TimeMode, TransportButton, UiAction, UiModel};
 pub use scale::ScaledCanvas;
 pub use skin::Skin;

@@ -5,8 +5,11 @@
 //! tap. It never blocks the audio path: every interaction is a non-blocking send or a
 //! snapshot read, and the analyser runs on the caller's thread.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
+
+use wa_skin::load_file;
 
 use wa_audio::VisualizationTap;
 use wa_core::{Pan, PlaybackState, PlayerCommand, PlayerEvent, Volume};
@@ -14,8 +17,33 @@ use wa_dsp::{Equalizer, EqualizerHandle, EqualizerSettings, SpectrumAnalyser};
 use wa_player::{Player, PlayerError, PlayerEventKind, PlayerRequest, PlayerStatus, RepeatMode};
 use wa_playlist::Playlist;
 
+use crate::active::ActiveSkin;
 use crate::error::UiError;
 use crate::model::{PlaylistRow, TimeMode, UiAction, UiModel};
+
+/// The outcome of an asynchronous skin load requested with
+/// [`UiApp::request_skin_load`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SkinLoadEvent {
+    /// The skin at `path` loaded successfully and is now active.
+    Loaded {
+        /// The skin file that was loaded.
+        path: PathBuf,
+    },
+    /// Loading the skin at `path` failed; the current skin was kept.
+    Failed {
+        /// The skin file that was attempted.
+        path: PathBuf,
+        /// Why the load failed.
+        error: String,
+    },
+}
+
+/// A skin file loaded on a worker thread, handed back to the UI thread.
+struct SkinLoadResult {
+    path: PathBuf,
+    skin: Result<wa_skin::Skin, String>,
+}
 
 /// Transform size of the analyser, in samples.
 const FFT_SIZE: usize = 1024;
@@ -70,6 +98,10 @@ pub struct UiApp {
     analyser: SpectrumAnalyser,
     tap: Option<VisualizationTap>,
     title_scroll_accum: f32,
+    /// The skin currently drawn by the windows.
+    active_skin: Arc<ActiveSkin>,
+    /// The latest skin loaded on a worker thread, for `poll_skin_loads`.
+    pending_skin: Arc<Mutex<Option<SkinLoadResult>>>,
 }
 
 impl UiApp {
@@ -103,7 +135,56 @@ impl UiApp {
             analyser,
             tap,
             title_scroll_accum: 0.0,
+            active_skin: Arc::new(ActiveSkin::builtin()),
+            pending_skin: Arc::new(Mutex::new(None)),
         })
+    }
+
+    /// Returns the skin the windows currently draw.
+    #[must_use]
+    pub fn active_skin(&self) -> Arc<ActiveSkin> {
+        Arc::clone(&self.active_skin)
+    }
+
+    /// Replaces the active skin, e.g. after a synchronous initial load.
+    pub fn set_active_skin(&mut self, skin: ActiveSkin) {
+        self.active_skin = Arc::new(skin);
+    }
+
+    /// Requests `path` be loaded on a worker thread. The result is picked
+    /// up by [`Self::poll_skin_loads`]; playback is never interrupted.
+    pub fn request_skin_load(&self, path: PathBuf) {
+        let pending = Arc::clone(&self.pending_skin);
+        std::thread::spawn(move || {
+            let skin = load_file(&path).map_err(|err| err.to_string());
+            if let Ok(mut slot) = pending.lock() {
+                *slot = Some(SkinLoadResult { path, skin });
+            }
+        });
+    }
+
+    /// Applies any skin load completed on a worker thread, returning the
+    /// events so the host can report failures. A successful load swaps the
+    /// active skin; a failed load keeps the current skin.
+    pub fn poll_skin_loads(&mut self) -> Vec<SkinLoadEvent> {
+        let Some(result) = self
+            .pending_skin
+            .lock()
+            .ok()
+            .and_then(|mut slot| slot.take())
+        else {
+            return Vec::new();
+        };
+        match result.skin {
+            Ok(skin) => {
+                self.active_skin = Arc::new(ActiveSkin::from_skin(skin));
+                vec![SkinLoadEvent::Loaded { path: result.path }]
+            }
+            Err(error) => vec![SkinLoadEvent::Failed {
+                path: result.path,
+                error,
+            }],
+        }
     }
 
     /// Returns the retained model the windows render.

@@ -3,13 +3,14 @@
 //! Every test drives a real player on a realtime null sink, so the assertions cover the
 //! whole path from `UiAction` to the audio engine.
 
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use wa_audio::NullSink;
 use wa_core::{Pan, PlaybackState, StreamFormat, Volume};
 use wa_player::Player;
-use wa_ui::{UiAction, UiApp, UiSettings};
+use wa_ui::{SkinLoadEvent, UiAction, UiApp, UiSettings};
 
 const TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -23,6 +24,55 @@ fn app() -> UiApp {
     let output = StreamFormat::new(48_000, 2).expect("valid format");
     let player = Player::start(Box::new(NullSink::realtime()), output).expect("start player");
     UiApp::new(player, UiSettings::default()).expect("create app")
+}
+
+/// Builds a minimal classic skin zip with a red `main.bmp` and returns its
+/// bytes.
+fn classic_skin_bytes() -> Vec<u8> {
+    let mut buffer = std::io::Cursor::new(Vec::new());
+    {
+        let mut writer = zip::ZipWriter::new(&mut buffer);
+        let options: zip::write::FileOptions<'_, '_, ()> =
+            zip::write::FileOptions::default().compression_method(zip::CompressionMethod::Stored);
+        writer.start_file("main.bmp", options).unwrap();
+        writer
+            .write_all(&bmp24(275, 116, |_, _| (255, 0, 0)))
+            .unwrap();
+        writer.finish().unwrap();
+    }
+    buffer.into_inner()
+}
+
+/// A 24-bit bottom-up BMP of the given size; `pixel` maps (x, y) to (r, g, b)
+/// in top-down coordinates.
+fn bmp24(width: u32, height: u32, pixel: impl Fn(u32, u32) -> (u8, u8, u8)) -> Vec<u8> {
+    let stride = (width as usize * 3).div_ceil(4) * 4;
+    let mut data = Vec::new();
+    for y in (0..height).rev() {
+        for x in 0..width {
+            let (r, g, b) = pixel(x, y);
+            data.extend_from_slice(&[b, g, r]);
+        }
+        data.resize(data.len() + (stride - width as usize * 3), 0);
+    }
+    let mut out = Vec::new();
+    out.extend_from_slice(b"BM");
+    out.extend_from_slice(&u32::try_from(54 + data.len()).unwrap().to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&54u32.to_le_bytes());
+    out.extend_from_slice(&40u32.to_le_bytes());
+    out.extend_from_slice(&i32::try_from(width).unwrap().to_le_bytes());
+    out.extend_from_slice(&i32::try_from(height).unwrap().to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&24u16.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&u32::try_from(data.len()).unwrap().to_le_bytes());
+    out.extend_from_slice(&2835u32.to_le_bytes());
+    out.extend_from_slice(&2835u32.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&data);
+    out
 }
 
 fn wait_until(what: &str, mut condition: impl FnMut() -> bool) {
@@ -180,4 +230,42 @@ fn visualization_polling_fills_the_bands() {
             .all(|level| (0.0..=1.0).contains(level)),
         "band levels must stay in 0.0..=1.0"
     );
+}
+
+#[test]
+fn requested_skin_load_swaps_the_active_skin() {
+    let mut app = app();
+    let dir = std::env::temp_dir().join(format!("winamp-rs-skin-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("test.wsz");
+    std::fs::write(&path, classic_skin_bytes()).unwrap();
+
+    app.request_skin_load(path.clone());
+    wait_until("skin load to complete", || {
+        !app.poll_skin_loads().is_empty()
+    });
+    let skin = app.active_skin();
+    assert!(skin.classic().is_some(), "classic skin should be active");
+    assert!(skin.sprite("main.bmp").is_some());
+
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn failed_skin_load_keeps_the_current_skin() {
+    let mut app = app();
+    let before = app.active_skin();
+    app.request_skin_load(PathBuf::from("/nonexistent/skin.wsz"));
+    let mut events = Vec::new();
+    wait_until("skin load failure to surface", || {
+        events = app.poll_skin_loads();
+        !events.is_empty()
+    });
+    assert_eq!(events.len(), 1);
+    assert!(matches!(
+        &events[0],
+        SkinLoadEvent::Failed { path, .. } if path == &PathBuf::from("/nonexistent/skin.wsz")
+    ));
+    assert_eq!(app.active_skin().sprite("main.bmp"), None);
+    assert!(std::ptr::eq(before.as_ref(), app.active_skin().as_ref()));
 }

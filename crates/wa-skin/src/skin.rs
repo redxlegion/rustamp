@@ -4,6 +4,8 @@
 //! [`SkinDefect`] and skipped rather than failing the whole skin. A skin
 //! with no usable assets at all is a hard error.
 
+use std::path::Path;
+
 use crate::{Archive, ClassicSkin, ModernSkin, SkinError, assemble_classic, assemble_modern};
 
 /// A loaded skin: a classic sprite skin or a modern (WasabiXML) skin.
@@ -52,6 +54,12 @@ pub fn load(bytes: &[u8]) -> Result<Skin, SkinError> {
     } else {
         Ok(Skin::Classic(assemble_classic(&archive)?))
     }
+}
+
+/// Load a skin from a file on disk.
+pub fn load_file(path: &Path) -> Result<Skin, SkinError> {
+    let bytes = std::fs::read(path).map_err(|error| SkinError::Io(error.to_string()))?;
+    load(&bytes)
 }
 
 /// A non-fatal defect found while loading a skin: a malformed sprite, an

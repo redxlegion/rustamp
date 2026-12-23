@@ -357,6 +357,8 @@ fn ui(
         HostOptions {
             scale,
             always_on_top,
+            skin: None,
+            skins_dir: None,
         },
     )
     .map_err(anyhow::Error::from)

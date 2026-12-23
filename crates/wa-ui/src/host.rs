@@ -22,10 +22,13 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{Key, NamedKey};
 use winit::window::{Window, WindowId, WindowLevel};
 
+use std::path::PathBuf;
+
 use crate::active::ActiveSkin;
-use crate::app::UiApp;
+use crate::app::{SkinLoadEvent, UiApp};
 use crate::canvas::Rect;
 use crate::error::UiError;
+use crate::gpu::{Backend, GpuCanvas, GpuContext, choose_backend};
 use crate::model::{HitTarget, UiAction};
 use crate::skin::Skin;
 use crate::software::SoftwareCanvas;
@@ -213,13 +216,26 @@ pub fn shade_height(_window: WindowKind) -> u32 {
     u32::try_from(Skin::builtin().title_bar_height).unwrap_or(14)
 }
 
+/// Where the initial skin comes from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SkinSource {
+    /// The embedded default skin.
+    Embedded,
+    /// A skin file on disk.
+    Path(PathBuf),
+}
+
 /// Options for [`run`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostOptions {
     /// Integer scale factor applied to every window.
     pub scale: u32,
     /// Whether the windows stay above other applications.
     pub always_on_top: bool,
+    /// The skin to load at startup, if any.
+    pub skin: Option<SkinSource>,
+    /// Directory scanned for skins when cycling with Ctrl+Shift+S.
+    pub skins_dir: Option<PathBuf>,
 }
 
 impl Default for HostOptions {
@@ -227,8 +243,32 @@ impl Default for HostOptions {
         Self {
             scale: 1,
             always_on_top: false,
+            skin: None,
+            skins_dir: None,
         }
     }
+}
+
+/// Lists the skin files (`.wsz`, `.wal`, `.zip`) in `dir`, sorted by path.
+/// A missing or unreadable directory yields an empty list.
+#[must_use]
+pub fn skins_in_dir(dir: &std::path::Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut paths: Vec<PathBuf> = entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.extension().is_some_and(|ext| {
+                ext.eq_ignore_ascii_case("wsz")
+                    || ext.eq_ignore_ascii_case("wal")
+                    || ext.eq_ignore_ascii_case("zip")
+            })
+        })
+        .collect();
+    paths.sort();
+    paths
 }
 
 /// Runs the host: creates the windows, pumps events and renders the retained model.
@@ -241,7 +281,26 @@ impl Default for HostOptions {
 /// rendering a surface fails fatally.
 pub fn run(app: UiApp, options: HostOptions) -> Result<(), UiError> {
     let event_loop = EventLoop::new().map_err(|err| UiError::Host(err.to_string()))?;
+    let initial_skin = options.skin.clone();
     let mut host = Host::new(app, options);
+    if let Some(context) = GpuContext::try_acquire() {
+        host.backend = choose_backend(true);
+        host.gpu_context = Some(context);
+    }
+    if let Some(SkinSource::Path(path)) = &initial_skin {
+        match wa_skin::load_file(path) {
+            Ok(skin) => {
+                host.app.set_active_skin(ActiveSkin::from_skin(skin));
+                host.current_skin_path = Some(path.clone());
+            }
+            Err(err) => {
+                eprintln!(
+                    "winamp-rs: failed to load skin {}: {err}; using the built-in skin",
+                    path.display()
+                );
+            }
+        }
+    }
     event_loop
         .run_app(&mut host)
         .map_err(|err| UiError::Host(err.to_string()))?;
@@ -266,6 +325,10 @@ struct Host {
     hidden: std::collections::HashSet<WindowId>,
     cursor: HashMap<WindowId, (f32, f32)>,
     last_tick: Option<Instant>,
+    modifiers: winit::keyboard::ModifiersState,
+    gpu_context: Option<GpuContext>,
+    backend: Backend,
+    current_skin_path: Option<PathBuf>,
 }
 
 impl Host {
@@ -280,6 +343,10 @@ impl Host {
             hidden: std::collections::HashSet::new(),
             cursor: HashMap::new(),
             last_tick: None,
+            modifiers: winit::keyboard::ModifiersState::empty(),
+            gpu_context: None,
+            backend: Backend::Software,
+            current_skin_path: None,
         }
     }
 
@@ -384,8 +451,18 @@ impl Host {
             return;
         };
 
+        let skin = self.app.active_skin();
+        if self.backend == Backend::Gpu
+            && self.draw_window_gpu(window_id, kind, scale, width, height)
+        {
+            return;
+        }
+        if self.backend == Backend::Gpu {
+            self.backend = Backend::Software;
+            eprintln!("winamp-rs: GPU rendering failed; falling back to software");
+        }
+
         let mut canvas = SoftwareCanvas::new(width.get(), height.get());
-        let skin = ActiveSkin::builtin();
         let model = self.app.model();
         match kind {
             WindowKind::Main => render_main(&mut canvas, model, &skin, scale),
@@ -410,6 +487,64 @@ impl Host {
         }
 
         let _ = buffer.present();
+    }
+
+    /// Renders `window_id` through a [`GpuCanvas`] for this frame. Returns
+    /// `false` when the GPU path cannot be used, so the caller falls back
+    /// to the software canvas.
+    fn draw_window_gpu(
+        &mut self,
+        window_id: WindowId,
+        kind: WindowKind,
+        scale: u32,
+        width: NonZeroU32,
+        height: NonZeroU32,
+    ) -> bool {
+        let Some(context) = &self.gpu_context else {
+            return false;
+        };
+        let Some(state) = self
+            .windows
+            .iter_mut()
+            .find(|state| state.window.id() == window_id)
+        else {
+            return false;
+        };
+        let mut canvas = match GpuCanvas::new(&state.window, context, (width.get(), height.get())) {
+            Ok(canvas) => canvas,
+            Err(err) => {
+                eprintln!("winamp-rs: cannot create GPU canvas: {err}");
+                return false;
+            }
+        };
+        let model = self.app.model();
+        let skin = self.app.active_skin();
+        match kind {
+            WindowKind::Main => render_main(&mut canvas, model, &skin, scale),
+            WindowKind::Equalizer => render_equalizer(&mut canvas, model, &skin, scale),
+            WindowKind::Playlist => render_playlist(&mut canvas, model, &skin, scale),
+            WindowKind::Visualization => render_visualization(&mut canvas, model, &skin, scale),
+        }
+        canvas.render().is_ok()
+    }
+
+    /// Requests the next skin in the configured skins directory.
+    fn cycle_skins(&mut self) {
+        let Some(dir) = &self.options.skins_dir else {
+            return;
+        };
+        let paths = skins_in_dir(dir);
+        if paths.is_empty() {
+            return;
+        }
+        let next = match &self.current_skin_path {
+            Some(current) => paths.iter().position(|path| path == current).map_or_else(
+                || paths[0].clone(),
+                |index| paths[(index + 1) % paths.len()].clone(),
+            ),
+            None => paths[0].clone(),
+        };
+        self.app.request_skin_load(next);
     }
 
     // Cursor positions are device pixels; narrowing f64 to f32 is exact for any
@@ -603,6 +738,14 @@ impl Host {
         if event.state != ElementState::Pressed || event.repeat {
             return;
         }
+        if self.modifiers.shift_key() && self.modifiers.control_key() {
+            if let Key::Character(c) = &event.logical_key
+                && c.eq_ignore_ascii_case("s")
+            {
+                self.cycle_skins();
+            }
+            return;
+        }
 
         match event.logical_key.clone() {
             Key::Named(NamedKey::Space) => {
@@ -779,6 +922,9 @@ impl ApplicationHandler for Host {
                 phase: _,
             } => self.handle_mouse_wheel(window_id, delta),
             WindowEvent::KeyboardInput { event, .. } => self.handle_keyboard(&event),
+            WindowEvent::ModifiersChanged(modifiers) => {
+                self.modifiers = modifiers.state();
+            }
             WindowEvent::Moved(position) => self.handle_moved(window_id, position),
             WindowEvent::CloseRequested => {
                 let kind = self
@@ -812,6 +958,16 @@ impl ApplicationHandler for Host {
         self.app.drain_events();
         self.app.poll_visualization();
         self.app.tick(dt);
+        for event in self.app.poll_skin_loads() {
+            match event {
+                SkinLoadEvent::Loaded { path } => {
+                    self.current_skin_path = Some(path);
+                }
+                SkinLoadEvent::Failed { path, error } => {
+                    eprintln!("winamp-rs: failed to load skin {}: {error}", path.display());
+                }
+            }
+        }
 
         for state in &self.windows {
             if !self.hidden.contains(&state.window.id()) {
