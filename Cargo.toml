@@ -13,6 +13,7 @@ members = [
     "crates/wa-player",
     "crates/wa-metadata",
     "crates/wa-library",
+    "crates/wa-plugin-api",
     "crates/wa-app",
 ]
 
@@ -41,6 +42,7 @@ wa-player = { path = "crates/wa-player" }
 wa-metadata = { path = "crates/wa-metadata" }
 wa-library = { path = "crates/wa-library" }
 wa-skin = { path = "crates/wa-skin" }
+wa-plugin-api = { path = "crates/wa-plugin-api" }
 
 # Third-party (each addition requires a note in docs/development/conventions.md)
 serde = { version = "1.0", features = ["derive"] }

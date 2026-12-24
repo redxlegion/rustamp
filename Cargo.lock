@@ -3328,6 +3328,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "wa-plugin-api"
+version = "0.1.0"
+dependencies = [
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "wa-skin"
 version = "0.1.0"
 dependencies = [
