@@ -37,6 +37,9 @@ pub enum HostError {
     /// The returned table failed header or function-pointer validation.
     #[error(transparent)]
     InvalidTable(#[from] PluginError),
+    /// A plugin's `create` or `open` returned a null instance or handle.
+    #[error("plugin returned a null instance")]
+    NullInstance,
 }
 
 /// The outcome of attempting to load one discovered plugin.

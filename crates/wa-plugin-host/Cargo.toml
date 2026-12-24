@@ -9,6 +9,10 @@ publish.workspace = true
 
 [dependencies]
 wa-plugin-api = { workspace = true }
+wa-core = { workspace = true }
+wa-codec = { workspace = true }
+wa-audio = { workspace = true }
+wa-dsp = { workspace = true }
 wa-config = { workspace = true }
 libloading = { workspace = true }
 thiserror = { workspace = true }

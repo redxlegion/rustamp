@@ -3341,7 +3341,11 @@ dependencies = [
  "libloading",
  "tempfile",
  "thiserror 2.0.21",
+ "wa-audio",
+ "wa-codec",
  "wa-config",
+ "wa-core",
+ "wa-dsp",
  "wa-plugin-api",
 ]
 
