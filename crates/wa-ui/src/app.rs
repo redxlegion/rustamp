@@ -232,6 +232,7 @@ impl UiApp {
             return;
         };
 
+        let channels = tap.channels();
         let mut samples = [0.0_f32; 1024];
         let mut total = 0;
         while total < samples.len() {
@@ -247,7 +248,7 @@ impl UiApp {
 
         self.analyser
             .set_sample_rate(self.player.status().output.sample_rate());
-        self.analyser.push_interleaved(&samples[..total], 1);
+        self.analyser.push_interleaved(&samples[..total], channels);
         self.analyser.bands(&mut self.model.bands);
     }
 

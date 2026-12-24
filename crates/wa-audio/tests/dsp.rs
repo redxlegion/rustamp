@@ -211,7 +211,7 @@ fn changing_the_processor_does_not_interrupt_playback() {
 }
 
 #[test]
-fn visualization_consumer_receives_mono_samples() {
+fn visualization_consumer_receives_interleaved_samples() {
     let (mut engine, pump) = engine(48_000, 2);
     let mut consumer = engine
         .visualization_consumer()
@@ -247,8 +247,8 @@ fn visualization_consumer_receives_mono_samples() {
         "the tap produced a non-finite sample"
     );
     assert!(
-        drained.len() <= 48_000,
-        "the tap produced more frames than were decoded: {}",
+        drained.len() <= 48_000 * 2,
+        "the tap produced more samples than the decoded frames allow: {}",
         drained.len()
     );
     assert!(

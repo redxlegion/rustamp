@@ -10,7 +10,9 @@ pub mod chain;
 pub mod equalizer;
 pub mod loudness;
 
-pub use analyser::{SpectrumAnalyser, hann_window, magnitude_spectrum};
+pub use analyser::{
+    SPECTRUM_BINS, SpectrumAnalyser, SpectrumFrame, WINDOW_SIZE, hann_window, magnitude_spectrum,
+};
 pub use chain::{DspChain, DspStage, GainStage, GainStageHandle};
 pub use equalizer::{
     EQ_BAND_HZ, EQ_MAX_DB, Equalizer, EqualizerHandle, EqualizerSettings, db_to_gain,
