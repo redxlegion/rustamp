@@ -7,14 +7,19 @@
 
 use std::ffi::c_void;
 use std::path::Path;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
+use wa_audio::{AudioSource, OutputSink, SinkConfig};
 use wa_codec::{Decoder, SeekMode};
 use wa_core::StreamFormat;
 use wa_dsp::DspStage;
 use wa_plugin_api::{
-    ABI_VERSION, DspPlugin, HostServices, InputFormat, InputPlugin, PluginHeader, Str, VisPlugin,
+    ABI_VERSION, DspPlugin, HostServices, InputFormat, InputPlugin, OutputFormat, OutputPlugin,
+    PluginHeader, Str, VisPlugin,
 };
-use wa_plugin_host::{PluginDspStage, PluginInputDecoder, PluginVis};
+use wa_plugin_host::{PluginDspStage, PluginInputDecoder, PluginOutputSink, PluginVis};
 
 fn header<T>(id: &'static str) -> PluginHeader {
     PluginHeader {
@@ -253,4 +258,96 @@ fn vis_render_clips_draw_rect_to_buffer_bounds() {
     // The clear colour (opaque black) survives elsewhere.
     let black = 255u32 << 24;
     assert_eq!(buffer.pixels[0], black);
+}
+
+// ------------------------------------------------------------- output fake
+
+static OUTPUT_WRITES: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+static OUTPUT_FLUSHED: AtomicBool = AtomicBool::new(false);
+static OUTPUT_CLOSED: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn fake_output_open(
+    _format: OutputFormat,
+    _services: *const HostServices,
+) -> *mut c_void {
+    std::ptr::dangling_mut::<c_void>()
+}
+
+extern "C" fn fake_output_write(_handle: *mut c_void, _samples: *const i16, frames: u32) {
+    OUTPUT_WRITES
+        .lock()
+        .expect("output writes lock")
+        .push(frames);
+}
+
+extern "C" fn fake_output_flush(_handle: *mut c_void) {
+    OUTPUT_FLUSHED.store(true, Ordering::Relaxed);
+}
+
+extern "C" fn fake_output_close(_handle: *mut c_void) {
+    OUTPUT_CLOSED.store(true, Ordering::Relaxed);
+}
+
+fn output_table() -> OutputPlugin {
+    OutputPlugin {
+        header: header::<OutputPlugin>("out_fake"),
+        open: Some(fake_output_open),
+        write: Some(fake_output_write),
+        flush: Some(fake_output_flush),
+        close: Some(fake_output_close),
+        position: None,
+    }
+}
+
+/// Fills the whole buffer with a constant but reports only `written`
+/// real frames, like a source whose block ends early.
+struct FakeSource {
+    written: usize,
+}
+
+impl AudioSource for FakeSource {
+    fn channels(&self) -> u16 {
+        2
+    }
+
+    fn fill(&mut self, out: &mut [f32]) -> usize {
+        out.fill(0.5);
+        self.written
+    }
+}
+
+#[test]
+fn output_sink_writes_only_real_frames_and_flushes_on_stop() {
+    OUTPUT_WRITES.lock().expect("output writes lock").clear();
+    OUTPUT_FLUSHED.store(false, Ordering::Relaxed);
+    OUTPUT_CLOSED.store(false, Ordering::Relaxed);
+    let table = output_table();
+    let mut sink = PluginOutputSink::new(&table);
+    sink.open(SinkConfig {
+        sample_rate: 44_100,
+        channels: 2,
+    })
+    .expect("open succeeds");
+    sink.start(Box::new(FakeSource { written: 3 }))
+        .expect("start succeeds");
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while OUTPUT_WRITES.lock().expect("output writes lock").is_empty() && Instant::now() < deadline
+    {
+        std::thread::yield_now();
+    }
+    sink.stop().expect("stop succeeds");
+    let writes = OUTPUT_WRITES.lock().expect("output writes lock").clone();
+    assert!(!writes.is_empty(), "pull thread wrote at least once");
+    assert!(
+        writes.iter().all(|&frames| frames == 3),
+        "only real frames are written: {writes:?}"
+    );
+    assert!(
+        OUTPUT_FLUSHED.load(Ordering::Relaxed),
+        "flush called on stop"
+    );
+    assert!(
+        OUTPUT_CLOSED.load(Ordering::Relaxed),
+        "close called on stop"
+    );
 }

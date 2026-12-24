@@ -228,13 +228,22 @@ impl<'a> PluginInputDecoder<'a> {
             return Err(AdapterError::NullInstance);
         }
         let input_format = format_fn(handle);
-        let format = StreamFormat::new(input_format.sample_rate, input_format.channels)
-            .map_err(|error| AdapterError::InvalidFormat(error.to_string()))?
-            .with_frames(if input_format.frames == u64::MAX {
+        let format = match StreamFormat::new(input_format.sample_rate, input_format.channels) {
+            Ok(format) => format.with_frames(if input_format.frames == u64::MAX {
                 None
             } else {
                 Some(input_format.frames)
-            });
+            }),
+            Err(error) => {
+                // The handle is open; close it before reporting the
+                // bad format so it is not leaked for the library's
+                // lifetime.
+                if let Some(close) = table.close {
+                    close(handle);
+                }
+                return Err(AdapterError::InvalidFormat(error.to_string()));
+            }
+        };
         // `DecoderInfo` borrows `&'static str`, so the plugin id (a
         // runtime string) cannot be returned from `info()`; report the
         // generic plugin container/codec names instead.
@@ -387,6 +396,13 @@ impl OutputSink for PluginOutputSink<'_> {
                 "output plugin has no open function".to_owned(),
             ));
         };
+        // Re-opening closes the previous handle first.
+        if !self.handle.is_null() {
+            if let Some(close) = self.table.close {
+                close(self.handle);
+            }
+            self.handle = std::ptr::null_mut();
+        }
         let services = host_services();
         let handle = open_fn(
             OutputFormat {
@@ -406,6 +422,11 @@ impl OutputSink for PluginOutputSink<'_> {
     }
 
     fn start(&mut self, mut source: Box<dyn AudioSource>) -> Result<(), OutputError> {
+        if self.thread.is_some() {
+            return Err(OutputError::Stream(
+                "output plugin is already started".to_owned(),
+            ));
+        }
         if self.handle.is_null() {
             return Err(OutputError::Stream("output plugin is not open".to_owned()));
         }
