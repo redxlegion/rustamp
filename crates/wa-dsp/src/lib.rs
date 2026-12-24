@@ -6,9 +6,11 @@
 #![forbid(unsafe_code)]
 
 pub mod analyser;
+pub mod chain;
 pub mod equalizer;
 
 pub use analyser::{SpectrumAnalyser, hann_window, magnitude_spectrum};
+pub use chain::{DspChain, DspStage, GainStage, GainStageHandle};
 pub use equalizer::{
     EQ_BAND_HZ, EQ_MAX_DB, Equalizer, EqualizerHandle, EqualizerSettings, db_to_gain,
 };
