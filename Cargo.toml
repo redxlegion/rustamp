@@ -14,6 +14,7 @@ members = [
     "crates/wa-metadata",
     "crates/wa-library",
     "crates/wa-plugin-api",
+    "crates/wa-plugin-host",
     "crates/wa-app",
 ]
 
@@ -53,6 +54,7 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 directories = "6.0"
 clap = { version = "4.6", features = ["derive"] }
+libloading = "0.8"
 
 # Audio (Milestone 2) — see ADRs 0004, 0005, 0012
 # Default features cover WAV/FLAC/OGG/Vorbis/PCM/ADPCM/MKV plus SIMD and metadata readers;

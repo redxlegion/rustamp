@@ -3335,6 +3335,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "wa-plugin-host"
+version = "0.1.0"
+dependencies = [
+ "libloading",
+ "tempfile",
+ "thiserror 2.0.21",
+ "wa-config",
+ "wa-plugin-api",
+]
+
+[[package]]
 name = "wa-skin"
 version = "0.1.0"
 dependencies = [
