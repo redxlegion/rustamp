@@ -26,6 +26,7 @@ pollster = { workspace = true }
 
 [dev-dependencies]
 wa-codec = { workspace = true }
+wa-plugin-api = { workspace = true }
 zip = { workspace = true }
 
 [lints]

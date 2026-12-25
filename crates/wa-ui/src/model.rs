@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use wa_dsp::EqualizerSettings;
+use wa_dsp::{EqualizerSettings, SpectrumFrame};
 use wa_player::PlayerStatus;
 
 /// One row of the playlist window.
@@ -48,6 +48,9 @@ pub struct UiModel {
     pub title_scroll: usize,
     /// Visualisation band levels, each in `0.0..=1.0`.
     pub bands: Vec<f32>,
+    /// The latest 576-bin spectrum and waveform frame from the
+    /// analyser, for vis plugins.
+    pub spectrum: SpectrumFrame,
 }
 
 impl UiModel {
@@ -62,6 +65,10 @@ impl UiModel {
             eq: EqualizerSettings::default(),
             time_mode: TimeMode::default(),
             title_scroll: 0,
+            spectrum: SpectrumFrame {
+                spectrum: [[0.0; 576]; 2],
+                waveform: [[0.0; 576]; 2],
+            },
             bands: Vec::new(),
         }
     }

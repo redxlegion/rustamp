@@ -3415,6 +3415,7 @@ dependencies = [
  "wa-dsp",
  "wa-player",
  "wa-playlist",
+ "wa-plugin-api",
  "wa-plugin-host",
  "wa-skin",
  "wgpu",

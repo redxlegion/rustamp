@@ -65,7 +65,7 @@ pub fn render_snapshot(model: &UiModel, skin: &ActiveSkin, scale: u32) -> Result
             WindowKind::Equalizer => render_equalizer(&mut window_canvas, model, skin, scale),
             WindowKind::Playlist => render_playlist(&mut window_canvas, model, skin, scale),
             WindowKind::Visualization => {
-                render_visualization(&mut window_canvas, model, skin, scale);
+                render_visualization(&mut window_canvas, model, skin, scale, None);
             }
         }
 

@@ -14,10 +14,10 @@ use wa_skin::load_file;
 
 use wa_audio::VisualizationTap;
 use wa_core::{Pan, PlaybackState, PlayerCommand, PlayerEvent, Volume};
-use wa_dsp::{EqualizerHandle, EqualizerSettings, SpectrumAnalyser};
+use wa_dsp::{EqualizerHandle, EqualizerSettings, SpectrumAnalyser, SpectrumFrame};
 use wa_player::{Player, PlayerError, PlayerEventKind, PlayerRequest, PlayerStatus, RepeatMode};
 use wa_playlist::Playlist;
-use wa_plugin_host::PluginVis;
+use wa_plugin_host::{PluginVis, VisBuffer};
 
 use crate::active::ActiveSkin;
 use crate::error::UiError;
@@ -256,6 +256,19 @@ impl UiApp {
             .set_sample_rate(self.player.status().output.sample_rate());
         self.analyser.push_interleaved(&samples[..total], channels);
         self.analyser.bands(&mut self.model.bands);
+        if let Some(frame) = self.analyser.frame() {
+            self.model.spectrum = frame;
+        }
+    }
+
+    /// Renders `frame` through the installed vis plugin and returns
+    /// the host-owned buffer it drew into, or `None` when no plugin
+    /// is installed (the window then draws the built-in bars).
+    pub fn render_vis_plugin(&self, frame: &SpectrumFrame) -> Option<VisBuffer> {
+        let plugin = self.vis_plugin.borrow();
+        let plugin = plugin.as_ref()?;
+        plugin.render(&frame.spectrum, &frame.waveform);
+        Some(plugin.buffer())
     }
 
     /// Advances the marquee and refreshes the model.

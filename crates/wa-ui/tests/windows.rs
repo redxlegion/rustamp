@@ -74,7 +74,7 @@ fn rendered_equalizer(model: &UiModel) -> SoftwareCanvas {
 
 fn rendered_visualization(model: &UiModel) -> SoftwareCanvas {
     let mut canvas = SoftwareCanvas::new(VIS_WINDOW_SIZE.0, VIS_WINDOW_SIZE.1);
-    render_visualization(&mut canvas, model, &ActiveSkin::builtin(), 1);
+    render_visualization(&mut canvas, model, &ActiveSkin::builtin(), 1, None);
     canvas
 }
 
