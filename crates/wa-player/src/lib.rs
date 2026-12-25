@@ -64,6 +64,10 @@ pub enum PlayerError {
     /// The coordinator thread could not be started or joined.
     #[error("player thread failure: {0}")]
     Thread(String),
+
+    /// An argument to a player call was invalid.
+    #[error("invalid player argument: {0}")]
+    InvalidArgument(String),
 }
 
 /// Opens a file into a decoder.
@@ -161,6 +165,11 @@ pub enum PlayerRequest {
         /// Channel that receives the tap, or `None` when it was already taken.
         reply: Sender<Option<VisualizationTap>>,
     },
+    /// Set the playback speed, 0.5×–2.0×.
+    SetSpeed {
+        /// Requested speed.
+        speed: f32,
+    },
     /// Stop the player and release the audio device.
     Shutdown,
 }
@@ -190,6 +199,7 @@ impl std::fmt::Debug for PlayerRequest {
                 .finish(),
             Self::SetProcessor { .. } => f.write_str("SetProcessor"),
             Self::TakeVisualization { .. } => f.write_str("TakeVisualization"),
+            Self::SetSpeed { speed } => f.debug_struct("SetSpeed").field("speed", speed).finish(),
             Self::Shutdown => f.write_str("Shutdown"),
         }
     }
@@ -275,19 +285,26 @@ impl Player {
     ///
     /// `opener` opens every track the player starts; `replay_gain`
     /// configures per-track gain application and `gain` is the handle
-    /// the player writes the resolved gain to.
+    /// the player writes the resolved gain to. `speed` is the initial
+    /// playback speed, 0.5×–2.0×.
     ///
     /// # Errors
     ///
-    /// Returns an error when the audio engine cannot start or the coordinator thread
-    /// cannot be spawned.
+    /// Returns an error when `speed` is outside 0.5×–2.0×, when the audio
+    /// engine cannot start or the coordinator thread cannot be spawned.
     pub fn start(
         sink: Box<dyn OutputSink>,
         output: StreamFormat,
         opener: Arc<dyn DecoderOpener>,
         replay_gain: ReplayGainSettings,
         gain: GainStageHandle,
+        speed: f32,
     ) -> Result<Self, PlayerError> {
+        if !(0.5..=2.0).contains(&speed) {
+            return Err(PlayerError::InvalidArgument(format!(
+                "speed {speed} is outside the supported range 0.5..=2.0"
+            )));
+        }
         let (requests, request_rx) = bounded::<PlayerRequest>(64);
         let (event_tx, events) = bounded::<PlayerEventKind>(512);
         let status = Arc::new(Mutex::new(PlayerStatus {
@@ -318,6 +335,7 @@ impl Player {
                         opener,
                         replay_gain,
                         gain,
+                        speed,
                     },
                     &request_rx,
                     event_tx,
@@ -352,6 +370,24 @@ impl Player {
     /// Returns an error when the player has stopped.
     pub fn command(&self, command: PlayerCommand) -> Result<(), PlayerError> {
         self.send(PlayerRequest::Command(command))
+    }
+
+    /// Sets the playback speed, 0.5×–2.0×.
+    ///
+    /// A playing track is re-opened at its current source position at the
+    /// new speed. Live streams (no known length) ignore the change.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when `speed` is outside 0.5×–2.0× or when the
+    /// player has stopped.
+    pub fn set_speed(&self, speed: f32) -> Result<(), PlayerError> {
+        if !(0.5..=2.0).contains(&speed) {
+            return Err(PlayerError::InvalidArgument(format!(
+                "speed {speed} is outside the supported range 0.5..=2.0"
+            )));
+        }
+        self.send(PlayerRequest::SetSpeed { speed })
     }
 
     /// Installs or removes the audio processor.
@@ -432,6 +468,8 @@ struct Coordinator {
     gain: GainStageHandle,
     /// Loudness scans, cached by `(path, size, mtime)`.
     loudness_cache: HashMap<(PathBuf, u64, SystemTime), Loudness>,
+    /// Playback speed applied to every track the coordinator starts.
+    speed: f32,
     playlist: Playlist,
     queue: VecDeque<PathBuf>,
     ids: wa_core::IdGen,
@@ -620,7 +658,7 @@ impl Coordinator {
                 let format = decoder.format();
                 self.current_rate = format.sample_rate();
                 self.duration_frames = format.frames();
-                match self.engine.open(decoder, 0) {
+                match self.engine.open(decoder, 0, self.speed) {
                     Ok(()) => {
                         self.current_id = Some(id);
                         self.current_path = Some(path);
@@ -638,6 +676,50 @@ impl Coordinator {
                 self.fail(err.to_string());
                 false
             }
+        }
+    }
+
+    /// Stores `speed` and, when a seekable track is playing, re-opens it
+    /// at its current source position at the new speed. Live streams
+    /// (no known length) keep running at their current speed.
+    fn set_speed(&mut self, speed: f32) {
+        self.speed = speed;
+        if self.current_path.is_some()
+            && self.current_id.is_some()
+            && self.duration_frames.is_some()
+        {
+            self.reopen_current();
+        }
+    }
+
+    /// Re-opens the current track at the engine's current source position
+    /// with the coordinator's stored speed.
+    fn reopen_current(&mut self) {
+        let Some(path) = self.current_path.clone() else {
+            return;
+        };
+        let Some(id) = self.current_id else {
+            return;
+        };
+        let position = self.engine.position_frames();
+        match self.opener.open(&path) {
+            Ok(decoder) => {
+                self.apply_replay_gain(&path);
+                let format = decoder.format();
+                self.current_rate = format.sample_rate();
+                self.duration_frames = format.frames();
+                match self.engine.open(decoder, position, self.speed) {
+                    Ok(()) => {
+                        self.current_id = Some(id);
+                        self.current_path = Some(path);
+                        if self.state == PlaybackState::Paused {
+                            self.engine.set_paused(true);
+                        }
+                    }
+                    Err(err) => self.fail(err.to_string()),
+                }
+            }
+            Err(err) => self.fail(err.to_string()),
         }
     }
 
@@ -848,6 +930,7 @@ impl Coordinator {
                     self.fail(err.to_string());
                 }
             }
+            PlayerRequest::SetSpeed { speed } => self.set_speed(speed),
             PlayerRequest::TakeVisualization { reply } => {
                 let _ = reply.try_send(self.engine.visualization_consumer());
             }
@@ -899,6 +982,7 @@ struct CoordinatorSetup {
     opener: Arc<dyn DecoderOpener>,
     replay_gain: ReplayGainSettings,
     gain: GainStageHandle,
+    speed: f32,
 }
 
 /// Body of the coordinator thread.
@@ -914,6 +998,7 @@ fn coordinate(
         opener,
         replay_gain,
         gain,
+        speed,
     } = setup;
     let engine = match Engine::start(sink, EngineConfig::new(output)) {
         Ok(engine) => engine,
@@ -956,6 +1041,7 @@ fn coordinate(
         last_position_event: Duration::ZERO,
         events,
         status,
+        speed,
     };
     coordinator.publish();
 

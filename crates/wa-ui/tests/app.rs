@@ -37,6 +37,7 @@ fn app() -> UiApp {
             preamp_db: 0.0,
         },
         GainStageHandle::new(),
+        1.0,
     )
     .expect("start player");
     let settings = UiSettings::default();

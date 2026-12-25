@@ -7,7 +7,7 @@
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
-use wa_audio::{Engine, EngineConfig, EngineEvent, NullPump, NullSink};
+use wa_audio::{Engine, EngineConfig, EngineEvent, Gain, NullPump, NullSink, Session};
 use wa_codec::{CodecError, Decoder, DecoderInfo, SeekMode};
 use wa_core::{Pan, StreamFormat, Volume};
 
@@ -101,6 +101,73 @@ fn config(sample_rate: u32, channels: u16) -> EngineConfig {
     EngineConfig::new(StreamFormat::new(sample_rate, channels).expect("valid format"))
 }
 
+/// Drains a session fully and returns the total number of output frames.
+fn drain_session(session: &mut Session, channels: usize) -> usize {
+    let mut buffer = vec![0.0_f32; 4_096 * channels];
+    let mut total = 0;
+    loop {
+        let frames = session
+            .produce(&mut buffer, Gain::new(1.0, 0.0))
+            .expect("produce");
+        total += frames;
+        if frames == 0 || session.is_finished() {
+            break;
+        }
+    }
+    total
+}
+
+#[test]
+fn speed_two_produces_half_the_frames_of_speed_one() {
+    let output = StreamFormat::new(48_000, 2).expect("valid format");
+    let mut slow = Session::new(
+        Box::new(TestDecoder::new(44_100, 2, 220_500)),
+        output,
+        0,
+        1.0,
+    )
+    .expect("session at speed 1.0");
+    let mut fast = Session::new(
+        Box::new(TestDecoder::new(44_100, 2, 220_500)),
+        output,
+        0,
+        2.0,
+    )
+    .expect("session at speed 2.0");
+
+    let slow_frames = drain_session(&mut slow, 2);
+    let fast_frames = drain_session(&mut fast, 2);
+    assert!(
+        (fast_frames as f64 / slow_frames as f64 - 0.5).abs() < 0.01,
+        "speed 2.0 produced {fast_frames} frames vs speed 1.0 {slow_frames}"
+    );
+}
+
+#[test]
+fn delay_frames_grows_with_speed() {
+    let output = StreamFormat::new(48_000, 2).expect("valid format");
+    let plain = Session::new(
+        Box::new(TestDecoder::new(44_100, 2, 20_000)),
+        output,
+        0,
+        1.0,
+    )
+    .expect("session at speed 1.0");
+    let stretched = Session::new(
+        Box::new(TestDecoder::new(44_100, 2, 20_000)),
+        output,
+        0,
+        2.0,
+    )
+    .expect("session at speed 2.0");
+    assert!(
+        stretched.delay_frames() > plain.delay_frames(),
+        "speed 2.0 delay {} not above speed 1.0 delay {}",
+        stretched.delay_frames(),
+        plain.delay_frames()
+    );
+}
+
 fn engine(sample_rate: u32, channels: u16) -> (Engine, NullPump) {
     let (sink, pump) = NullSink::manual();
     let engine = Engine::start(Box::new(sink), config(sample_rate, channels)).expect("start");
@@ -149,7 +216,7 @@ fn wait_until(what: &str, mut condition: impl FnMut() -> bool) {
 fn engine_plays_audio_that_matches_the_source() {
     let (engine, pump) = engine(48_000, 2);
     engine
-        .open(Box::new(TestDecoder::new(48_000, 2, 20_000)), 0)
+        .open(Box::new(TestDecoder::new(48_000, 2, 20_000)), 0, 1.0)
         .expect("open");
 
     let (buffer, produced) = pump_until_audio(&pump, 256, 2);
@@ -172,7 +239,7 @@ fn engine_plays_audio_that_matches_the_source() {
 fn pause_stops_audio_and_position() {
     let (engine, pump) = engine(48_000, 2);
     engine
-        .open(Box::new(TestDecoder::new(48_000, 2, 20_000)), 0)
+        .open(Box::new(TestDecoder::new(48_000, 2, 20_000)), 0, 1.0)
         .expect("open");
     pump_until_audio(&pump, 256, 2);
 
@@ -199,7 +266,7 @@ fn pause_stops_audio_and_position() {
 fn seek_rebases_the_position_and_the_audio() {
     let (engine, pump) = engine(48_000, 2);
     engine
-        .open(Box::new(TestDecoder::new(48_000, 2, 20_000)), 0)
+        .open(Box::new(TestDecoder::new(48_000, 2, 20_000)), 0, 1.0)
         .expect("open");
     pump_until_audio(&pump, 256, 2);
 
@@ -231,7 +298,7 @@ fn seek_rebases_the_position_and_the_audio() {
 fn source_end_is_reported() {
     let (engine, pump) = engine(48_000, 2);
     engine
-        .open(Box::new(TestDecoder::new(48_000, 2, 2_000)), 0)
+        .open(Box::new(TestDecoder::new(48_000, 2, 2_000)), 0, 1.0)
         .expect("open");
 
     let deadline = Instant::now() + TIMEOUT;
@@ -253,7 +320,7 @@ fn volume_scales_the_output() {
     let (engine, pump) = engine(48_000, 2);
     engine.set_volume(Volume::new(0.5));
     engine
-        .open(Box::new(TestDecoder::new(48_000, 2, 20_000)), 0)
+        .open(Box::new(TestDecoder::new(48_000, 2, 20_000)), 0, 1.0)
         .expect("open");
 
     let (buffer, produced) = pump_until_audio(&pump, 64, 2);
@@ -274,7 +341,7 @@ fn panning_left_silences_the_right_channel() {
     let (engine, pump) = engine(48_000, 2);
     engine.set_pan(Pan::new(-1.0));
     engine
-        .open(Box::new(TestDecoder::new(48_000, 2, 20_000)), 0)
+        .open(Box::new(TestDecoder::new(48_000, 2, 20_000)), 0, 1.0)
         .expect("open");
 
     let (buffer, produced) = pump_until_audio(&pump, 64, 2);
@@ -293,7 +360,7 @@ fn panning_left_silences_the_right_channel() {
 fn mono_sources_are_duplicated_to_stereo() {
     let (engine, pump) = engine(48_000, 2);
     engine
-        .open(Box::new(TestDecoder::new(48_000, 1, 20_000)), 0)
+        .open(Box::new(TestDecoder::new(48_000, 1, 20_000)), 0, 1.0)
         .expect("open");
 
     let (buffer, produced) = pump_until_audio(&pump, 64, 2);
@@ -309,7 +376,7 @@ fn mono_sources_are_duplicated_to_stereo() {
 fn resampling_converts_the_rate_and_scales_the_position() {
     let (engine, pump) = engine(48_000, 2);
     engine
-        .open(Box::new(TestDecoder::new(44_100, 2, 44_100)), 0)
+        .open(Box::new(TestDecoder::new(44_100, 2, 44_100)), 0, 1.0)
         .expect("open");
 
     let (buffer, produced) = pump_until_audio(&pump, 4_096, 2);
@@ -339,7 +406,7 @@ fn multichannel_sources_mix_to_stereo() {
     // Channel counts in 1..=8 are all mixable, so a five-channel source downmixes
     // to the stereo output instead of being rejected.
     engine
-        .open(Box::new(TestDecoder::new(48_000, 5, 1_000)), 0)
+        .open(Box::new(TestDecoder::new(48_000, 5, 1_000)), 0, 1.0)
         .expect("five channels mix to stereo");
 
     engine.shutdown().expect("shutdown");
@@ -352,6 +419,7 @@ fn decoder_failures_are_reported_as_events() {
         .open(
             Box::new(TestDecoder::failing_at(48_000, 2, 20_000, 1_000)),
             0,
+            1.0,
         )
         .expect("open");
 
@@ -376,7 +444,7 @@ fn decoder_failures_are_reported_as_events() {
 fn stop_silences_the_output() {
     let (engine, pump) = engine(48_000, 2);
     engine
-        .open(Box::new(TestDecoder::new(48_000, 2, 20_000)), 0)
+        .open(Box::new(TestDecoder::new(48_000, 2, 20_000)), 0, 1.0)
         .expect("open");
     pump_until_audio(&pump, 256, 2);
 
@@ -398,7 +466,7 @@ fn stop_silences_the_output() {
 fn draining_the_ring_reports_an_underrun() {
     let (engine, pump) = engine(48_000, 2);
     engine
-        .open(Box::new(TestDecoder::new(48_000, 2, 5_000_000)), 0)
+        .open(Box::new(TestDecoder::new(48_000, 2, 5_000_000)), 0, 1.0)
         .expect("open");
     pump_until_audio(&pump, 256, 2);
 
@@ -421,7 +489,7 @@ fn draining_the_ring_reports_an_underrun() {
 fn shutdown_releases_the_engine() {
     let (engine, pump) = engine(48_000, 2);
     engine
-        .open(Box::new(TestDecoder::new(48_000, 2, 20_000)), 0)
+        .open(Box::new(TestDecoder::new(48_000, 2, 20_000)), 0, 1.0)
         .expect("open");
     pump_until_audio(&pump, 64, 2);
 

@@ -117,7 +117,7 @@ fn a_processor_sees_every_frame() {
         .expect("install processor");
 
     engine
-        .open(Box::new(ConstantDecoder::new(48_000, 2, 20_000)), 0)
+        .open(Box::new(ConstantDecoder::new(48_000, 2, 20_000)), 0, 1.0)
         .expect("open");
 
     let mut buffer = vec![0.0_f32; 256 * 2];
@@ -142,7 +142,7 @@ fn a_processor_sees_every_frame() {
 fn processor_output_reaches_the_sink() {
     let (plain, plain_pump) = engine(48_000, 2);
     plain
-        .open(Box::new(ConstantDecoder::new(48_000, 2, 20_000)), 0)
+        .open(Box::new(ConstantDecoder::new(48_000, 2, 20_000)), 0, 1.0)
         .expect("open");
     let (reference, _) = pump_until_audio(&plain_pump, 256, 2);
 
@@ -154,7 +154,7 @@ fn processor_output_reaches_the_sink() {
         })))
         .expect("install processor");
     processed
-        .open(Box::new(ConstantDecoder::new(48_000, 2, 20_000)), 0)
+        .open(Box::new(ConstantDecoder::new(48_000, 2, 20_000)), 0, 1.0)
         .expect("open");
     let (actual, _) = pump_until_audio(&processed_pump, 256, 2);
 
@@ -173,7 +173,7 @@ fn processor_output_reaches_the_sink() {
 fn changing_the_processor_does_not_interrupt_playback() {
     let (engine, pump) = engine(48_000, 2);
     engine
-        .open(Box::new(ConstantDecoder::new(48_000, 2, 200_000)), 0)
+        .open(Box::new(ConstantDecoder::new(48_000, 2, 200_000)), 0, 1.0)
         .expect("open");
 
     let mut buffer = vec![0.0_f32; 256 * 2];
@@ -218,7 +218,7 @@ fn visualization_consumer_receives_interleaved_samples() {
         .expect("a visualisation tap");
 
     engine
-        .open(Box::new(ConstantDecoder::new(48_000, 2, 48_000)), 0)
+        .open(Box::new(ConstantDecoder::new(48_000, 2, 48_000)), 0, 1.0)
         .expect("open");
 
     let mut buffer = vec![0.0_f32; 1_024 * 2];
@@ -271,7 +271,7 @@ fn a_removed_processor_leaves_the_signal_untouched() {
     engine.set_processor(None).expect("remove processor");
 
     engine
-        .open(Box::new(ConstantDecoder::new(48_000, 2, 20_000)), 0)
+        .open(Box::new(ConstantDecoder::new(48_000, 2, 20_000)), 0, 1.0)
         .expect("open");
 
     let (buffer, produced) = pump_until_audio(&pump, 256, 2);

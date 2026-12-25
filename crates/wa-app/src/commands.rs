@@ -301,6 +301,7 @@ fn play(args: PlayArgs, config: &wa_config::Config) -> anyhow::Result<()> {
         Arc::new(PluginDecoderOpener::new(host)),
         replay_gain_settings(config),
         gain,
+        config.playback.speed,
     )
     .context("cannot start the player")?;
     player
@@ -495,6 +496,7 @@ fn ui(
         Arc::new(PluginDecoderOpener::new(host)),
         replay_gain_settings(config),
         gain,
+        config.playback.speed,
     )
     .context("cannot start the player")?;
     player

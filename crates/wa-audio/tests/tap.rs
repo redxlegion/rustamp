@@ -114,6 +114,7 @@ fn opening_a_mono_stream_sets_the_tap_to_one_channel() {
         .open(
             Box::new(ChannelDecoder::new(48_000, 1, 1_024, 0.25, -0.25)),
             0,
+            1.0,
         )
         .expect("open");
     assert_eq!(tap.channels(), 1, "a mono open stream means one channel");
@@ -132,6 +133,7 @@ fn tap_publishes_interleaved_samples() {
         .open(
             Box::new(ChannelDecoder::new(48_000, 2, 4_096, 0.25, -0.25)),
             0,
+            1.0,
         )
         .expect("open");
     drain_until_ended(&engine, &pump);

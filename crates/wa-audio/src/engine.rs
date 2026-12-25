@@ -35,6 +35,8 @@ pub enum EngineCommand {
         decoder: Box<dyn Decoder>,
         /// Frame to start from.
         start_frame: u64,
+        /// Playback speed, 0.5×–2.0×.
+        speed: f32,
     },
     /// Seeks the current source.
     Seek {
@@ -272,7 +274,15 @@ impl Engine {
     ///
     /// Returns an error when the decoder's channel count cannot be converted, or when the
     /// engine has stopped.
-    pub fn open(&self, decoder: Box<dyn Decoder>, start_frame: u64) -> Result<(), AudioError> {
+    pub fn open(
+        &self,
+        decoder: Box<dyn Decoder>,
+        start_frame: u64,
+        speed: f32,
+    ) -> Result<(), AudioError> {
+        if !(0.5..=2.0).contains(&speed) {
+            return Err(AudioError::Speed { speed });
+        }
         ChannelMix::new(decoder.format().channels(), self.output.channels())?;
         // The tap publishes output-format samples, so its channel count follows
         // the output stream, not the source.
@@ -281,6 +291,7 @@ impl Engine {
         self.send(EngineCommand::Open {
             decoder,
             start_frame,
+            speed,
         })
     }
 
@@ -494,7 +505,8 @@ impl DecodeThread {
             EngineCommand::Open {
                 decoder,
                 start_frame,
-            } => self.open(decoder, start_frame),
+                speed,
+            } => self.open(decoder, start_frame, speed),
             EngineCommand::Seek { frame } => self.seek(frame),
             EngineCommand::SetProcessor { processor } => self.processor = processor,
             EngineCommand::Stop => {
@@ -507,15 +519,16 @@ impl DecodeThread {
         true
     }
 
-    fn open(&mut self, decoder: Box<dyn Decoder>, start_frame: u64) {
+    fn open(&mut self, decoder: Box<dyn Decoder>, start_frame: u64, speed: f32) {
         if let Some(processor) = self.processor.as_mut() {
             processor.reset();
         }
 
-        match Session::new(decoder, self.config.output, start_frame) {
+        match Session::new(decoder, self.config.output, start_frame, speed) {
             Ok(session) => {
                 let scale = f64::from(session.source_format().sample_rate())
-                    / f64::from(self.config.output.sample_rate());
+                    / f64::from(self.config.output.sample_rate())
+                    * f64::from(speed);
                 self.shared
                     .position_scale_bits
                     .store(scale.to_bits(), Ordering::Relaxed);

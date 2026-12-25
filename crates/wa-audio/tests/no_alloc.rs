@@ -89,6 +89,7 @@ fn steady_state_audio_path_does_not_allocate() {
         Box::new(ConstantDecoder::new(44_100, 2, 1_000_000)),
         StreamFormat::new(48_000, 2).expect("valid format"),
         0,
+        1.0,
     )
     .expect("session");
 
@@ -150,6 +151,7 @@ fn the_audio_path_stays_allocation_free_with_a_processor() {
         Box::new(ConstantDecoder::new(44_100, 2, 1_000_000)),
         output,
         0,
+        1.0,
     )
     .expect("session");
 
