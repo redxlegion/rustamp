@@ -12,6 +12,7 @@ wa-core = { workspace = true }
 wa-audio = { workspace = true }
 wa-codec = { workspace = true }
 wa-dsp = { workspace = true }
+wa-metadata = { workspace = true }
 wa-playlist = { workspace = true }
 crossbeam-channel = { workspace = true }
 thiserror = { workspace = true }

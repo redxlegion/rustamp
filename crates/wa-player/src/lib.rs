@@ -7,12 +7,16 @@
 
 #![forbid(unsafe_code)]
 
+mod replay_gain;
+
+pub use replay_gain::resolve_gain;
+
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, bounded};
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 use thiserror::Error;
 use wa_audio::{AudioError, Engine, EngineConfig, EngineEvent, OutputSink, VisualizationTap};
 use wa_codec::{CodecError, Decoder};
@@ -20,7 +24,8 @@ use wa_core::time::{duration_to_frames, frames_to_duration};
 use wa_core::{
     AudioProcessor, Pan, PlaybackState, PlayerCommand, PlayerEvent, StreamFormat, TrackId, Volume,
 };
-use wa_dsp::GainStageHandle;
+use wa_dsp::{GainStageHandle, Loudness, loudness};
+use wa_metadata::read_tags;
 use wa_playlist::{Playlist, PlaylistError};
 
 /// How playback repeats once the playlist is exhausted.
@@ -422,11 +427,11 @@ struct Coordinator {
     opener: Arc<dyn DecoderOpener>,
     /// Replay-gain settings for the tracks this coordinator starts;
     /// applied per track in `start_source`.
-    #[allow(dead_code)]
     replay_gain: ReplayGainSettings,
     /// Handle the player writes the resolved per-track gain to.
-    #[allow(dead_code)]
     gain: GainStageHandle,
+    /// Loudness scans, cached by `(path, size, mtime)`.
+    loudness_cache: HashMap<(PathBuf, u64, SystemTime), Loudness>,
     playlist: Playlist,
     queue: VecDeque<PathBuf>,
     ids: wa_core::IdGen,
@@ -536,10 +541,82 @@ impl Coordinator {
         }
     }
 
+    /// Resolves and applies the replay gain for `path` before it plays.
+    ///
+    /// With replay gain enabled, tag values are used when present;
+    /// otherwise a loudness scan of a second decoder runs (cached by
+    /// `(path, size, mtime)`). A failed scan or missing tags leaves
+    /// unity gain; the preamp applies separately through the
+    /// `GainStage`.
+    fn apply_replay_gain(&mut self, path: &Path) {
+        if !self.replay_gain.enabled {
+            self.gain.set_gain_db(0.0);
+            return;
+        }
+        let tags = read_tags(path).ok().map(|tags| tags.replay_gain);
+        let (track_gain, album_gain, track_peak, album_peak) = match tags {
+            Some(replay_gain) => (
+                replay_gain.track_gain_db,
+                replay_gain.album_gain_db,
+                replay_gain.track_peak,
+                replay_gain.album_peak,
+            ),
+            None => (None, None, None, None),
+        };
+        let needs_scan = track_gain.is_none() && album_gain.is_none();
+        let scanned = if needs_scan {
+            self.scan_loudness(path)
+        } else {
+            None
+        };
+        self.gain.set_gain_db(resolve_gain(
+            track_gain,
+            album_gain,
+            track_peak,
+            album_peak,
+            scanned.as_ref(),
+            &self.replay_gain,
+        ));
+    }
+
+    /// Scans `path` for loudness with a second decoder, caching the
+    /// result by `(path, size, mtime)`.
+    ///
+    /// A failed open or scan returns `None`, leaving unity gain.
+    fn scan_loudness(&mut self, path: &Path) -> Option<Loudness> {
+        let key = std::fs::metadata(path).ok().and_then(|metadata| {
+            metadata
+                .modified()
+                .ok()
+                .map(|modified| (path.to_path_buf(), metadata.len(), modified))
+        });
+        if let Some(key) = &key
+            && let Some(loudness) = self.loudness_cache.get(key)
+        {
+            return Some(*loudness);
+        }
+        let mut decoder = self.opener.open(path).ok()?;
+        let loudness = match loudness::scan(&mut *decoder) {
+            Ok(loudness) => loudness,
+            Err(err) => {
+                eprintln!(
+                    "winamp-rs: loudness scan failed for {}: {err}",
+                    path.display()
+                );
+                None
+            }
+        };
+        if let (Some(key), Some(loudness)) = (key, loudness) {
+            self.loudness_cache.insert(key, loudness);
+        }
+        loudness
+    }
+
     /// Opens `path` and hands it to the engine; returns whether playback started.
     fn start_source(&mut self, path: PathBuf, id: TrackId) -> bool {
         match self.opener.open(&path) {
             Ok(decoder) => {
+                self.apply_replay_gain(&path);
                 let format = decoder.format();
                 self.current_rate = format.sample_rate();
                 self.duration_frames = format.frames();
@@ -861,6 +938,7 @@ fn coordinate(
         opener,
         replay_gain,
         gain,
+        loudness_cache: HashMap::new(),
         playlist: Playlist::new(),
         queue: VecDeque::new(),
         ids: wa_core::IdGen::new(),

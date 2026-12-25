@@ -3317,6 +3317,7 @@ dependencies = [
  "wa-codec",
  "wa-core",
  "wa-dsp",
+ "wa-metadata",
  "wa-playlist",
 ]
 
