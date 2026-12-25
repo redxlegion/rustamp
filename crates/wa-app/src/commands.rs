@@ -501,7 +501,7 @@ fn ui(
         .set_processor(Some(Box::new(chain)))
         .context("cannot install the DSP chain")?;
     let always_on_top = settings.always_on_top;
-    let mut app = UiApp::new(player, settings, eq_handle).context("cannot create the interface")?;
+    let mut app = UiApp::new(player, settings, eq_handle);
     if let Some(vis) = vis_plugin {
         app.set_vis_plugin(vis);
     }

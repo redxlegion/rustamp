@@ -116,15 +116,7 @@ impl UiApp {
     /// the equalizer) is installed by the caller before this is
     /// called; `eq_handle` is the shared handle the equalizer stage
     /// reads from.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the player rejects the processor installation.
-    pub fn new(
-        player: Player,
-        settings: UiSettings,
-        eq_handle: EqualizerHandle,
-    ) -> Result<Self, UiError> {
+    pub fn new(player: Player, settings: UiSettings, eq_handle: EqualizerHandle) -> Self {
         let mut model = UiModel::new(player.status());
         model.bands = vec![0.0; BAND_COUNT];
         model.eq = settings.eq.clamped();
@@ -134,7 +126,7 @@ impl UiApp {
 
         let tap = player.visualization_consumer();
 
-        Ok(Self {
+        Self {
             player,
             settings,
             model,
@@ -146,7 +138,7 @@ impl UiApp {
             title_scroll_accum: 0.0,
             active_skin: Arc::new(ActiveSkin::builtin()),
             pending_skin: Arc::new(Mutex::new(Vec::new())),
-        })
+        }
     }
 
     /// Returns the skin the windows currently draw.
@@ -490,6 +482,16 @@ impl UiApp {
         if self.model.scroll > max {
             self.model.scroll = max;
         }
+    }
+}
+
+impl Drop for UiApp {
+    fn drop(&mut self) {
+        // The vis plugin's `destroy` runs plugin code from its
+        // library, so it must run while the library is still loaded:
+        // the player (and the `PluginHost` behind its opener) drops
+        // only after this body runs.
+        self.vis_plugin.borrow_mut().take();
     }
 }
 

@@ -53,9 +53,13 @@ impl DecoderOpener for PluginDecoderOpener {
     }
 }
 
-/// Whether a plugin claiming `extensions` (a comma- or space-separated
-/// list) claims `path`'s extension, case-insensitively.
+/// Whether a plugin claiming `extensions` claims `path`'s extension,
+/// case-insensitively. The plugin's `extensions` string is a
+/// NUL-separated list; commas and whitespace also separate entries.
 fn claims(extensions: Str, path: &Path) -> bool {
+    if extensions.ptr.is_null() || extensions.len == 0 {
+        return false;
+    }
     let Some(extension) = path.extension() else {
         return false;
     };
@@ -70,7 +74,7 @@ fn claims(extensions: Str, path: &Path) -> bool {
     let Ok(text) = std::str::from_utf8(bytes) else {
         return false;
     };
-    text.split(|separator: char| separator == ',' || separator.is_whitespace())
+    text.split(|separator: char| separator == ',' || separator == '\0' || separator.is_whitespace())
         .any(|claimed| claimed.eq_ignore_ascii_case(&extension))
 }
 
@@ -187,6 +191,36 @@ mod tests {
         // The fallback cannot decode raw `.p16` bytes, so opening
         // fails instead of returning a plugin decoder.
         assert!(opener.open(Path::new("fixture.p16")).is_err());
+    }
+
+    #[test]
+    fn claims_matches_nul_separated_entries() {
+        const EXTENSIONS: &[u8] = b"mp3\0ogg";
+        let claimed = Str {
+            ptr: EXTENSIONS.as_ptr(),
+            len: 7,
+        };
+        assert!(claims(claimed, Path::new("track.ogg")));
+        assert!(claims(claimed, Path::new("track.MP3")));
+        assert!(!claims(claimed, Path::new("track.flac")));
+    }
+
+    #[test]
+    fn claims_rejects_a_null_or_empty_string() {
+        assert!(!claims(
+            Str {
+                ptr: std::ptr::null(),
+                len: 4,
+            },
+            Path::new("track.mp3"),
+        ));
+        assert!(!claims(
+            Str {
+                ptr: b"mp3".as_ptr(),
+                len: 0,
+            },
+            Path::new("track.mp3"),
+        ));
     }
 
     #[test]

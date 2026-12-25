@@ -38,7 +38,7 @@ fn app() -> UiApp {
     .expect("start player");
     let settings = UiSettings::default();
     let eq_handle = EqualizerHandle::new(settings.eq.clamped());
-    UiApp::new(player, settings, eq_handle).expect("create app")
+    UiApp::new(player, settings, eq_handle)
 }
 
 /// Builds a minimal classic skin zip with a red `main.bmp` and returns its

@@ -415,6 +415,10 @@ impl Drop for Player {
 /// State owned by the coordinator thread.
 struct Coordinator {
     engine: Engine,
+    // Declared after `engine` on purpose: field drop order destroys
+    // the engine (and its DSP chain) before the opener, so the
+    // `PluginHost` behind a plugin opener outlives every adapter
+    // built from it.
     opener: Arc<dyn DecoderOpener>,
     /// Replay-gain settings for the tracks this coordinator starts;
     /// applied per track in `start_source`.
