@@ -40,6 +40,8 @@ winamp-rs library scan ~/Music             # index folders into the media librar
 winamp-rs library search "blue skies"      # full-text search
 winamp-rs library stats                    # schema version and counts
 
+winamp-rs plugins list                     # discover and load plugins, print their status
+
 winamp-rs config import-winamp winamp.ini --write   # import classic settings
 winamp-rs ui song.flac                # desktop interface
 winamp-rs ui --snapshot shot.png song.flac   # render the windows to a PNG and exit

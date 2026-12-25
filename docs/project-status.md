@@ -7,8 +7,8 @@
 | Project | `winamp-rs` — clean-room Rust reimplementation of the Winamp desktop player |
 | Upstream reference | `alexfreud/winamp` `community` @ `0954e03b3acbc11b6c90298598db6b6469568d72` (read-only) |
 | Rewrite root | `/Users/redlegion/Documents/rustrewrite/winamp-rs` (separate git repository) |
-| Last update | 2026-12-22 |
-| Current milestone | **M6 — DSP and plugins** (next) |
+| Last update | 2026-12-25 |
+| Current milestone | **M7 — Advanced features** (next) |
 
 ## Milestone status
 
@@ -20,7 +20,7 @@
 | M3 — Media management | ✅ complete | fmt / clippy `-D warnings` / check / **235 tests** |
 | M4 — User interface | ✅ complete | fmt / clippy `-D warnings` / check / **312 tests**, including reference-image, stall and equalizer-latency regression tests |
 | M5 — Skinning | ✅ complete | fmt / clippy `-D warnings` / check / **401 tests**, including skin archive, font, mask, backdrop and GPU-core tests |
-| M6 — DSP and plugins | ⬜ not started | — |
+| M6 — DSP and plugins | ✅ complete | fmt / clippy `-D warnings` / check / **471 tests**, including plugin loading, adapter, sample-plugin, replay-gain and vis-dispatch tests |
 | M7 — Advanced features | ⬜ not started | — |
 | M8 — Production readiness | ⬜ not started | — |
 
@@ -127,6 +127,14 @@ git -C <upstream> status --porcelain                    → empty (upstream unto
 - Skin loading (`.wsz`/`.wal`) is not implemented; the built-in skin is the only one. *(Resolved in M5.)*
 - Media keys are handled through `Key::Character` mappings and may differ on non-QWERTY layouts.
 - The `wgpu` backend and skin sprite atlas are M5 work.
+
+### 2026-12-25 — M6: DSP and plugins
+
+**Crates added:** `wa-plugin-api` (five `#[repr(C)]` vtables, factory exports, version negotiation) and `wa-plugin-host` (discovery, `libloading` loader, adapters into `Decoder`/`OutputSink`/`DspStage`, vis dispatch); five sample plugin cdylibs (`wa-plugin-sample-input/output/dsp/vis/general`). `wa-dsp` gained the `DspStage`/`DspChain` stage chain, `GainStage`, loudness scan and 576-bin `SpectrumFrame`; `wa-metadata` gained `REPLAYGAIN_*` tag reading; `wa-player` gained a `DecoderOpener` seam and per-track replay-gain application; `wa-app` gained a `plugins` command and plugin-aware `play`/`ui` chain installation; `wa-ui` renders the visualization window through vis plugins when installed.
+
+- **Plugin API (ADR-0016)** — five categories wired end-to-end: input plugins decode (extension claim, fall through on `NULL` open), output plugins play out (`plugins.output`), DSP plugins run in the chain, vis plugins render into a host-owned `VisBuffer`, general plugins load with host services. Safe-mode allowlist (`plugins.safe_mode` / `plugins.allowlist`).
+- **Replay gain in M6** — loudness scan (K-weighting, absolute gate −70 LUFS, relative gate 10 LU), tag reading, per-track application with peak cap and a `(path, size, mtime)` scan cache; unity gain on scan failure.
+- **Legacy bridge studied, not built** — `docs/architecture/legacy-plugin-study.md`: conditional-go for a 32-bit host process with `WM_WA_IPC` emulation; no binary-compatibility promise until prototyped.
 
 ### 2026-12-22 — M5: skinning
 
