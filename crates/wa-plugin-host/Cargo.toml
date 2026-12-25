@@ -1,0 +1,29 @@
+[package]
+name = "wa-plugin-host"
+description = "Discovery, loading and registry for wa-plugin-api plugins"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+wa-plugin-api = { workspace = true }
+wa-core = { workspace = true }
+wa-codec = { workspace = true }
+wa-audio = { workspace = true }
+wa-dsp = { workspace = true }
+wa-player = { workspace = true }
+wa-config = { workspace = true }
+libloading = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+libloading = { workspace = true }
+wa-plugin-api = { workspace = true }
+wa-audio = { workspace = true }
+wa-codec = { workspace = true }
+
+[lints]
+workspace = true

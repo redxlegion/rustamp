@@ -3213,10 +3213,12 @@ dependencies = [
  "wa-codec",
  "wa-config",
  "wa-core",
+ "wa-dsp",
  "wa-library",
  "wa-output-cpal",
  "wa-player",
  "wa-playlist",
+ "wa-plugin-host",
  "wa-skin",
  "wa-ui",
 ]
@@ -3270,6 +3272,8 @@ dependencies = [
 name = "wa-dsp"
 version = "0.1.0"
 dependencies = [
+ "thiserror 2.0.21",
+ "wa-codec",
  "wa-core",
 ]
 
@@ -3312,6 +3316,8 @@ dependencies = [
  "wa-audio",
  "wa-codec",
  "wa-core",
+ "wa-dsp",
+ "wa-metadata",
  "wa-playlist",
 ]
 
@@ -3323,6 +3329,64 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "wa-core",
+]
+
+[[package]]
+name = "wa-plugin-api"
+version = "0.1.0"
+dependencies = [
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "wa-plugin-host"
+version = "0.1.0"
+dependencies = [
+ "libloading",
+ "tempfile",
+ "thiserror 2.0.21",
+ "wa-audio",
+ "wa-codec",
+ "wa-config",
+ "wa-core",
+ "wa-dsp",
+ "wa-player",
+ "wa-plugin-api",
+]
+
+[[package]]
+name = "wa-plugin-sample-dsp"
+version = "0.1.0"
+dependencies = [
+ "wa-plugin-api",
+]
+
+[[package]]
+name = "wa-plugin-sample-general"
+version = "0.1.0"
+dependencies = [
+ "wa-plugin-api",
+]
+
+[[package]]
+name = "wa-plugin-sample-input"
+version = "0.1.0"
+dependencies = [
+ "wa-plugin-api",
+]
+
+[[package]]
+name = "wa-plugin-sample-output"
+version = "0.1.0"
+dependencies = [
+ "wa-plugin-api",
+]
+
+[[package]]
+name = "wa-plugin-sample-vis"
+version = "0.1.0"
+dependencies = [
+ "wa-plugin-api",
 ]
 
 [[package]]
@@ -3351,6 +3415,8 @@ dependencies = [
  "wa-dsp",
  "wa-player",
  "wa-playlist",
+ "wa-plugin-api",
+ "wa-plugin-host",
  "wa-skin",
  "wgpu",
  "winit",

@@ -14,6 +14,8 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use wa_core::{AudioProcessor, StreamFormat};
 
+use crate::chain::DspStage;
+
 /// Centre frequencies of the ten bands, in hertz.
 pub const EQ_BAND_HZ: [f32; 10] = [
     60.0, 170.0, 310.0, 600.0, 1000.0, 3000.0, 6000.0, 12000.0, 14000.0, 16000.0,
@@ -337,6 +339,25 @@ impl AudioProcessor for Equalizer {
         // The inherent method has the same signature; call it explicitly so the trait
         // implementation never recurses into itself.
         Equalizer::process(self, samples, format);
+    }
+
+    fn reset(&mut self) {
+        Equalizer::reset(self);
+    }
+}
+
+impl DspStage for Equalizer {
+    fn process(&mut self, input: &[f32], output: &mut [f32], format: StreamFormat) -> usize {
+        let channels = usize::from(format.channels());
+        if channels == 0 {
+            return 0;
+        }
+        let written = input.len().min(output.len());
+        output[..written].copy_from_slice(&input[..written]);
+        // The inherent method has the same signature; call it explicitly so the trait
+        // implementation never recurses into itself.
+        Equalizer::process(self, output, format);
+        written / channels
     }
 
     fn reset(&mut self) {

@@ -9,6 +9,8 @@ publish.workspace = true
 
 [dependencies]
 wa-core = { workspace = true }
+wa-codec = { workspace = true }
+thiserror = { workspace = true }
 
 [dev-dependencies]
 

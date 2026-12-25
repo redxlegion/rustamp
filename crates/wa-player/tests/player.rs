@@ -6,7 +6,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use wa_audio::NullSink;
 use wa_core::{AudioProcessor, PlaybackState, PlayerCommand, PlayerEvent, StreamFormat, Volume};
-use wa_player::{Player, PlayerEventKind, PlayerRequest, RepeatMode};
+use wa_dsp::GainStageHandle;
+use wa_player::{
+    Player, PlayerEventKind, PlayerRequest, RepeatMode, ReplayGainSettings, SymphoniaOpener,
+};
 
 const TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -18,7 +21,18 @@ fn fixture(name: &str) -> PathBuf {
 
 fn player() -> Player {
     let output = StreamFormat::new(48_000, 2).expect("valid format");
-    Player::start(Box::new(NullSink::realtime()), output).expect("start player")
+    Player::start(
+        Box::new(NullSink::realtime()),
+        output,
+        Arc::new(SymphoniaOpener),
+        ReplayGainSettings {
+            enabled: false,
+            album: false,
+            preamp_db: 0.0,
+        },
+        GainStageHandle::new(),
+    )
+    .expect("start player")
 }
 
 fn wait_until(what: &str, mut condition: impl FnMut() -> bool) {

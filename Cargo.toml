@@ -13,6 +13,13 @@ members = [
     "crates/wa-player",
     "crates/wa-metadata",
     "crates/wa-library",
+    "crates/wa-plugin-api",
+    "crates/wa-plugin-sample-input",
+    "crates/wa-plugin-sample-output",
+    "crates/wa-plugin-sample-dsp",
+    "crates/wa-plugin-sample-vis",
+    "crates/wa-plugin-sample-general",
+    "crates/wa-plugin-host",
     "crates/wa-app",
 ]
 
@@ -41,6 +48,8 @@ wa-player = { path = "crates/wa-player" }
 wa-metadata = { path = "crates/wa-metadata" }
 wa-library = { path = "crates/wa-library" }
 wa-skin = { path = "crates/wa-skin" }
+wa-plugin-api = { path = "crates/wa-plugin-api" }
+wa-plugin-host = { path = "crates/wa-plugin-host" }
 
 # Third-party (each addition requires a note in docs/development/conventions.md)
 serde = { version = "1.0", features = ["derive"] }
@@ -51,6 +60,7 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 directories = "6.0"
 clap = { version = "4.6", features = ["derive"] }
+libloading = "0.8"
 
 # Audio (Milestone 2) — see ADRs 0004, 0005, 0012
 # Default features cover WAV/FLAC/OGG/Vorbis/PCM/ADPCM/MKV plus SIMD and metadata readers;

@@ -96,6 +96,13 @@ pub enum Command {
         action: LibraryAction,
     },
 
+    /// Work with plugins.
+    Plugins {
+        /// What to do.
+        #[command(subcommand)]
+        action: PluginsAction,
+    },
+
     /// Start the desktop interface.
     Ui {
         /// Files to open in the playlist.
@@ -137,6 +144,14 @@ pub enum ConfigAction {
         #[arg(long)]
         write: bool,
     },
+}
+
+/// Plugin subcommands.
+#[derive(Debug, Subcommand)]
+pub enum PluginsAction {
+    /// Discover and load plugins, printing their category, id, name
+    /// and status.
+    List,
 }
 
 /// Media library subcommands.

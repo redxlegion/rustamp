@@ -468,7 +468,10 @@ impl Host {
             WindowKind::Main => render_main(&mut canvas, model, &skin, scale),
             WindowKind::Equalizer => render_equalizer(&mut canvas, model, &skin, scale),
             WindowKind::Playlist => render_playlist(&mut canvas, model, &skin, scale),
-            WindowKind::Visualization => render_visualization(&mut canvas, model, &skin, scale),
+            WindowKind::Visualization => {
+                let vis = self.app.render_vis_plugin(&model.spectrum);
+                render_visualization(&mut canvas, model, &skin, scale, vis.as_ref());
+            }
         }
 
         let surface = &mut self.windows[index].surface;
@@ -523,7 +526,10 @@ impl Host {
             WindowKind::Main => render_main(&mut canvas, model, &skin, scale),
             WindowKind::Equalizer => render_equalizer(&mut canvas, model, &skin, scale),
             WindowKind::Playlist => render_playlist(&mut canvas, model, &skin, scale),
-            WindowKind::Visualization => render_visualization(&mut canvas, model, &skin, scale),
+            WindowKind::Visualization => {
+                let vis = self.app.render_vis_plugin(&model.spectrum);
+                render_visualization(&mut canvas, model, &skin, scale, vis.as_ref());
+            }
         }
         canvas.render().is_ok()
     }

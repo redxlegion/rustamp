@@ -1,6 +1,6 @@
 //! Spectrum analyser behaviour, checked against signals with known spectra.
 
-use wa_dsp::{SpectrumAnalyser, hann_window, magnitude_spectrum};
+use wa_dsp::{SPECTRUM_BINS, SpectrumAnalyser, WINDOW_SIZE, hann_window, magnitude_spectrum};
 
 const SAMPLE_RATE: f32 = 44_100.0;
 
@@ -200,5 +200,143 @@ fn reset_forgets_buffered_samples() {
     assert!(
         bands.iter().all(|band| *band == 0.0),
         "reset must drop earlier samples, got {bands:?}"
+    );
+}
+
+#[test]
+fn frame_returns_none_until_512_samples_per_channel() {
+    let mut analyser = SpectrumAnalyser::new(1_024, 16);
+    for _ in 0..WINDOW_SIZE - 1 {
+        analyser.push(0.25);
+    }
+    assert!(
+        analyser.frame().is_none(),
+        "511 samples must not produce a frame"
+    );
+
+    analyser.push(0.25);
+    assert!(
+        analyser.frame().is_some(),
+        "512 samples per channel must produce a frame"
+    );
+}
+
+#[test]
+fn frame_spectrum_peaks_at_the_interpolated_bin() {
+    // A sine exactly on FFT bin 10 of a 512-point transform.
+    let frequency = 10.0 * SAMPLE_RATE / WINDOW_SIZE as f32;
+    let mut analyser = SpectrumAnalyser::new(1_024, 16);
+    for sample in sine(frequency, WINDOW_SIZE) {
+        analyser.push(sample);
+    }
+
+    let frame = analyser.frame().expect("a frame after 512 samples");
+    let peak = frame.spectrum[0]
+        .iter()
+        .enumerate()
+        .max_by(|left, right| left.1.total_cmp(right.1))
+        .map(|(index, _)| index)
+        .expect("spectrum");
+    // Bin 10 of 257 FFT bins maps to 10 * (576 - 1) / (257 - 1) in the 576-bin array.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let expected = (10.0 * (SPECTRUM_BINS - 1) as f32 / (WINDOW_SIZE / 2) as f32).round() as usize;
+    assert!(
+        peak.abs_diff(expected) <= 2,
+        "spectrum peak {peak} is not near the interpolated bin {expected}"
+    );
+    assert!(
+        frame.spectrum[0][peak] > -10.0,
+        "a full-scale sine must peak well above the floor: {}",
+        frame.spectrum[0][peak]
+    );
+}
+
+#[test]
+fn frame_waveform_is_the_last_576_samples_per_channel() {
+    let mut analyser = SpectrumAnalyser::new(1_024, 16);
+    for _ in 0..600 {
+        analyser.push(0.375);
+    }
+
+    let frame = analyser.frame().expect("a frame");
+    for (channel, waveform) in frame.waveform.iter().enumerate() {
+        for (index, sample) in waveform.iter().enumerate() {
+            assert!(
+                (*sample - 0.375).abs() < 1e-6,
+                "waveform[{channel}][{index}] = {sample}, expected 0.375"
+            );
+        }
+    }
+}
+
+#[test]
+fn frame_keeps_channels_separate_for_interleaved_input() {
+    let mut analyser = SpectrumAnalyser::new(1_024, 16);
+    let mut interleaved = Vec::with_capacity(SPECTRUM_BINS * 2);
+    for _ in 0..SPECTRUM_BINS {
+        interleaved.push(0.25);
+        interleaved.push(-0.25);
+    }
+    analyser.push_interleaved(&interleaved, 2);
+
+    let frame = analyser.frame().expect("a frame");
+    assert!(
+        frame.waveform[0]
+            .iter()
+            .all(|sample| (*sample - 0.25).abs() < 1e-6),
+        "left waveform must carry the left channel: {:?}",
+        &frame.waveform[0][..4]
+    );
+    assert!(
+        frame.waveform[1]
+            .iter()
+            .all(|sample| (*sample + 0.25).abs() < 1e-6),
+        "right waveform must carry the right channel: {:?}",
+        &frame.waveform[1][..4]
+    );
+}
+
+#[test]
+fn frame_duplicates_mono_into_both_channels() {
+    let mut analyser = SpectrumAnalyser::new(1_024, 16);
+    for sample in sine(440.0, 600) {
+        analyser.push(sample);
+    }
+
+    let frame = analyser.frame().expect("a frame");
+    assert_eq!(
+        frame.spectrum[0], frame.spectrum[1],
+        "mono spectrum must duplicate"
+    );
+    assert_eq!(
+        frame.waveform[0], frame.waveform[1],
+        "mono waveform must duplicate"
+    );
+}
+
+#[test]
+fn frame_of_silence_sits_at_the_spectrum_floor() {
+    let mut analyser = SpectrumAnalyser::new(1_024, 16);
+    for _ in 0..WINDOW_SIZE {
+        analyser.push(0.0);
+    }
+
+    let frame = analyser.frame().expect("a frame");
+    assert!(
+        frame
+            .spectrum
+            .iter()
+            .flatten()
+            .all(|level| (*level + 90.0).abs() < 1e-6),
+        "silence must sit at -90 dB, got {}",
+        frame.spectrum[0][0]
+    );
+    assert!(
+        frame
+            .waveform
+            .iter()
+            .flatten()
+            .all(|sample| sample.abs() < 1e-6),
+        "silent waveform must be zero"
     );
 }

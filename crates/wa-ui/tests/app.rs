@@ -3,13 +3,18 @@
 //! Every test drives a real player on a realtime null sink, so the assertions cover the
 //! whole path from `UiAction` to the audio engine.
 
+use std::ffi::c_void;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use wa_audio::NullSink;
 use wa_core::{Pan, PlaybackState, StreamFormat, Volume};
-use wa_player::Player;
+use wa_dsp::{EqualizerHandle, GainStageHandle, SpectrumFrame};
+use wa_player::{Player, ReplayGainSettings, SymphoniaOpener};
+use wa_plugin_api::{ABI_VERSION, HostServices, PluginHeader, Str, VisPlugin};
+use wa_plugin_host::PluginVis;
 use wa_ui::{SkinLoadEvent, UiAction, UiApp, UiSettings};
 
 const TIMEOUT: Duration = Duration::from_secs(15);
@@ -22,8 +27,21 @@ fn fixture(name: &str) -> PathBuf {
 
 fn app() -> UiApp {
     let output = StreamFormat::new(48_000, 2).expect("valid format");
-    let player = Player::start(Box::new(NullSink::realtime()), output).expect("start player");
-    UiApp::new(player, UiSettings::default()).expect("create app")
+    let player = Player::start(
+        Box::new(NullSink::realtime()),
+        output,
+        Arc::new(SymphoniaOpener),
+        ReplayGainSettings {
+            enabled: false,
+            album: false,
+            preamp_db: 0.0,
+        },
+        GainStageHandle::new(),
+    )
+    .expect("start player");
+    let settings = UiSettings::default();
+    let eq_handle = EqualizerHandle::new(settings.eq.clamped());
+    UiApp::new(player, settings, eq_handle)
 }
 
 /// Builds a minimal classic skin zip with a red `main.bmp` and returns its
@@ -326,4 +344,85 @@ fn failed_skin_load_keeps_the_current_skin() {
     ));
     assert_eq!(app.active_skin().sprite("main.bmp"), None);
     assert!(std::ptr::eq(before.as_ref(), app.active_skin().as_ref()));
+}
+
+extern "C" fn fake_vis_create(_services: *const HostServices) -> *mut c_void {
+    std::ptr::dangling_mut::<c_void>()
+}
+
+#[allow(unsafe_code)]
+extern "C" fn fake_vis_render(
+    _instance: *mut c_void,
+    spectrum: *const f32,
+    _waveform: *const f32,
+    services: *const HostServices,
+) {
+    // Draw a distinctive rectangle over a cleared buffer.
+    let services = unsafe { &*services };
+    if let Some(clear) = services.clear {
+        clear(0, 0, 0, 255);
+    }
+    if let Some(draw_rect) = services.draw_rect {
+        draw_rect(10, 20, 30, 40, 200, 100, 50, 255);
+    }
+    // Read one spectrum value so the argument is genuinely used.
+    let _ = unsafe { *spectrum };
+}
+
+extern "C" fn fake_vis_destroy(_instance: *mut c_void) {}
+
+fn fake_vis_table() -> VisPlugin {
+    VisPlugin {
+        header: PluginHeader {
+            abi_version: ABI_VERSION,
+            struct_size: u32::try_from(std::mem::size_of::<VisPlugin>()).expect("size fits"),
+            id: Str {
+                ptr: b"fake_vis".as_ptr(),
+                len: 8,
+            },
+            name: Str {
+                ptr: b"Fake vis".as_ptr(),
+                len: 8,
+            },
+            description: Str {
+                ptr: b"Fake".as_ptr(),
+                len: 4,
+            },
+        },
+        create: Some(fake_vis_create),
+        render: Some(fake_vis_render),
+        destroy: Some(fake_vis_destroy),
+    }
+}
+
+#[test]
+fn vis_plugin_renders_into_the_host_buffer() {
+    let app = app();
+    let table = fake_vis_table();
+    let plugin = PluginVis::new(&table).expect("fake vis plugin creates");
+    app.set_vis_plugin(plugin);
+    let frame = SpectrumFrame {
+        spectrum: [[-90.0; 576]; 2],
+        waveform: [[0.0; 576]; 2],
+    };
+    let buffer = app
+        .render_vis_plugin(&frame)
+        .expect("plugin renders a buffer");
+    assert_eq!(buffer.width, 320);
+    assert_eq!(buffer.height, 200);
+    // The cleared background is opaque black.
+    assert_eq!(buffer.pixels[0], 0xFF00_0000);
+    // The drawn rectangle (a=255, b=50, g=100, r=200) covers (10, 20).
+    let packed = (255_u32 << 24) | (50_u32 << 16) | (100_u32 << 8) | 0xC8_u32;
+    assert_eq!(buffer.pixels[20 * 320 + 10], packed);
+}
+
+#[test]
+fn without_a_vis_plugin_the_render_returns_none() {
+    let app = app();
+    let frame = SpectrumFrame {
+        spectrum: [[-90.0; 576]; 2],
+        waveform: [[0.0; 576]; 2],
+    };
+    assert!(app.render_vis_plugin(&frame).is_none());
 }

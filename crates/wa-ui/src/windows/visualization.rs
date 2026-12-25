@@ -2,11 +2,12 @@
 
 use super::draw_backdrop;
 use crate::active::ActiveSkin;
-use crate::canvas::{Canvas, Rect};
+use crate::canvas::{Canvas, Color, Rect};
 use crate::model::{HitTarget, UiAction, UiModel};
 use crate::scale::ScaledCanvas;
 use crate::skin::Skin;
 use crate::widgets::draw_centred_text;
+use wa_plugin_host::VisBuffer;
 
 /// Size of the visualisation window in logical pixels.
 pub const VIS_WINDOW_SIZE: (u32, u32) = (275, 116);
@@ -32,25 +33,32 @@ pub fn visualization_layout(skin: &Skin) -> VisualizationLayout {
 }
 
 /// Renders the visualisation window into `canvas`, which must be [`VIS_WINDOW_SIZE`] times
-/// `scale`.
+/// `scale`. When `vis` is `Some`, the plugin's buffer is drawn into the
+/// analyser area instead of the built-in bars.
 pub fn render_visualization(
     canvas: &mut impl Canvas,
     model: &UiModel,
     skin: &ActiveSkin,
     scale: u32,
+    vis: Option<&VisBuffer>,
 ) {
     let scale = scale.max(1);
     if scale == 1 {
-        draw_visualization(canvas, model, skin);
+        draw_visualization(canvas, model, skin, vis);
         return;
     }
 
     let mut scaled = ScaledCanvas::new(canvas, scale);
-    draw_visualization(&mut scaled, model, skin);
+    draw_visualization(&mut scaled, model, skin, vis);
 }
 
 /// Draws the window at logical scale.
-fn draw_visualization(canvas: &mut impl Canvas, model: &UiModel, skin: &ActiveSkin) {
+fn draw_visualization(
+    canvas: &mut impl Canvas,
+    model: &UiModel,
+    skin: &ActiveSkin,
+    vis: Option<&VisBuffer>,
+) {
     let layout = visualization_layout(skin.palette);
     canvas.clear(skin.palette.background);
     draw_backdrop(canvas, skin);
@@ -64,7 +72,10 @@ fn draw_visualization(canvas: &mut impl Canvas, model: &UiModel, skin: &ActiveSk
     );
 
     canvas.fill_rect(layout.area, skin.palette.panel);
-    draw_visualization_bars(canvas, layout.area, &model.bands, skin);
+    match vis {
+        Some(buffer) => draw_plugin_buffer(canvas, layout.area, buffer),
+        None => draw_visualization_bars(canvas, layout.area, &model.bands, skin),
+    }
 
     let footer = Rect::new(
         0,
@@ -107,6 +118,41 @@ pub fn visualization_action(
     _skin: &Skin,
 ) -> Option<UiAction> {
     None
+}
+
+/// Draws a vis plugin's buffer into `rect`, nearest-neighbour scaled.
+fn draw_plugin_buffer(canvas: &mut impl Canvas, rect: Rect, buffer: &VisBuffer) {
+    if rect.is_empty() || buffer.width == 0 || buffer.height == 0 || buffer.pixels.is_empty() {
+        return;
+    }
+    let dest_width = usize::try_from(rect.width).unwrap_or(0);
+    let dest_height = usize::try_from(rect.height).unwrap_or(0);
+    for dy in 0..dest_height {
+        let source_y = dy * buffer.height as usize / dest_height;
+        for dx in 0..dest_width {
+            let source_x = dx * buffer.width as usize / dest_width;
+            let Some(packed) = buffer
+                .pixels
+                .get(source_y * buffer.width as usize + source_x)
+            else {
+                continue;
+            };
+            canvas.blend_rect(
+                Rect::new(
+                    rect.x + i32::try_from(dx).unwrap_or(0),
+                    rect.y + i32::try_from(dy).unwrap_or(0),
+                    1,
+                    1,
+                ),
+                Color {
+                    r: u8::try_from(packed & 0xFF).unwrap_or(0),
+                    g: u8::try_from((packed >> 8) & 0xFF).unwrap_or(0),
+                    b: u8::try_from((packed >> 16) & 0xFF).unwrap_or(0),
+                    a: u8::try_from((packed >> 24) & 0xFF).unwrap_or(0),
+                },
+            );
+        }
+    }
 }
 
 /// Draws the spectrum bars, from a classic skin's `viscolor.txt` when

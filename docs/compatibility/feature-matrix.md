@@ -8,7 +8,7 @@ Feature-by-feature mapping from the existing Winamp desktop source to the Rust r
 
 | Area | Verified now | Remaining |
 |---|---|---|
-| Core playback | play / pause / stop, sample-accurate seek, position clock, volume, pan, buffer and underrun handling, resampling, channel mixing, device selection plumbing | gapless, crossfade, playback speed, device-failure recovery, replay gain (M7) |
+| Core playback | play / pause / stop, sample-accurate seek, position clock, volume, pan, buffer and underrun handling, resampling, channel mixing, device selection plumbing, replay gain | gapless, crossfade, playback speed, device-failure recovery |
 | Codecs | MP3, WAV, FLAC, Ogg Vorbis, AAC (MP4), ALAC (MP4) — exact frame counts, accurate seeks | AIFF, MKV audio, ADPCM; Opus and WavPack decisions (M7) |
 | Output | cpal sink (enumeration, selection by id, latency reporting), null sink for tests | device-failure recovery (M7) |
 | Playlist | model and operations, M3U / M3U8 / PLS / XSPF import and export, B4S / WPL / ASX import, portable relative-path writing, directory scan | library-backed persistence (not planned, ADR-0009) |
@@ -67,6 +67,7 @@ Symphonia 0.6.1 capability set was verified against its published support matrix
 | DSP plugin chain | Exists | `DSP.H` (`ModifySamples`, ½×–2× sample growth), `DSP.cpp` | `wa-dsp` `DspStage` trait; host-owned buffers; bounded output | M6 |
 | 10-band EQ + preamp | Exists | `Eq.cpp`, `eq10dsp.h`, `EQSet(on, data[10], preamp)` (0–64, 31 = 0 dB) | biquad bank reproducing band centres/Q from `eq10dsp.h`; identical slider mapping | M4 |
 | Spectrum / waveform taps | Exists | `SABuffer.h` (512-sample FFT window), `SA.cpp`, `VIS.H` (`[2][576]` buffers) | `wa-dsp` analysis tap + `realfft`; same 576-sample contract for vis plugins | M4 |
+| Replay gain | Exists | `IN2.H` (`IN_MODULE_FLAG_REPLAYGAIN`), `ReplayGain.cpp`, `REPLAYGAIN_*` tags | `wa-dsp` loudness scan (K-weighting, absolute/relative gating) + `wa-metadata` tag reading; `wa-player` applies per-track gain, peak-capped, with a scan cache | M6 |
 | VU meters | Exists | `vu.cpp` | peak/RMS meters in analysis tap | M4 |
 | Built-in visualization | Exists | `classic_vis.cpp`, `vis_nsfs`, `vis_avs`, `vis_milk2` | classic spectrum/oscilloscope in `wa-ui`; AVS/MilkDrop out of scope (EEL VM) | M4 / Non-goal |
 | Time-stretch | Absent | — | WSOLA in `wa-dsp` | M7 |

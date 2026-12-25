@@ -16,6 +16,26 @@ const MAX_BAND_HZ: f32 = 16_000.0;
 const FLOOR_DB: f32 = -60.0;
 /// Sample rate assumed until [`SpectrumAnalyser::set_sample_rate`] says otherwise.
 const DEFAULT_SAMPLE_RATE: u32 = 44_100;
+/// Number of bins in each [`SpectrumFrame`] spectrum and waveform array.
+pub const SPECTRUM_BINS: usize = 576;
+/// Samples per channel in the transform behind [`SpectrumAnalyser::frame`].
+pub const WINDOW_SIZE: usize = 512;
+/// Level, in decibels, below which frame spectra are floored.
+const FRAME_FLOOR_DB: f32 = -90.0;
+
+/// One analyser snapshot: a 576-bin spectrum and a 576-sample waveform per channel.
+///
+/// Spectra are in decibels, floored at −90 dB and linearly interpolated from a
+/// 512-point Hann FFT of the most recent [`WINDOW_SIZE`] samples per channel;
+/// waveforms are the most recent [`SPECTRUM_BINS`] samples per channel, in
+/// chronological order.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SpectrumFrame {
+    /// Spectrum in decibels, `[channel][bin]`.
+    pub spectrum: [[f32; SPECTRUM_BINS]; 2],
+    /// Most recent samples, `[channel][sample]`.
+    pub waveform: [[f32; SPECTRUM_BINS]; 2],
+}
 
 /// Fixed-size spectrum analyser fed with PCM samples.
 #[derive(Debug)]
@@ -33,6 +53,9 @@ pub struct SpectrumAnalyser {
     im: Vec<f32>,
     magnitudes: Vec<f32>,
     edges: Vec<f32>,
+    channel_ring: [[f32; SPECTRUM_BINS]; 2],
+    channel_write: [usize; 2],
+    channel_filled: [usize; 2],
 }
 
 impl SpectrumAnalyser {
@@ -65,6 +88,9 @@ impl SpectrumAnalyser {
             im: vec![0.0_f32; fft_size],
             magnitudes: vec![0.0_f32; fft_size / 2],
             edges: vec![0.0_f32; band_count + 1],
+            channel_ring: [[0.0_f32; SPECTRUM_BINS]; 2],
+            channel_write: [0; 2],
+            channel_filled: [0; 2],
         }
         .with_band_edges()
     }
@@ -89,14 +115,15 @@ impl SpectrumAnalyser {
         self.fft_size
     }
 
-    /// Adds one mono sample.
+    /// Adds one mono sample, duplicated into both channels for [`SpectrumAnalyser::frame`].
     pub fn push(&mut self, sample: f32) {
-        self.ring[self.write] = sample;
-        self.write = (self.write + 1) % self.fft_size;
-        self.filled = (self.filled + 1).min(self.fft_size);
+        self.push_mono(sample);
+        self.push_channel(0, sample);
+        self.push_channel(1, sample);
     }
 
-    /// Adds interleaved samples, downmixing them to mono.
+    /// Adds interleaved samples, downmixing them to mono for [`SpectrumAnalyser::bands`]
+    /// and keeping the first two channels separate for [`SpectrumAnalyser::frame`].
     pub fn push_interleaved(&mut self, samples: &[f32], channels: u16) {
         let channels = usize::from(channels);
         if channels == 0 {
@@ -106,8 +133,29 @@ impl SpectrumAnalyser {
         let scale = 1.0 / channels as f32;
         for frame in samples.chunks_exact(channels) {
             let mono: f32 = frame.iter().sum::<f32>() * scale;
-            self.push(mono);
+            self.push_mono(mono);
+            if channels == 1 {
+                self.push_channel(0, frame[0]);
+                self.push_channel(1, frame[0]);
+            } else {
+                self.push_channel(0, frame[0]);
+                self.push_channel(1, frame[1]);
+            }
         }
+    }
+
+    /// Records `sample` in the mono ring behind [`SpectrumAnalyser::bands`].
+    fn push_mono(&mut self, sample: f32) {
+        self.ring[self.write] = sample;
+        self.write = (self.write + 1) % self.fft_size;
+        self.filled = (self.filled + 1).min(self.fft_size);
+    }
+
+    /// Records `sample` in `channel`'s ring behind [`SpectrumAnalyser::frame`].
+    fn push_channel(&mut self, channel: usize, sample: f32) {
+        self.channel_ring[channel][self.channel_write[channel]] = sample;
+        self.channel_write[channel] = (self.channel_write[channel] + 1) % SPECTRUM_BINS;
+        self.channel_filled[channel] = (self.channel_filled[channel] + 1).min(SPECTRUM_BINS);
     }
 
     /// Fills `out` with the current band levels, each in `0.0..=1.0`.
@@ -128,6 +176,71 @@ impl SpectrumAnalyser {
         self.ring.fill(0.0);
         self.write = 0;
         self.filled = 0;
+        for channel in 0..2 {
+            self.channel_ring[channel].fill(0.0);
+            self.channel_write[channel] = 0;
+            self.channel_filled[channel] = 0;
+        }
+    }
+
+    /// Snapshot of the most recent [`WINDOW_SIZE`] samples per channel as a
+    /// [`SpectrumFrame`], or `None` until that many samples have accumulated in
+    /// every channel.
+    ///
+    /// Each channel's spectrum is a Hann-windowed 512-point FFT, converted to
+    /// decibels and linearly interpolated from 257 bins to [`SPECTRUM_BINS`].
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    pub fn frame(&mut self) -> Option<SpectrumFrame> {
+        if self.channel_filled[0] < WINDOW_SIZE || self.channel_filled[1] < WINDOW_SIZE {
+            return None;
+        }
+
+        let mut frame = SpectrumFrame {
+            spectrum: [[0.0_f32; SPECTRUM_BINS]; 2],
+            waveform: [[0.0_f32; SPECTRUM_BINS]; 2],
+        };
+
+        for channel in 0..2 {
+            let filled = self.channel_filled[channel];
+            let start = (self.channel_write[channel] + SPECTRUM_BINS - filled) % SPECTRUM_BINS;
+            for (index, slot) in frame.waveform[channel]
+                .iter_mut()
+                .skip(SPECTRUM_BINS - filled)
+                .enumerate()
+            {
+                *slot = self.channel_ring[channel][(start + index) % SPECTRUM_BINS];
+            }
+
+            let mut input = vec![0.0_f32; WINDOW_SIZE];
+            let spectrum_start =
+                (self.channel_write[channel] + SPECTRUM_BINS - WINDOW_SIZE) % SPECTRUM_BINS;
+            for (index, slot) in input.iter_mut().enumerate() {
+                *slot = self.channel_ring[channel][(spectrum_start + index) % SPECTRUM_BINS];
+            }
+
+            let mut magnitudes = vec![0.0_f32; WINDOW_SIZE / 2 + 1];
+            magnitude_spectrum(&input, &mut magnitudes);
+            let reference = WINDOW_SIZE as f32 * 0.25;
+            let mut db = Vec::with_capacity(magnitudes.len());
+            for magnitude in magnitudes {
+                let level = if magnitude <= 0.0 {
+                    FRAME_FLOOR_DB
+                } else {
+                    (20.0 * (magnitude / reference).log10()).max(FRAME_FLOOR_DB)
+                };
+                db.push(level);
+            }
+
+            for (index, slot) in frame.spectrum[channel].iter_mut().enumerate() {
+                let position = index as f32 * (db.len() - 1) as f32 / (SPECTRUM_BINS - 1) as f32;
+                let low = position.floor() as usize;
+                let high = (low + 1).min(db.len() - 1);
+                let fraction = position - low as f32;
+                *slot = db[low] * (1.0 - fraction) + db[high] * fraction;
+            }
+        }
+
+        Some(frame)
     }
 
     /// Windowed FFT of the buffered samples into `self.magnitudes`.
@@ -208,7 +321,7 @@ pub fn hann_window(out: &mut [f32]) {
 /// Computes the Hann-windowed magnitude spectrum of `input`.
 ///
 /// `input` is truncated to the largest power of two that fits; `out` receives
-/// `min(out.len(), n / 2)` magnitudes, one per bin up to the Nyquist frequency.
+/// `min(out.len(), n / 2 + 1)` magnitudes, one per bin up to the Nyquist frequency.
 ///
 /// This helper allocates and is meant for tests and offline analysis; the
 /// [`SpectrumAnalyser`] uses the same transform without allocating.
@@ -236,7 +349,7 @@ pub fn magnitude_spectrum(input: &[f32], out: &mut [f32]) {
     let (cos_table, sin_table) = twiddle_tables(size);
     fft_in_place(&mut re, &mut im, &cos_table, &sin_table);
 
-    let bins = out.len().min(size / 2);
+    let bins = out.len().min(size / 2 + 1);
     for (index, slot) in out.iter_mut().enumerate().take(bins) {
         *slot = re[index].hypot(im[index]);
     }

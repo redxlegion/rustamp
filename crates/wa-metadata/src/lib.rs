@@ -47,7 +47,7 @@ pub enum MetadataError {
 ///
 /// Every field is optional or a list: a file may carry no tags at all, and a tag format
 /// may express a field we do not model, in which case it appears in [`Tags::extra`].
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Tags {
     /// Track title.
     pub title: Option<String>,
@@ -77,6 +77,8 @@ pub struct Tags {
     pub isrc: Option<String>,
     /// Items the schema does not model, keyed by lofty's item-key name.
     pub extra: BTreeMap<String, Vec<String>>,
+    /// ReplayGain track/album gain and peak, when the file states them.
+    pub replay_gain: ReplayGain,
 }
 
 impl Tags {
@@ -84,6 +86,23 @@ impl Tags {
     pub fn is_empty(&self) -> bool {
         *self == Self::default()
     }
+}
+
+/// ReplayGain values from `REPLAYGAIN_*` items.
+///
+/// Gains are decibels, peaks are linear amplitudes clamped to `0.0..=1.0`.
+/// A field stays `None` when the item is absent or its value does not parse
+/// as a finite number.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct ReplayGain {
+    /// Track gain in decibels.
+    pub track_gain_db: Option<f32>,
+    /// Album gain in decibels.
+    pub album_gain_db: Option<f32>,
+    /// Track peak, a linear amplitude in `0.0..=1.0`.
+    pub track_peak: Option<f32>,
+    /// Album peak, a linear amplitude in `0.0..=1.0`.
+    pub album_peak: Option<f32>,
 }
 
 /// What an embedded picture represents.
@@ -122,7 +141,7 @@ pub struct AudioProperties {
 }
 
 /// Everything the metadata layer reads from one file.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct FileMetadata {
     /// Normalised tags.
     pub tags: Tags,
@@ -186,7 +205,7 @@ pub fn read_artwork(path: &Path) -> Result<Vec<Artwork>, MetadataError> {
 }
 
 /// Item keys the schema models; everything else is preserved in [`Tags::extra`].
-const KNOWN_KEYS: [ItemKey; 16] = [
+const KNOWN_KEYS: [ItemKey; 20] = [
     ItemKey::TrackTitle,
     ItemKey::TrackArtist,
     ItemKey::AlbumTitle,
@@ -203,6 +222,10 @@ const KNOWN_KEYS: [ItemKey; 16] = [
     ItemKey::Composer,
     ItemKey::Isrc,
     ItemKey::AlbumTitleSortOrder,
+    ItemKey::ReplayGainTrackGain,
+    ItemKey::ReplayGainAlbumGain,
+    ItemKey::ReplayGainTrackPeak,
+    ItemKey::ReplayGainAlbumPeak,
 ];
 
 fn extract_tags(tag: &Tag) -> Tags {
@@ -225,7 +248,32 @@ fn extract_tags(tag: &Tag) -> Tags {
         composer: single(tag, ItemKey::Composer),
         isrc: single(tag, ItemKey::Isrc),
         extra: extras(tag),
+        replay_gain: extract_replay_gain(tag),
     }
+}
+
+/// Extracts the `REPLAYGAIN_*` items. Gains parse from the first
+/// whitespace-delimited token (`"-12.34 dB"` or `"-12.34"`); peaks parse the
+/// same way and are clamped to `0.0..=1.0`. Non-finite or unparseable values
+/// leave the field `None`.
+fn extract_replay_gain(tag: &Tag) -> ReplayGain {
+    ReplayGain {
+        track_gain_db: first_number(tag, ItemKey::ReplayGainTrackGain),
+        album_gain_db: first_number(tag, ItemKey::ReplayGainAlbumGain),
+        track_peak: first_number(tag, ItemKey::ReplayGainTrackPeak)
+            .map(|peak| peak.clamp(0.0, 1.0)),
+        album_peak: first_number(tag, ItemKey::ReplayGainAlbumPeak)
+            .map(|peak| peak.clamp(0.0, 1.0)),
+    }
+}
+
+/// Parses the first whitespace-delimited token of `key`'s value as a finite
+/// `f32`, or `None` when the item is absent or does not parse.
+fn first_number(tag: &Tag, key: ItemKey) -> Option<f32> {
+    let value = tag.get_string(key)?;
+    let token = value.split_whitespace().next()?;
+    let parsed: f32 = token.parse().ok()?;
+    parsed.is_finite().then_some(parsed)
 }
 
 fn extract_artwork(tag: &Tag) -> Vec<Artwork> {
@@ -364,7 +412,16 @@ fn sniff_mime(data: &[u8]) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::{Tags, sniff_mime};
+    use super::{ReplayGain, Tags, extract_tags, sniff_mime};
+    use lofty::tag::{ItemKey, Tag, TagType};
+
+    fn tag_with(items: &[(ItemKey, &str)]) -> Tag {
+        let mut tag = Tag::new(TagType::Id3v2);
+        for (key, value) in items {
+            tag.insert_text(*key, (*value).to_owned());
+        }
+        tag
+    }
 
     #[test]
     fn mime_types_are_inferred_from_magic_bytes() {
@@ -374,6 +431,55 @@ mod tests {
         assert_eq!(sniff_mime(b"BM\x00\x00"), "image/bmp");
         assert_eq!(sniff_mime(b"not an image"), "application/octet-stream");
         assert_eq!(sniff_mime(&[]), "application/octet-stream");
+    }
+
+    #[test]
+    fn replay_gain_reads_track_and_album_values() {
+        let tag = tag_with(&[
+            (ItemKey::ReplayGainTrackGain, "-12.34 dB"),
+            (ItemKey::ReplayGainAlbumGain, "-3.50"),
+            (ItemKey::ReplayGainTrackPeak, "0.9"),
+            (ItemKey::ReplayGainAlbumPeak, "0.5"),
+        ]);
+
+        let gain = extract_tags(&tag).replay_gain;
+
+        assert_eq!(gain.track_gain_db, Some(-12.34));
+        assert_eq!(gain.album_gain_db, Some(-3.5));
+        assert_eq!(gain.track_peak, Some(0.9));
+        assert_eq!(gain.album_peak, Some(0.5));
+    }
+
+    #[test]
+    fn replay_gain_unparseable_values_stay_none() {
+        let tag = tag_with(&[
+            (ItemKey::ReplayGainTrackGain, "not-a-number"),
+            (ItemKey::ReplayGainAlbumGain, "inf"),
+            (ItemKey::ReplayGainTrackPeak, "NaN"),
+            (ItemKey::ReplayGainAlbumPeak, "abc dB"),
+        ]);
+
+        assert_eq!(extract_tags(&tag).replay_gain, ReplayGain::default());
+    }
+
+    #[test]
+    fn replay_gain_peaks_clamp_to_unit_range() {
+        let tag = tag_with(&[
+            (ItemKey::ReplayGainTrackPeak, "1.5"),
+            (ItemKey::ReplayGainAlbumPeak, "-0.25"),
+        ]);
+
+        let gain = extract_tags(&tag).replay_gain;
+
+        assert_eq!(gain.track_peak, Some(1.0));
+        assert_eq!(gain.album_peak, Some(0.0));
+    }
+
+    #[test]
+    fn replay_gain_absent_keys_yield_default() {
+        let tag = Tag::new(TagType::Id3v2);
+
+        assert_eq!(extract_tags(&tag).replay_gain, ReplayGain::default());
     }
 
     #[test]

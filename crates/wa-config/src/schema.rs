@@ -1,6 +1,7 @@
 //! Typed configuration schema.
 
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use wa_core::{Pan, Volume};
 
 /// Highest accepted output buffer size, in milliseconds.
@@ -24,6 +25,8 @@ pub struct Config {
     pub library: LibraryConfig,
     /// Diagnostics settings.
     pub logging: LoggingConfig,
+    /// Plugin host settings.
+    pub plugins: PluginsConfig,
 }
 
 impl Config {
@@ -133,6 +136,8 @@ pub struct PlaybackConfig {
     pub replay_gain: bool,
     /// Replay gain preamp in decibels.
     pub replay_gain_preamp_db: f32,
+    /// Prefer album replay gain over track replay gain when available.
+    pub replay_gain_album: bool,
 }
 
 impl Default for PlaybackConfig {
@@ -142,8 +147,23 @@ impl Default for PlaybackConfig {
             crossfade_ms: 0,
             replay_gain: false,
             replay_gain_preamp_db: 0.0,
+            replay_gain_album: false,
         }
     }
+}
+
+/// Plugin host settings.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PluginsConfig {
+    /// Refuse to load plugins; built-in behaviour only.
+    pub safe_mode: bool,
+    /// Plugin ids permitted to load; empty allows every discovered plugin.
+    pub allowlist: Vec<String>,
+    /// Id of the preferred output plugin; `None` selects the built-in output.
+    pub output: Option<String>,
+    /// Per-plugin settings, keyed by plugin id, seeded into host services.
+    pub settings: BTreeMap<String, BTreeMap<String, String>>,
 }
 
 /// User interface preferences.
@@ -208,8 +228,80 @@ impl Default for LoggingConfig {
 
 #[cfg(test)]
 mod tests {
-    use super::{AudioConfig, Config, LoggingConfig, PlaybackConfig, UiConfig};
+    use super::{AudioConfig, Config, LoggingConfig, PlaybackConfig, PluginsConfig, UiConfig};
+    use std::collections::BTreeMap;
     use wa_core::{Pan, Volume};
+
+    #[test]
+    fn plugin_defaults_are_sane() {
+        let config = Config::default();
+        assert!(!config.plugins.safe_mode);
+        assert_eq!(config.plugins.allowlist, Vec::<String>::new());
+        assert_eq!(config.plugins.output, None);
+        assert_eq!(config.plugins.settings, BTreeMap::new());
+        assert!(!config.playback.replay_gain_album);
+    }
+
+    #[test]
+    fn plugins_section_round_trips_through_toml() {
+        let mut settings = BTreeMap::new();
+        let mut sample = BTreeMap::new();
+        sample.insert("enabled".to_owned(), "true".to_owned());
+        sample.insert("gain_db".to_owned(), "3.0".to_owned());
+        settings.insert("sample-dsp".to_owned(), sample);
+
+        let config = Config {
+            plugins: PluginsConfig {
+                safe_mode: true,
+                allowlist: vec!["sample-dsp".to_owned()],
+                output: Some("sample-out".to_owned()),
+                settings,
+            },
+            playback: PlaybackConfig {
+                replay_gain_album: true,
+                ..PlaybackConfig::default()
+            },
+            ..Config::default()
+        };
+
+        let text = toml::to_string_pretty(&config).expect("serialise config");
+        assert!(
+            text.contains("[plugins.settings.sample-dsp]"),
+            "settings table missing from serialised TOML:\n{text}"
+        );
+        let parsed: Config = toml::from_str(&text).expect("deserialise config");
+        assert_eq!(parsed, config);
+        assert_eq!(parsed.plugins.output.as_deref(), Some("sample-out"));
+        assert!(parsed.playback.replay_gain_album);
+    }
+
+    #[test]
+    fn plugins_section_deserialises_from_toml() {
+        let parsed: Config = toml::from_str(
+            r#"
+            [plugins]
+            safe_mode = true
+            allowlist = ["sample-dsp"]
+            output = "sample-out"
+
+            [plugins.settings."sample-dsp"]
+            enabled = "true"
+
+            [playback]
+            replay_gain_album = true
+            "#,
+        )
+        .expect("deserialise config");
+
+        assert!(parsed.plugins.safe_mode);
+        assert_eq!(parsed.plugins.allowlist, ["sample-dsp"]);
+        assert_eq!(parsed.plugins.output.as_deref(), Some("sample-out"));
+        assert_eq!(
+            parsed.plugins.settings.get("sample-dsp"),
+            Some(&BTreeMap::from([("enabled".to_owned(), "true".to_owned())]))
+        );
+        assert!(parsed.playback.replay_gain_album);
+    }
 
     #[test]
     fn defaults_are_sane() {

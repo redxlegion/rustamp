@@ -20,6 +20,7 @@ Dependency direction is one-way and enforced by review plus `cargo tree` checks:
 - `wa-core` and `wa-plugin-api` depend on `std` (and `serde` for `wa-core`) only.
 - Only `wa-output-cpal` may depend on `cpal`; only `wa-ui` on `winit`, `softbuffer`, `font8x8`, `png`, `wgpu` and `pollster`; only `wa-net` on `tokio`/`reqwest`; only `wa-library` on `rusqlite`; only `wa-playlist` on `roxmltree`; only `wa-skin` on `zip` and `roxmltree`.
 - `wa-audio` defines `OutputSink`; backends implement it in separate crates.
+- `wa-plugin-api` is the zero-dependency C-ABI crate (five `#[repr(C)]` vtables, factory exports); `wa-plugin-host` is the only crate that loads plugin libraries (`libloading`) and adapts their tables into `Decoder`, `OutputSink`, `DspStage` and vis dispatch. Sample plugins (`wa-plugin-sample-*`) depend only on `wa-plugin-api`.
 - No library crate depends on `anyhow`.
 - Crates are created when their milestone starts; no empty placeholders.
 
@@ -66,7 +67,7 @@ See [ADR-0002](../architecture/adr/0002-workspace-and-crate-boundaries.md).
 
 - Leaf crates use `#![forbid(unsafe_code)]`.
 - `unsafe` is permitted only where an FFI or plugin-loading boundary requires it, in the smallest possible module, with a `// SAFETY:` comment stating the invariant and a test or fuzz target covering the boundary.
-- `wa-plugin-host` is the expected exception.
+- `wa-plugin-host` is the exception: it is the sole plugin-loading crate and calls foreign function pointers through `libloading`. Its `adapters` and `loader` modules carry `#[allow(unsafe_code)]`; every call into plugin code is an `unsafe` block with a `// SAFETY:` comment, and the host owns every buffer and handle.
 
 ## Dependency policy
 

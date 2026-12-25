@@ -7,19 +7,25 @@
 
 #![forbid(unsafe_code)]
 
+mod replay_gain;
+
+pub use replay_gain::resolve_gain;
+
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, bounded};
-use std::collections::VecDeque;
-use std::path::PathBuf;
+use std::collections::{HashMap, VecDeque};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 use thiserror::Error;
 use wa_audio::{AudioError, Engine, EngineConfig, EngineEvent, OutputSink, VisualizationTap};
-use wa_codec::open as open_decoder;
+use wa_codec::{CodecError, Decoder};
 use wa_core::time::{duration_to_frames, frames_to_duration};
 use wa_core::{
     AudioProcessor, Pan, PlaybackState, PlayerCommand, PlayerEvent, StreamFormat, TrackId, Volume,
 };
+use wa_dsp::{GainStageHandle, Loudness, loudness};
+use wa_metadata::read_tags;
 use wa_playlist::{Playlist, PlaylistError};
 
 /// How playback repeats once the playlist is exhausted.
@@ -58,6 +64,43 @@ pub enum PlayerError {
     /// The coordinator thread could not be started or joined.
     #[error("player thread failure: {0}")]
     Thread(String),
+}
+
+/// Opens a file into a decoder.
+///
+/// The player asks its opener for every track it starts, so a host can
+/// route files to plugin input decoders before falling back to the
+/// built-in decoder.
+pub trait DecoderOpener: Send + Sync {
+    /// Opens `path` and returns a decoder for it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when no decoder can open the file.
+    fn open(&self, path: &Path) -> Result<Box<dyn Decoder>, CodecError>;
+}
+
+/// Opens files with the built-in symphonia decoder.
+#[derive(Debug, Default)]
+pub struct SymphoniaOpener;
+
+impl DecoderOpener for SymphoniaOpener {
+    fn open(&self, path: &Path) -> Result<Box<dyn Decoder>, CodecError> {
+        wa_codec::open(path)
+    }
+}
+
+/// Replay-gain settings for a player: whether replay gain is applied,
+/// whether album gain is used when a track has no gain tag, and the
+/// preamp in decibels.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ReplayGainSettings {
+    /// Apply replay gain to each track.
+    pub enabled: bool,
+    /// Use album gain when a track has no track gain tag.
+    pub album: bool,
+    /// Preamp in decibels, applied on top of the resolved gain.
+    pub preamp_db: f32,
 }
 
 /// A request for the player.
@@ -230,11 +273,21 @@ impl std::fmt::Debug for Player {
 impl Player {
     /// Starts a player that plays through `sink` in `output` format.
     ///
+    /// `opener` opens every track the player starts; `replay_gain`
+    /// configures per-track gain application and `gain` is the handle
+    /// the player writes the resolved gain to.
+    ///
     /// # Errors
     ///
     /// Returns an error when the audio engine cannot start or the coordinator thread
     /// cannot be spawned.
-    pub fn start(sink: Box<dyn OutputSink>, output: StreamFormat) -> Result<Self, PlayerError> {
+    pub fn start(
+        sink: Box<dyn OutputSink>,
+        output: StreamFormat,
+        opener: Arc<dyn DecoderOpener>,
+        replay_gain: ReplayGainSettings,
+        gain: GainStageHandle,
+    ) -> Result<Self, PlayerError> {
         let (requests, request_rx) = bounded::<PlayerRequest>(64);
         let (event_tx, events) = bounded::<PlayerEventKind>(512);
         let status = Arc::new(Mutex::new(PlayerStatus {
@@ -258,7 +311,18 @@ impl Player {
         let thread = std::thread::Builder::new()
             .name("wa-player".to_owned())
             .spawn(move || {
-                coordinate(sink, output, &request_rx, event_tx, thread_status);
+                coordinate(
+                    sink,
+                    output,
+                    CoordinatorSetup {
+                        opener,
+                        replay_gain,
+                        gain,
+                    },
+                    &request_rx,
+                    event_tx,
+                    thread_status,
+                );
             })
             .map_err(|err| PlayerError::Thread(err.to_string()))?;
 
@@ -356,6 +420,18 @@ impl Drop for Player {
 /// State owned by the coordinator thread.
 struct Coordinator {
     engine: Engine,
+    // Declared after `engine` on purpose: field drop order destroys
+    // the engine (and its DSP chain) before the opener, so the
+    // `PluginHost` behind a plugin opener outlives every adapter
+    // built from it.
+    opener: Arc<dyn DecoderOpener>,
+    /// Replay-gain settings for the tracks this coordinator starts;
+    /// applied per track in `start_source`.
+    replay_gain: ReplayGainSettings,
+    /// Handle the player writes the resolved per-track gain to.
+    gain: GainStageHandle,
+    /// Loudness scans, cached by `(path, size, mtime)`.
+    loudness_cache: HashMap<(PathBuf, u64, SystemTime), Loudness>,
     playlist: Playlist,
     queue: VecDeque<PathBuf>,
     ids: wa_core::IdGen,
@@ -465,10 +541,82 @@ impl Coordinator {
         }
     }
 
+    /// Resolves and applies the replay gain for `path` before it plays.
+    ///
+    /// With replay gain enabled, tag values are used when present;
+    /// otherwise a loudness scan of a second decoder runs (cached by
+    /// `(path, size, mtime)`). A failed scan or missing tags leaves
+    /// unity gain; the preamp applies separately through the
+    /// `GainStage`.
+    fn apply_replay_gain(&mut self, path: &Path) {
+        if !self.replay_gain.enabled {
+            self.gain.set_gain_db(0.0);
+            return;
+        }
+        let tags = read_tags(path).ok().map(|tags| tags.replay_gain);
+        let (track_gain, album_gain, track_peak, album_peak) = match tags {
+            Some(replay_gain) => (
+                replay_gain.track_gain_db,
+                replay_gain.album_gain_db,
+                replay_gain.track_peak,
+                replay_gain.album_peak,
+            ),
+            None => (None, None, None, None),
+        };
+        let needs_scan = track_gain.is_none() && album_gain.is_none();
+        let scanned = if needs_scan {
+            self.scan_loudness(path)
+        } else {
+            None
+        };
+        self.gain.set_gain_db(resolve_gain(
+            track_gain,
+            album_gain,
+            track_peak,
+            album_peak,
+            scanned.as_ref(),
+            &self.replay_gain,
+        ));
+    }
+
+    /// Scans `path` for loudness with a second decoder, caching the
+    /// result by `(path, size, mtime)`.
+    ///
+    /// A failed open or scan returns `None`, leaving unity gain.
+    fn scan_loudness(&mut self, path: &Path) -> Option<Loudness> {
+        let key = std::fs::metadata(path).ok().and_then(|metadata| {
+            metadata
+                .modified()
+                .ok()
+                .map(|modified| (path.to_path_buf(), metadata.len(), modified))
+        });
+        if let Some(key) = &key
+            && let Some(loudness) = self.loudness_cache.get(key)
+        {
+            return Some(*loudness);
+        }
+        let mut decoder = self.opener.open(path).ok()?;
+        let loudness = match loudness::scan(&mut *decoder) {
+            Ok(loudness) => loudness,
+            Err(err) => {
+                eprintln!(
+                    "winamp-rs: loudness scan failed for {}: {err}",
+                    path.display()
+                );
+                None
+            }
+        };
+        if let (Some(key), Some(loudness)) = (key, loudness) {
+            self.loudness_cache.insert(key, loudness);
+        }
+        loudness
+    }
+
     /// Opens `path` and hands it to the engine; returns whether playback started.
     fn start_source(&mut self, path: PathBuf, id: TrackId) -> bool {
-        match open_decoder(&path) {
+        match self.opener.open(&path) {
             Ok(decoder) => {
+                self.apply_replay_gain(&path);
                 let format = decoder.format();
                 self.current_rate = format.sample_rate();
                 self.duration_frames = format.frames();
@@ -745,14 +893,28 @@ impl Coordinator {
     }
 }
 
+/// The opener and per-track gain configuration a coordinator is
+/// started with.
+struct CoordinatorSetup {
+    opener: Arc<dyn DecoderOpener>,
+    replay_gain: ReplayGainSettings,
+    gain: GainStageHandle,
+}
+
 /// Body of the coordinator thread.
 fn coordinate(
     sink: Box<dyn OutputSink>,
     output: StreamFormat,
+    setup: CoordinatorSetup,
     requests: &Receiver<PlayerRequest>,
     events: Sender<PlayerEventKind>,
     status: Arc<Mutex<PlayerStatus>>,
 ) {
+    let CoordinatorSetup {
+        opener,
+        replay_gain,
+        gain,
+    } = setup;
     let engine = match Engine::start(sink, EngineConfig::new(output)) {
         Ok(engine) => engine,
         Err(err) => {
@@ -773,6 +935,10 @@ fn coordinate(
 
     let mut coordinator = Coordinator {
         engine,
+        opener,
+        replay_gain,
+        gain,
+        loudness_cache: HashMap::new(),
         playlist: Playlist::new(),
         queue: VecDeque::new(),
         ids: wa_core::IdGen::new(),

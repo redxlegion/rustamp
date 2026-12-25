@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use thiserror::Error;
 
 /// Sections the schema knows about; anything else in a file is preserved verbatim.
-const KNOWN_SECTIONS: [&str; 5] = ["audio", "playback", "ui", "library", "logging"];
+const KNOWN_SECTIONS: [&str; 6] = ["audio", "playback", "ui", "library", "logging", "plugins"];
 
 /// Errors that prevent configuration from being read or written at all.
 ///
@@ -230,6 +230,7 @@ fn extract(raw: &toml::Table) -> (Config, Vec<String>) {
         ui: section(raw, "ui", &mut warnings),
         library: section(raw, "library", &mut warnings),
         logging: section(raw, "logging", &mut warnings),
+        plugins: section(raw, "plugins", &mut warnings),
     };
     (config, warnings)
 }

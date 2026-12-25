@@ -5,6 +5,7 @@
 //! tap. It never blocks the audio path: every interaction is a non-blocking send or a
 //! snapshot read, and the analyser runs on the caller's thread.
 
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -13,9 +14,10 @@ use wa_skin::load_file;
 
 use wa_audio::VisualizationTap;
 use wa_core::{Pan, PlaybackState, PlayerCommand, PlayerEvent, Volume};
-use wa_dsp::{Equalizer, EqualizerHandle, EqualizerSettings, SpectrumAnalyser};
+use wa_dsp::{EqualizerHandle, EqualizerSettings, SpectrumAnalyser, SpectrumFrame};
 use wa_player::{Player, PlayerError, PlayerEventKind, PlayerRequest, PlayerStatus, RepeatMode};
 use wa_playlist::Playlist;
+use wa_plugin_host::{PluginVis, VisBuffer};
 
 use crate::active::ActiveSkin;
 use crate::error::UiError;
@@ -103,21 +105,18 @@ pub struct UiApp {
     /// Skins loaded on worker threads, for `poll_skin_loads`. A queue, so
     /// several in-flight loads each deliver their result in order.
     pending_skin: Arc<Mutex<Vec<SkinLoadResult>>>,
+    /// The vis plugin to render the visualization window through,
+    /// installed by the caller; `None` means the built-in bars.
+    vis_plugin: RefCell<Option<PluginVis>>,
 }
 
 impl UiApp {
-    /// Creates the application state for `player`, installing the equalizer and
-    /// taking the visualisation tap.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the player rejects the processor installation.
-    pub fn new(player: Player, settings: UiSettings) -> Result<Self, UiError> {
-        let eq_handle = EqualizerHandle::new(settings.eq.clamped());
-        player
-            .set_processor(Some(Box::new(Equalizer::new(&eq_handle))))
-            .map_err(|err| UiError::Player(err.to_string()))?;
-
+    /// Creates the application state for `player`, taking the
+    /// visualisation tap. The DSP chain (gain, plugin DSP stages and
+    /// the equalizer) is installed by the caller before this is
+    /// called; `eq_handle` is the shared handle the equalizer stage
+    /// reads from.
+    pub fn new(player: Player, settings: UiSettings, eq_handle: EqualizerHandle) -> Self {
         let mut model = UiModel::new(player.status());
         model.bands = vec![0.0; BAND_COUNT];
         model.eq = settings.eq.clamped();
@@ -127,18 +126,19 @@ impl UiApp {
 
         let tap = player.visualization_consumer();
 
-        Ok(Self {
+        Self {
             player,
             settings,
             model,
             playlist: Playlist::new(),
             eq_handle,
+            vis_plugin: RefCell::new(None),
             analyser,
             tap,
             title_scroll_accum: 0.0,
             active_skin: Arc::new(ActiveSkin::builtin()),
             pending_skin: Arc::new(Mutex::new(Vec::new())),
-        })
+        }
     }
 
     /// Returns the skin the windows currently draw.
@@ -150,6 +150,12 @@ impl UiApp {
     /// Replaces the active skin, e.g. after a synchronous initial load.
     pub fn set_active_skin(&mut self, skin: ActiveSkin) {
         self.active_skin = Arc::new(skin);
+    }
+
+    /// Stores a vis plugin for the visualization window to render
+    /// through instead of the built-in bars.
+    pub fn set_vis_plugin(&self, plugin: PluginVis) {
+        *self.vis_plugin.borrow_mut() = Some(plugin);
     }
 
     /// Requests `path` be loaded on a worker thread. The result is picked
@@ -232,6 +238,7 @@ impl UiApp {
             return;
         };
 
+        let channels = tap.channels();
         let mut samples = [0.0_f32; 1024];
         let mut total = 0;
         while total < samples.len() {
@@ -247,8 +254,21 @@ impl UiApp {
 
         self.analyser
             .set_sample_rate(self.player.status().output.sample_rate());
-        self.analyser.push_interleaved(&samples[..total], 1);
+        self.analyser.push_interleaved(&samples[..total], channels);
         self.analyser.bands(&mut self.model.bands);
+        if let Some(frame) = self.analyser.frame() {
+            self.model.spectrum = frame;
+        }
+    }
+
+    /// Renders `frame` through the installed vis plugin and returns
+    /// the host-owned buffer it drew into, or `None` when no plugin
+    /// is installed (the window then draws the built-in bars).
+    pub fn render_vis_plugin(&self, frame: &SpectrumFrame) -> Option<VisBuffer> {
+        let plugin = self.vis_plugin.borrow();
+        let plugin = plugin.as_ref()?;
+        plugin.render(&frame.spectrum, &frame.waveform);
+        Some(plugin.buffer())
     }
 
     /// Advances the marquee and refreshes the model.
@@ -475,6 +495,16 @@ impl UiApp {
         if self.model.scroll > max {
             self.model.scroll = max;
         }
+    }
+}
+
+impl Drop for UiApp {
+    fn drop(&mut self) {
+        // The vis plugin's `destroy` runs plugin code from its
+        // library, so it must run while the library is still loaded:
+        // the player (and the `PluginHost` behind its opener) drops
+        // only after this body runs.
+        self.vis_plugin.borrow_mut().take();
     }
 }
 

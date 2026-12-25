@@ -12,7 +12,7 @@ use crate::sink::{AudioSource, OutputSink, SinkConfig};
 use crate::tap::VisualizationTap;
 use crossbeam_channel::{Receiver, Sender, TryRecvError, bounded};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64, Ordering};
 use std::thread::JoinHandle;
 use std::time::Duration;
 use wa_codec::Decoder;
@@ -24,7 +24,7 @@ const DECODE_CHUNK_FRAMES: usize = 1_024;
 /// How long the decode thread sleeps when it has nothing to do.
 const IDLE_SLEEP: Duration = Duration::from_micros(500);
 
-/// Seconds of mono audio the visualisation tap can hold before it starts dropping.
+/// Seconds of frames the visualisation tap can hold before it starts dropping.
 const VISUALIZATION_SECONDS: usize = 4;
 
 /// Commands accepted by the decode thread.
@@ -178,6 +178,7 @@ pub struct Engine {
     description: String,
     latency_frames: u64,
     visualization: Option<VisualizationTap>,
+    tap_channels: Arc<AtomicU16>,
 }
 
 impl Engine {
@@ -196,9 +197,11 @@ impl Engine {
         let description = sink.description();
         let latency_frames = sink.latency_frames();
         let (producer, consumer) = audio_ring(config.ring_frames * usize::from(channels));
-        let tap_capacity =
-            usize::try_from(config.output.sample_rate()).unwrap_or(48_000) * VISUALIZATION_SECONDS;
+        let tap_capacity = usize::try_from(config.output.sample_rate()).unwrap_or(48_000)
+            * VISUALIZATION_SECONDS
+            * usize::from(channels);
         let (tap_producer, tap_consumer) = rtrb::RingBuffer::<f32>::new(tap_capacity);
+        let tap_channels = Arc::new(AtomicU16::new(2));
         let shared = Arc::new(Shared::new());
         let (control, control_rx) = bounded::<EngineCommand>(64);
         let (event_tx, events) = bounded::<EngineEvent>(256);
@@ -228,7 +231,11 @@ impl Engine {
             output: config.output,
             description,
             latency_frames,
-            visualization: Some(VisualizationTap::new(tap_consumer)),
+            visualization: Some(VisualizationTap::new(
+                tap_consumer,
+                Arc::clone(&tap_channels),
+            )),
+            tap_channels,
         })
     }
 
@@ -267,6 +274,10 @@ impl Engine {
     /// engine has stopped.
     pub fn open(&self, decoder: Box<dyn Decoder>, start_frame: u64) -> Result<(), AudioError> {
         ChannelMix::new(decoder.format().channels(), self.output.channels())?;
+        // The tap publishes output-format samples, so its channel count follows
+        // the output stream, not the source.
+        self.tap_channels
+            .store(self.output.channels(), Ordering::Relaxed);
         self.send(EngineCommand::Open {
             decoder,
             start_frame,
@@ -444,16 +455,12 @@ fn idle() {
     std::thread::sleep(IDLE_SLEEP);
 }
 
-/// Publishes one mono sample per frame to the visualisation tap.
-fn publish_mono(tap: &mut rtrb::Producer<f32>, samples: &[f32], channels: usize) {
-    if channels == 0 {
-        return;
-    }
-
-    let scale = 1.0 / channels as f32;
-    for frame in samples.chunks_exact(channels) {
-        // A full tap drops samples: the visualisation is a hint, not a data path.
-        let _ = tap.push(frame.iter().sum::<f32>() * scale);
+/// Publishes the processed interleaved samples to the visualisation tap.
+///
+/// A full tap drops samples: the visualisation is a hint, not a data path.
+fn publish_interleaved(tap: &mut rtrb::Producer<f32>, samples: &[f32]) {
+    for sample in samples {
+        let _ = tap.push(*sample);
     }
 }
 
@@ -618,7 +625,7 @@ impl DecodeThread {
                 if let Some(processor) = self.processor.as_mut() {
                     processor.process(samples, output);
                 }
-                publish_mono(&mut self.tap, samples, channels);
+                publish_interleaved(&mut self.tap, samples);
                 self.producer.push(samples);
             }
             Err(err) => {
