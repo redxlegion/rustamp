@@ -7,7 +7,7 @@
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
-use wa_audio::{AudioError, Engine, EngineConfig, EngineEvent, NullPump, NullSink};
+use wa_audio::{Engine, EngineConfig, EngineEvent, NullPump, NullSink};
 use wa_codec::{CodecError, Decoder, DecoderInfo, SeekMode};
 use wa_core::{Pan, StreamFormat, Volume};
 
@@ -333,17 +333,16 @@ fn resampling_converts_the_rate_and_scales_the_position() {
 }
 
 #[test]
-fn unsupported_channel_counts_are_rejected_before_playback() {
+fn multichannel_sources_mix_to_stereo() {
     let (engine, _pump) = engine(48_000, 2);
 
-    let err = engine
+    // Channel counts in 1..=8 are all mixable, so a five-channel source downmixes
+    // to the stereo output instead of being rejected.
+    engine
         .open(Box::new(TestDecoder::new(48_000, 5, 1_000)), 0)
-        .expect_err("five channels cannot be mixed to stereo");
+        .expect("five channels mix to stereo");
 
-    assert!(
-        matches!(err, AudioError::UnsupportedChannelMix { .. }),
-        "unexpected error: {err}"
-    );
+    engine.shutdown().expect("shutdown");
 }
 
 #[test]
