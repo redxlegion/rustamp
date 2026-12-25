@@ -1,0 +1,17 @@
+[package]
+name = "wa-plugin-sample-vis"
+description = "Sample vis plugin: draws spectrum bars"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+wa-plugin-api = { workspace = true }
+
+[lints]
+workspace = true

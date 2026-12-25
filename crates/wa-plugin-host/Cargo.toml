@@ -19,6 +19,10 @@ thiserror = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
+libloading = { workspace = true }
+wa-plugin-api = { workspace = true }
+wa-audio = { workspace = true }
+wa-codec = { workspace = true }
 
 [lints]
 workspace = true

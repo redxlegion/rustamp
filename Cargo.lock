@@ -3350,6 +3350,41 @@ dependencies = [
 ]
 
 [[package]]
+name = "wa-plugin-sample-dsp"
+version = "0.1.0"
+dependencies = [
+ "wa-plugin-api",
+]
+
+[[package]]
+name = "wa-plugin-sample-general"
+version = "0.1.0"
+dependencies = [
+ "wa-plugin-api",
+]
+
+[[package]]
+name = "wa-plugin-sample-input"
+version = "0.1.0"
+dependencies = [
+ "wa-plugin-api",
+]
+
+[[package]]
+name = "wa-plugin-sample-output"
+version = "0.1.0"
+dependencies = [
+ "wa-plugin-api",
+]
+
+[[package]]
+name = "wa-plugin-sample-vis"
+version = "0.1.0"
+dependencies = [
+ "wa-plugin-api",
+]
+
+[[package]]
 name = "wa-skin"
 version = "0.1.0"
 dependencies = [

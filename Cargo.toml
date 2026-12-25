@@ -14,6 +14,11 @@ members = [
     "crates/wa-metadata",
     "crates/wa-library",
     "crates/wa-plugin-api",
+    "crates/wa-plugin-sample-input",
+    "crates/wa-plugin-sample-output",
+    "crates/wa-plugin-sample-dsp",
+    "crates/wa-plugin-sample-vis",
+    "crates/wa-plugin-sample-general",
     "crates/wa-plugin-host",
     "crates/wa-app",
 ]
