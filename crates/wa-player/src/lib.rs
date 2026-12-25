@@ -658,7 +658,13 @@ impl Coordinator {
                 let format = decoder.format();
                 self.current_rate = format.sample_rate();
                 self.duration_frames = format.frames();
-                match self.engine.open(decoder, 0, self.speed) {
+                // Live streams (no known length) ignore the speed setting.
+                let speed = if format.frames().is_some() {
+                    self.speed
+                } else {
+                    1.0
+                };
+                match self.engine.open(decoder, 0, speed) {
                     Ok(()) => {
                         self.current_id = Some(id);
                         self.current_path = Some(path);
