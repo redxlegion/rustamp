@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use wa_core::{Pan, PlaybackState, StreamFormat, Volume};
 use wa_player::{PlayerStatus, RepeatMode};
+use wa_plugin_host::VisBuffer;
 use wa_ui::{
     ActiveSkin, EQ_WINDOW_SIZE, HitTarget, PLAYLIST_WINDOW_SIZE, PlaylistRow, Rect, Skin,
     SoftwareCanvas, UiAction, UiModel, VIS_WINDOW_SIZE, equalizer_action, equalizer_hit_test,
@@ -309,6 +310,34 @@ fn the_visualisation_draws_bands_within_its_area() {
             }
         }
     }
+}
+
+#[test]
+fn the_visualisation_draws_a_vis_plugin_buffer_into_its_area() {
+    let skin = Skin::builtin();
+    let model = UiModel::new(status(Duration::ZERO, Some(Duration::from_secs(1))));
+    // A fully opaque red buffer, packed as a<<24 | b<<16 | g<<8 | r.
+    let buffer = VisBuffer {
+        width: 320,
+        height: 200,
+        pixels: vec![(255_u32 << 24) | 0xFF; 320 * 200],
+    };
+    let mut canvas = SoftwareCanvas::new(VIS_WINDOW_SIZE.0, VIS_WINDOW_SIZE.1);
+    render_visualization(
+        &mut canvas,
+        &model,
+        &ActiveSkin::builtin(),
+        1,
+        Some(&buffer),
+    );
+    let layout = visualization_layout(skin);
+    let pixel = canvas
+        .pixel(
+            u32::try_from(layout.area.x).expect("x"),
+            u32::try_from(layout.area.y).expect("y"),
+        )
+        .expect("pixel inside the window");
+    assert_eq!(pixel, wa_ui::Color::rgb(255, 0, 0));
 }
 
 #[test]
