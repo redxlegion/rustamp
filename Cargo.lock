@@ -3213,10 +3213,12 @@ dependencies = [
  "wa-codec",
  "wa-config",
  "wa-core",
+ "wa-dsp",
  "wa-library",
  "wa-output-cpal",
  "wa-player",
  "wa-playlist",
+ "wa-plugin-host",
  "wa-skin",
  "wa-ui",
 ]
@@ -3314,6 +3316,7 @@ dependencies = [
  "wa-audio",
  "wa-codec",
  "wa-core",
+ "wa-dsp",
  "wa-playlist",
 ]
 
@@ -3346,6 +3349,7 @@ dependencies = [
  "wa-config",
  "wa-core",
  "wa-dsp",
+ "wa-player",
  "wa-plugin-api",
 ]
 
@@ -3410,6 +3414,7 @@ dependencies = [
  "wa-dsp",
  "wa-player",
  "wa-playlist",
+ "wa-plugin-host",
  "wa-skin",
  "wgpu",
  "winit",

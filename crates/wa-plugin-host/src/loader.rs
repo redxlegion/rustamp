@@ -140,11 +140,11 @@ fn attempt(
     })
 }
 
-// The accessors are read by the adapters built on this registry.
-#[allow(dead_code)]
+// Accessors for the tables of loaded plugins, so host code can build
+// adapters from a `LoadedPlugin`.
 impl TableRef {
     /// The input table, or `None` for other categories.
-    pub(crate) fn as_input(&self) -> Option<&InputPlugin> {
+    pub fn as_input(&self) -> Option<&InputPlugin> {
         match self {
             TableRef::Input(ptr) => {
                 // SAFETY: the pointer was validated at load and the
@@ -157,7 +157,7 @@ impl TableRef {
     }
 
     /// The output table, or `None` for other categories.
-    pub(crate) fn as_output(&self) -> Option<&OutputPlugin> {
+    pub fn as_output(&self) -> Option<&OutputPlugin> {
         match self {
             TableRef::Output(ptr) => {
                 // SAFETY: the pointer was validated at load and the
@@ -170,7 +170,7 @@ impl TableRef {
     }
 
     /// The DSP table, or `None` for other categories.
-    pub(crate) fn as_dsp(&self) -> Option<&DspPlugin> {
+    pub fn as_dsp(&self) -> Option<&DspPlugin> {
         match self {
             TableRef::Dsp(ptr) => {
                 // SAFETY: the pointer was validated at load and the
@@ -183,7 +183,7 @@ impl TableRef {
     }
 
     /// The vis table, or `None` for other categories.
-    pub(crate) fn as_vis(&self) -> Option<&VisPlugin> {
+    pub fn as_vis(&self) -> Option<&VisPlugin> {
         match self {
             TableRef::Vis(ptr) => {
                 // SAFETY: the pointer was validated at load and the
@@ -196,7 +196,7 @@ impl TableRef {
     }
 
     /// The general table, or `None` for other categories.
-    pub(crate) fn as_general(&self) -> Option<&GeneralPlugin> {
+    pub fn as_general(&self) -> Option<&GeneralPlugin> {
         match self {
             TableRef::General(ptr) => {
                 // SAFETY: the pointer was validated at load and the

@@ -12,6 +12,7 @@ wa-audio = { workspace = true }
 wa-skin = { workspace = true }
 wa-core = { workspace = true }
 wa-player = { workspace = true }
+wa-plugin-host = { workspace = true }
 wa-playlist = { workspace = true }
 wa-dsp = { workspace = true }
 font8x8 = { workspace = true }

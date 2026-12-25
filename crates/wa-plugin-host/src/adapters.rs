@@ -8,6 +8,13 @@
 //! call is an `unsafe` block with a `// SAFETY:` comment. The host owns
 //! every buffer and every handle; handles are closed before the owning
 //! library is unloaded.
+//!
+//! Each adapter copies the table's function pointers at construction
+//! and keeps no borrow of the table, so an adapter is `'static` and can
+//! be handed to the engine or a chain. The plugin library must stay
+//! loaded while the adapter's handle is alive: the owning
+//! [`crate::PluginHost`] keeps the libraries alive, and callers must
+//! not drop the host before the adapters built from it.
 
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
@@ -97,13 +104,14 @@ fn vis_services() -> HostServices {
 /// of headroom, calls the plugin, converts the returned frames back to
 /// `f32`, and clamps the returned count to `frames / 2 ..= 2 * frames`.
 #[derive(Debug)]
-pub struct PluginDspStage<'a> {
-    table: &'a DspPlugin,
+pub struct PluginDspStage {
+    process: Option<extern "C" fn(*mut c_void, *mut i16, u32, u32, u32) -> u32>,
+    destroy: Option<extern "C" fn(*mut c_void)>,
     instance: *mut c_void,
     scratch: Vec<i16>,
 }
 
-impl<'a> PluginDspStage<'a> {
+impl PluginDspStage {
     /// Creates a plugin instance from `table` and wraps it as a stage.
     ///
     /// # Errors
@@ -111,7 +119,7 @@ impl<'a> PluginDspStage<'a> {
     /// Returns [`AdapterError::MissingFunction`] when the table has no
     /// `create` or `process`, and [`AdapterError::NullInstance`] when
     /// `create` returns `NULL`.
-    pub fn new(table: &'a DspPlugin) -> Result<Self, AdapterError> {
+    pub fn new(table: &DspPlugin) -> Result<Self, AdapterError> {
         let create = table
             .create
             .ok_or(AdapterError::MissingFunction("create"))?;
@@ -124,30 +132,30 @@ impl<'a> PluginDspStage<'a> {
             return Err(AdapterError::NullInstance);
         }
         Ok(Self {
-            table,
+            process: table.process,
+            destroy: table.destroy,
             instance,
             scratch: Vec::new(),
         })
     }
 }
 
-impl Drop for PluginDspStage<'_> {
+impl Drop for PluginDspStage {
     fn drop(&mut self) {
         if !self.instance.is_null()
-            && let Some(destroy) = self.table.destroy
+            && let Some(destroy) = self.destroy
         {
             destroy(self.instance);
         }
     }
 }
 
-// SAFETY: the table is only ever read through its function pointers,
-// and the stage is used from a single thread at a time; the owning
-// `PluginHost` keeps the library (and the table) alive for as long as
-// the stage lives.
-unsafe impl Send for PluginDspStage<'_> {}
+// SAFETY: the stage is used from a single thread at a time, and the
+// owning `PluginHost` keeps the library alive for as long as the stage
+// lives.
+unsafe impl Send for PluginDspStage {}
 
-impl DspStage for PluginDspStage<'_> {
+impl DspStage for PluginDspStage {
     fn process(&mut self, input: &[f32], output: &mut [f32], format: StreamFormat) -> usize {
         let channels = format.channels() as usize;
         if channels == 0 {
@@ -161,7 +169,7 @@ impl DspStage for PluginDspStage<'_> {
         for (dst, src) in self.scratch[..frames * channels].iter_mut().zip(input) {
             *dst = f32_to_i16(*src);
         }
-        let Some(process) = self.table.process else {
+        let Some(process) = self.process else {
             return 0;
         };
         // The plugin contract: `scratch` holds `2 * frames * channels`
@@ -190,8 +198,10 @@ impl DspStage for PluginDspStage<'_> {
 /// scratch buffer and converts to the `f32` the engine consumes. A
 /// plugin `seek` returning `false` surfaces as [`CodecError::Seek`].
 #[derive(Debug)]
-pub struct PluginInputDecoder<'a> {
-    table: &'a InputPlugin,
+pub struct PluginInputDecoder {
+    read: Option<extern "C" fn(*mut c_void, *mut i16, u32) -> u32>,
+    seek: Option<extern "C" fn(*mut c_void, u64) -> bool>,
+    close: Option<extern "C" fn(*mut c_void)>,
     handle: *mut c_void,
     path: PathBuf,
     format: StreamFormat,
@@ -200,7 +210,7 @@ pub struct PluginInputDecoder<'a> {
     info: DecoderInfo,
 }
 
-impl<'a> PluginInputDecoder<'a> {
+impl PluginInputDecoder {
     /// Opens `path` through `table` and wraps the handle as a decoder.
     ///
     /// # Errors
@@ -209,7 +219,7 @@ impl<'a> PluginInputDecoder<'a> {
     /// `open`, `format` or `read`, [`AdapterError::NullInstance`] when
     /// `open` returns `NULL`, and [`AdapterError::InvalidFormat`] when
     /// the reported format is unusable.
-    pub fn new(table: &'a InputPlugin, path: &Path) -> Result<Self, AdapterError> {
+    pub fn new(table: &InputPlugin, path: &Path) -> Result<Self, AdapterError> {
         let open = table.open.ok_or(AdapterError::MissingFunction("open"))?;
         let format_fn = table
             .format
@@ -248,7 +258,9 @@ impl<'a> PluginInputDecoder<'a> {
         // runtime string) cannot be returned from `info()`; report the
         // generic plugin container/codec names instead.
         Ok(Self {
-            table,
+            read: table.read,
+            seek: table.seek,
+            close: table.close,
             handle,
             path: path.to_path_buf(),
             format,
@@ -262,23 +274,22 @@ impl<'a> PluginInputDecoder<'a> {
     }
 }
 
-impl Drop for PluginInputDecoder<'_> {
+impl Drop for PluginInputDecoder {
     fn drop(&mut self) {
         if !self.handle.is_null()
-            && let Some(close) = self.table.close
+            && let Some(close) = self.close
         {
             close(self.handle);
         }
     }
 }
 
-// SAFETY: the table is only ever read through its function pointers,
-// and the decoder is used from a single thread at a time; the owning
-// `PluginHost` keeps the library (and the table) alive for as long as
-// the decoder lives.
-unsafe impl Send for PluginInputDecoder<'_> {}
+// SAFETY: the decoder is used from a single thread at a time, and the
+// owning `PluginHost` keeps the library alive for as long as the
+// decoder lives.
+unsafe impl Send for PluginInputDecoder {}
 
-impl Decoder for PluginInputDecoder<'_> {
+impl Decoder for PluginInputDecoder {
     fn format(&self) -> StreamFormat {
         self.format
     }
@@ -288,7 +299,7 @@ impl Decoder for PluginInputDecoder<'_> {
     }
 
     fn read(&mut self, out: &mut [f32]) -> Result<usize, CodecError> {
-        let Some(read_fn) = self.table.read else {
+        let Some(read_fn) = self.read else {
             return Err(CodecError::Malformed {
                 path: self.path.clone(),
                 reason: "input plugin has no read function".to_owned(),
@@ -318,7 +329,7 @@ impl Decoder for PluginInputDecoder<'_> {
     }
 
     fn seek(&mut self, frame: u64, _mode: SeekMode) -> Result<u64, CodecError> {
-        let Some(seek_fn) = self.table.seek else {
+        let Some(seek_fn) = self.seek else {
             return Err(CodecError::Seek {
                 path: self.path.clone(),
                 reason: "input plugin does not support seeking".to_owned(),
@@ -344,23 +355,29 @@ impl Decoder for PluginInputDecoder<'_> {
 /// reported as 0 and errors surface through the host log, so
 /// `latency_frames()` returns `0` and `take_error()` returns `None`.
 #[derive(Debug)]
-pub struct PluginOutputSink<'a> {
-    table: &'a OutputPlugin,
+pub struct PluginOutputSink {
+    open: Option<extern "C" fn(OutputFormat, *const HostServices) -> *mut c_void>,
+    write: Option<extern "C" fn(*mut c_void, *const i16, u32)>,
+    flush: Option<extern "C" fn(*mut c_void)>,
+    close: Option<extern "C" fn(*mut c_void)>,
     handle: *mut c_void,
     thread: Option<JoinHandle<()>>,
     stop: Arc<AtomicBool>,
     description: String,
 }
 
-impl<'a> PluginOutputSink<'a> {
+impl PluginOutputSink {
     /// Wraps `table` as a sink; call [`OutputSink::open`] before
     /// [`OutputSink::start`].
-    pub fn new(table: &'a OutputPlugin) -> Self {
+    pub fn new(table: &OutputPlugin) -> Self {
         let name = read_str(table.header.name);
         let id = read_str(table.header.id);
         let description = if name.is_empty() { id } else { name };
         Self {
-            table,
+            open: table.open,
+            write: table.write,
+            flush: table.flush,
+            close: table.close,
             handle: std::ptr::null_mut(),
             thread: None,
             stop: Arc::new(AtomicBool::new(false)),
@@ -369,36 +386,36 @@ impl<'a> PluginOutputSink<'a> {
     }
 }
 
-impl Drop for PluginOutputSink<'_> {
+impl Drop for PluginOutputSink {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
         if !self.handle.is_null()
-            && let Some(close) = self.table.close
+            && let Some(close) = self.close
         {
             close(self.handle);
         }
     }
 }
 
-// SAFETY: the table is only ever read through its function pointers;
-// the handle is used by the pull thread only while it runs and is
-// closed in `stop`/`Drop` after the thread is joined; the owning
-// `PluginHost` keeps the library alive for as long as the sink lives.
-unsafe impl Send for PluginOutputSink<'_> {}
+// SAFETY: the handle is used by the pull thread only while it runs
+// and is closed in `stop`/`Drop` after the thread is joined; the
+// owning `PluginHost` keeps the library alive for as long as the sink
+// lives.
+unsafe impl Send for PluginOutputSink {}
 
-impl OutputSink for PluginOutputSink<'_> {
+impl OutputSink for PluginOutputSink {
     fn open(&mut self, config: SinkConfig) -> Result<(), OutputError> {
-        let Some(open_fn) = self.table.open else {
+        let Some(open_fn) = self.open else {
             return Err(OutputError::Stream(
                 "output plugin has no open function".to_owned(),
             ));
         };
         // Re-opening closes the previous handle first.
         if !self.handle.is_null() {
-            if let Some(close) = self.table.close {
+            if let Some(close) = self.close {
                 close(self.handle);
             }
             self.handle = std::ptr::null_mut();
@@ -430,7 +447,7 @@ impl OutputSink for PluginOutputSink<'_> {
         if self.handle.is_null() {
             return Err(OutputError::Stream("output plugin is not open".to_owned()));
         }
-        let Some(write_fn) = self.table.write else {
+        let Some(write_fn) = self.write else {
             return Err(OutputError::Stream(
                 "output plugin has no write function".to_owned(),
             ));
@@ -479,10 +496,10 @@ impl OutputSink for PluginOutputSink<'_> {
             let _ = thread.join();
         }
         if !self.handle.is_null() {
-            if let Some(flush) = self.table.flush {
+            if let Some(flush) = self.flush {
                 flush(self.handle);
             }
-            if let Some(close) = self.table.close {
+            if let Some(close) = self.close {
                 close(self.handle);
             }
             self.handle = std::ptr::null_mut();
@@ -581,13 +598,14 @@ extern "C" fn vis_draw_rect(
 /// the host-owned [`VisBuffer`], which the UI reads back through
 /// [`PluginVis::buffer`].
 #[derive(Debug)]
-pub struct PluginVis<'a> {
-    table: &'a VisPlugin,
+pub struct PluginVis {
+    render: Option<extern "C" fn(*mut c_void, *const f32, *const f32, *const HostServices)>,
+    destroy: Option<extern "C" fn(*mut c_void)>,
     instance: *mut c_void,
     buffer: RefCell<VisBuffer>,
 }
 
-impl<'a> PluginVis<'a> {
+impl PluginVis {
     /// Creates a plugin instance from `table` and wraps it.
     ///
     /// # Errors
@@ -595,7 +613,7 @@ impl<'a> PluginVis<'a> {
     /// Returns [`AdapterError::MissingFunction`] when the table has no
     /// `create`, and [`AdapterError::NullInstance`] when `create`
     /// returns `NULL`.
-    pub fn new(table: &'a VisPlugin) -> Result<Self, AdapterError> {
+    pub fn new(table: &VisPlugin) -> Result<Self, AdapterError> {
         let create = table
             .create
             .ok_or(AdapterError::MissingFunction("create"))?;
@@ -605,7 +623,8 @@ impl<'a> PluginVis<'a> {
             return Err(AdapterError::NullInstance);
         }
         Ok(Self {
-            table,
+            render: table.render,
+            destroy: table.destroy,
             instance,
             buffer: RefCell::new(VisBuffer {
                 width: 320,
@@ -618,7 +637,7 @@ impl<'a> PluginVis<'a> {
     /// Renders one frame through the plugin, drawing into the
     /// host-owned buffer.
     pub fn render(&self, spectrum: &[[f32; 576]; 2], waveform: &[[f32; 576]; 2]) {
-        let Some(render_fn) = self.table.render else {
+        let Some(render_fn) = self.render else {
             return;
         };
         let services = vis_services();
@@ -644,10 +663,10 @@ impl<'a> PluginVis<'a> {
     }
 }
 
-impl Drop for PluginVis<'_> {
+impl Drop for PluginVis {
     fn drop(&mut self) {
         if !self.instance.is_null()
-            && let Some(destroy) = self.table.destroy
+            && let Some(destroy) = self.destroy
         {
             destroy(self.instance);
         }

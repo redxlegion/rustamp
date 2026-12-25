@@ -5,11 +5,13 @@
 
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use wa_audio::NullSink;
 use wa_core::{Pan, PlaybackState, StreamFormat, Volume};
-use wa_player::Player;
+use wa_dsp::{EqualizerHandle, GainStageHandle};
+use wa_player::{Player, ReplayGainSettings, SymphoniaOpener};
 use wa_ui::{SkinLoadEvent, UiAction, UiApp, UiSettings};
 
 const TIMEOUT: Duration = Duration::from_secs(15);
@@ -22,8 +24,21 @@ fn fixture(name: &str) -> PathBuf {
 
 fn app() -> UiApp {
     let output = StreamFormat::new(48_000, 2).expect("valid format");
-    let player = Player::start(Box::new(NullSink::realtime()), output).expect("start player");
-    UiApp::new(player, UiSettings::default()).expect("create app")
+    let player = Player::start(
+        Box::new(NullSink::realtime()),
+        output,
+        Arc::new(SymphoniaOpener),
+        ReplayGainSettings {
+            enabled: false,
+            album: false,
+            preamp_db: 0.0,
+        },
+        GainStageHandle::new(),
+    )
+    .expect("start player");
+    let settings = UiSettings::default();
+    let eq_handle = EqualizerHandle::new(settings.eq.clamped());
+    UiApp::new(player, settings, eq_handle).expect("create app")
 }
 
 /// Builds a minimal classic skin zip with a red `main.bmp` and returns its

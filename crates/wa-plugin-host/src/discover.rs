@@ -31,6 +31,12 @@ impl Category {
         }
     }
 
+    /// The category's name, as used in listings: `input`, `output`,
+    /// `dsp`, `vis` or `general`.
+    pub fn name(self) -> &'static str {
+        self.dir_name()
+    }
+
     /// The subdirectory name under the plugin root.
     pub(crate) fn dir_name(self) -> &'static str {
         match self {

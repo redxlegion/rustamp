@@ -10,6 +10,9 @@ pub mod adapters;
 pub mod discover;
 #[allow(unsafe_code)]
 pub mod loader;
+#[allow(unsafe_code)]
+pub mod opener;
+#[allow(unsafe_code)]
 pub mod registry;
 
 pub use adapters::{
@@ -17,4 +20,5 @@ pub use adapters::{
 };
 pub use discover::{Category, DiscoveredPlugin, discover};
 pub use loader::HostError;
+pub use opener::PluginDecoderOpener;
 pub use registry::{LoadFailure, LoadedPlugin, PluginHost, SkippedPlugin, TableRef, allowed};

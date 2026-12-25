@@ -40,8 +40,7 @@ pub struct LoadedPlugin {
     /// Path to the library file.
     pub path: PathBuf,
     /// The validated table pointer into the loaded library.
-    #[allow(dead_code)]
-    pub(crate) table: TableRef,
+    pub table: TableRef,
 }
 
 /// A discovered plugin that was not loaded because the safe-mode
@@ -80,6 +79,26 @@ pub struct PluginHost {
     libraries: Vec<libloading::Library>,
     skipped: Vec<SkippedPlugin>,
     errors: Vec<LoadFailure>,
+}
+
+// SAFETY: the host's tables are read-only data (function pointers and
+// header strings) validated at load, and the host keeps the libraries
+// alive for its whole lifetime, so sharing the host across threads
+// only ever reads immutable plugin data.
+unsafe impl Send for PluginHost {}
+unsafe impl Sync for PluginHost {}
+
+#[cfg(test)]
+impl PluginHost {
+    /// Builds a host from already-loaded plugins, for tests.
+    pub(crate) fn from_plugins(plugins: Vec<LoadedPlugin>) -> Self {
+        Self {
+            plugins,
+            libraries: Vec::new(),
+            skipped: Vec::new(),
+            errors: Vec::new(),
+        }
+    }
 }
 
 impl PluginHost {

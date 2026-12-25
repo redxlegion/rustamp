@@ -16,9 +16,11 @@ wa-core = { workspace = true }
 wa-config = { workspace = true }
 wa-audio = { workspace = true }
 wa-codec = { workspace = true }
+wa-dsp = { workspace = true }
 wa-output-cpal = { workspace = true }
 wa-playlist = { workspace = true }
 wa-player = { workspace = true }
+wa-plugin-host = { workspace = true }
 wa-skin = { workspace = true }
 wa-ui = { workspace = true }
 wa-library = { workspace = true }

@@ -5,12 +5,14 @@
 //! device: the ring keeps the audio flowing.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use wa_audio::NullSink;
 use wa_core::{PlaybackState, PlayerCommand, PlayerEvent, StreamFormat};
+use wa_dsp::GainStageHandle;
 use wa_player::PlayerEventKind;
-use wa_player::{Player, PlayerRequest};
+use wa_player::{Player, PlayerRequest, ReplayGainSettings, SymphoniaOpener};
 
 fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -32,7 +34,18 @@ fn wait_until(what: &str, mut condition: impl FnMut() -> bool) {
 #[test]
 fn a_stalled_ui_thread_does_not_starve_playback() {
     let output = StreamFormat::new(48_000, 2).expect("valid format");
-    let player = Player::start(Box::new(NullSink::realtime()), output).expect("start player");
+    let player = Player::start(
+        Box::new(NullSink::realtime()),
+        output,
+        Arc::new(SymphoniaOpener),
+        ReplayGainSettings {
+            enabled: false,
+            album: false,
+            preamp_db: 0.0,
+        },
+        GainStageHandle::new(),
+    )
+    .expect("start player");
     player
         .send(PlayerRequest::AddTracks {
             paths: vec![fixture("chirp_44100_stereo.wav")],

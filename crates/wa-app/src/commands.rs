@@ -1,19 +1,26 @@
 //! Command implementations.
 
-use crate::cli::{Cli, Command, ConfigAction, LibraryAction, PlaylistAction};
+use crate::cli::{Cli, Command, ConfigAction, LibraryAction, PlaylistAction, PluginsAction};
 use crate::logging;
 use anyhow::{Context, bail};
 use crossbeam_channel::{RecvTimeoutError, Sender};
 use std::io::BufRead;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use wa_audio::{NullSink, OutputSink};
 use wa_codec::SeekMode;
 use wa_core::time::format_mmss;
 use wa_core::{Pan, PlaybackState, PlayerCommand, PlayerEvent, StreamFormat, Volume};
+use wa_dsp::{DspChain, DspStage, Equalizer, EqualizerHandle, GainStage, GainStageHandle};
 use wa_output_cpal::{CpalSink, DeviceSelector};
-use wa_player::{Player, PlayerEventKind, PlayerRequest, PlayerStatus, RepeatMode};
+use wa_player::{
+    Player, PlayerEventKind, PlayerRequest, PlayerStatus, RepeatMode, ReplayGainSettings,
+};
 use wa_playlist::Playlist;
+use wa_plugin_host::{
+    Category, PluginDecoderOpener, PluginDspStage, PluginHost, PluginOutputSink, PluginVis,
+};
 use wa_ui::{
     HostOptions, PlaylistRow, UiAction, UiApp, UiModel, UiSettings, host, render_snapshot,
 };
@@ -59,7 +66,7 @@ pub fn run(cli: &Cli) -> anyhow::Result<()> {
         },
         Command::Doctor => doctor(&paths, &config_path, &loaded),
         Command::Probe { path, seek } => probe(path, *seek)?,
-        Command::Devices => devices()?,
+        Command::Devices => devices(config)?,
         Command::Play {
             paths,
             null,
@@ -67,17 +74,25 @@ pub fn run(cli: &Cli) -> anyhow::Result<()> {
             volume,
             max_seconds,
             stdin,
-        } => play(PlayArgs {
-            paths: paths.clone(),
-            null: *null,
-            device: device.clone(),
-            volume: *volume,
-            max_seconds: *max_seconds,
-            stdin: *stdin,
-        })?,
+        } => play(
+            PlayArgs {
+                paths: paths.clone(),
+                null: *null,
+                device: device.clone(),
+                volume: *volume,
+                max_seconds: *max_seconds,
+                stdin: *stdin,
+            },
+            config,
+        )?,
         Command::Playlist { action } => match action {
             PlaylistAction::Show { path } => playlist_show(path)?,
             PlaylistAction::Create { output, paths } => playlist_create(output, paths)?,
+        },
+        Command::Plugins { action } => match action {
+            PluginsAction::List => {
+                plugins_list(config);
+            }
         },
         Command::Library { action } => match action {
             LibraryAction::Scan { folders, db } => library_scan(&paths, folders, db.as_deref())?,
@@ -195,11 +210,21 @@ fn probe(path: &Path, seek: Option<u64>) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Lists the available output devices.
-fn devices() -> anyhow::Result<()> {
+/// Discovers and loads the plugins under the data directory.
+fn load_plugin_host(config: &wa_config::Config) -> PluginHost {
+    let root = wa_config::Paths::discover().map_or_else(
+        |_| PathBuf::from("plugins"),
+        |paths| paths.data_dir().join("plugins"),
+    );
+    PluginHost::load_all(&root, &config.plugins)
+}
+
+/// Lists the available output devices and loaded plugin outputs.
+fn devices(config: &wa_config::Config) -> anyhow::Result<()> {
+    let host = load_plugin_host(config);
     let devices = wa_output_cpal::list_devices().context("cannot list audio devices")?;
 
-    if devices.is_empty() {
+    if devices.is_empty() && host.by_category(Category::Output).is_empty() {
         println!("no audio output devices are available");
         return Ok(());
     }
@@ -210,7 +235,42 @@ fn devices() -> anyhow::Result<()> {
         println!("    {}", device.name);
     }
 
+    for plugin in host.by_category(Category::Output) {
+        println!("plugin:{}", plugin.id);
+        println!("    {}", plugin.name);
+    }
+
     Ok(())
+}
+
+/// Discovers and loads plugins, printing their category, id, name and
+/// status.
+fn plugins_list(config: &wa_config::Config) {
+    let host = load_plugin_host(config);
+    for plugin in host.plugins() {
+        println!(
+            "{} {} {} (loaded)",
+            plugin.category.name(),
+            plugin.id,
+            plugin.name
+        );
+    }
+    for skipped in host.skipped() {
+        println!(
+            "{} {} (skipped: {})",
+            skipped.category.name(),
+            skipped.id,
+            skipped.reason
+        );
+    }
+    for error in host.errors() {
+        println!(
+            "{} {} (error: {})",
+            error.category.name(),
+            error.path.display(),
+            error.error
+        );
+    }
 }
 
 /// Arguments of the `play` command.
@@ -224,9 +284,28 @@ struct PlayArgs {
 }
 
 /// Plays files and prints what happens.
-fn play(args: PlayArgs) -> anyhow::Result<()> {
-    let (sink, output) = build_output(args.null, args.device.as_deref())?;
-    let player = Player::start(sink, output).context("cannot start the player")?;
+fn play(args: PlayArgs, config: &wa_config::Config) -> anyhow::Result<()> {
+    let host = load_plugin_host(config);
+    let (sink, output) = build_output(args.null, args.device.as_deref(), config, Some(&host))?;
+    let gain = GainStageHandle::new();
+    let mut stages: Vec<Box<dyn DspStage>> =
+        vec![
+            Box::new(GainStage::new(&gain, config.playback.replay_gain_preamp_db))
+                as Box<dyn DspStage>,
+        ];
+    stages.extend(plugin_dsp_stages(&host));
+    let chain = DspChain::new(stages);
+    let player = Player::start(
+        sink,
+        output,
+        Arc::new(PluginDecoderOpener::new(host)),
+        replay_gain_settings(config),
+        gain,
+    )
+    .context("cannot start the player")?;
+    player
+        .set_processor(Some(Box::new(chain)))
+        .context("cannot install the DSP chain")?;
 
     player
         .send(PlayerRequest::AddTracks { paths: args.paths })
@@ -302,10 +381,24 @@ fn play(args: PlayArgs) -> anyhow::Result<()> {
 }
 
 /// Builds the output backend and the format the engine should produce.
+///
+/// When `plugins.output` names a loaded output plugin, the sink is a
+/// [`PluginOutputSink`] at 44.1 kHz stereo; otherwise the built-in
+/// cpal sink (or the null sink) is used.
 fn build_output(
     null: bool,
     device: Option<&str>,
+    config: &wa_config::Config,
+    host: Option<&PluginHost>,
 ) -> anyhow::Result<(Box<dyn OutputSink>, StreamFormat)> {
+    if let Some(host) = host
+        && let Some(id) = &config.plugins.output
+        && let Some(plugin) = host.find(Category::Output, id)
+        && let Some(table) = plugin.table.as_output()
+    {
+        let output = StreamFormat::new(44_100, 2).context("invalid plugin output format")?;
+        return Ok((Box::new(PluginOutputSink::new(table)), output));
+    }
     if null {
         let output = StreamFormat::new(48_000, 2).context("invalid null output format")?;
         return Ok((Box::new(NullSink::realtime()), output));
@@ -320,6 +413,29 @@ fn build_output(
         .context("the device reports an unusable format")?;
 
     Ok((Box::new(CpalSink::new(selector)), output))
+}
+
+/// Builds the DSP stages of every loaded DSP plugin, in discovery
+/// order.
+fn plugin_dsp_stages(host: &PluginHost) -> Vec<Box<dyn DspStage>> {
+    let mut stages = Vec::new();
+    for plugin in host.by_category(Category::Dsp) {
+        if let Some(table) = plugin.table.as_dsp()
+            && let Ok(stage) = PluginDspStage::new(table)
+        {
+            stages.push(Box::new(stage) as Box<dyn DspStage>);
+        }
+    }
+    stages
+}
+
+/// The replay-gain settings of `config.playback`, for a player.
+fn replay_gain_settings(config: &wa_config::Config) -> ReplayGainSettings {
+    ReplayGainSettings {
+        enabled: config.playback.replay_gain,
+        album: config.playback.replay_gain_album,
+        preamp_db: config.playback.replay_gain_preamp_db,
+    }
 }
 
 /// Starts the desktop interface, or renders a snapshot when `--snapshot` is given.
@@ -346,16 +462,49 @@ fn ui(
         return Ok(());
     }
 
-    let (sink, output) = build_output(null, None)?;
-    let player = Player::start(sink, output).context("cannot start the player")?;
+    let host = load_plugin_host(config);
+    let (sink, output) = build_output(null, None, config, Some(&host))?;
+    let gain = GainStageHandle::new();
     let settings = UiSettings {
         scale,
         skin: config.ui.skin.clone(),
         always_on_top: config.ui.always_on_top,
         ..UiSettings::default()
     };
+    let eq_handle = EqualizerHandle::new(settings.eq.clamped());
+    let mut stages: Vec<Box<dyn DspStage>> =
+        vec![
+            Box::new(GainStage::new(&gain, config.playback.replay_gain_preamp_db))
+                as Box<dyn DspStage>,
+        ];
+    stages.extend(plugin_dsp_stages(&host));
+    stages.push(Box::new(Equalizer::new(&eq_handle)) as Box<dyn DspStage>);
+    let chain = DspChain::new(stages);
+    let mut vis_plugin = None;
+    for plugin in host.by_category(Category::Vis) {
+        if let Some(table) = plugin.table.as_vis()
+            && let Ok(vis) = PluginVis::new(table)
+        {
+            vis_plugin = Some(vis);
+            break;
+        }
+    }
+    let player = Player::start(
+        sink,
+        output,
+        Arc::new(PluginDecoderOpener::new(host)),
+        replay_gain_settings(config),
+        gain,
+    )
+    .context("cannot start the player")?;
+    player
+        .set_processor(Some(Box::new(chain)))
+        .context("cannot install the DSP chain")?;
     let always_on_top = settings.always_on_top;
-    let mut app = UiApp::new(player, settings).context("cannot create the interface")?;
+    let mut app = UiApp::new(player, settings, eq_handle).context("cannot create the interface")?;
+    if let Some(vis) = vis_plugin {
+        app.set_vis_plugin(vis);
+    }
     if !paths.is_empty() {
         app.handle_action(UiAction::AddPaths(paths.to_vec()))
             .context("cannot open the input files")?;

@@ -5,6 +5,7 @@
 //! tap. It never blocks the audio path: every interaction is a non-blocking send or a
 //! snapshot read, and the analyser runs on the caller's thread.
 
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -13,9 +14,10 @@ use wa_skin::load_file;
 
 use wa_audio::VisualizationTap;
 use wa_core::{Pan, PlaybackState, PlayerCommand, PlayerEvent, Volume};
-use wa_dsp::{Equalizer, EqualizerHandle, EqualizerSettings, SpectrumAnalyser};
+use wa_dsp::{EqualizerHandle, EqualizerSettings, SpectrumAnalyser};
 use wa_player::{Player, PlayerError, PlayerEventKind, PlayerRequest, PlayerStatus, RepeatMode};
 use wa_playlist::Playlist;
+use wa_plugin_host::PluginVis;
 
 use crate::active::ActiveSkin;
 use crate::error::UiError;
@@ -103,21 +105,26 @@ pub struct UiApp {
     /// Skins loaded on worker threads, for `poll_skin_loads`. A queue, so
     /// several in-flight loads each deliver their result in order.
     pending_skin: Arc<Mutex<Vec<SkinLoadResult>>>,
+    /// The vis plugin to render the visualization window through,
+    /// installed by the caller; `None` means the built-in bars.
+    vis_plugin: RefCell<Option<PluginVis>>,
 }
 
 impl UiApp {
-    /// Creates the application state for `player`, installing the equalizer and
-    /// taking the visualisation tap.
+    /// Creates the application state for `player`, taking the
+    /// visualisation tap. The DSP chain (gain, plugin DSP stages and
+    /// the equalizer) is installed by the caller before this is
+    /// called; `eq_handle` is the shared handle the equalizer stage
+    /// reads from.
     ///
     /// # Errors
     ///
     /// Returns an error when the player rejects the processor installation.
-    pub fn new(player: Player, settings: UiSettings) -> Result<Self, UiError> {
-        let eq_handle = EqualizerHandle::new(settings.eq.clamped());
-        player
-            .set_processor(Some(Box::new(Equalizer::new(&eq_handle))))
-            .map_err(|err| UiError::Player(err.to_string()))?;
-
+    pub fn new(
+        player: Player,
+        settings: UiSettings,
+        eq_handle: EqualizerHandle,
+    ) -> Result<Self, UiError> {
         let mut model = UiModel::new(player.status());
         model.bands = vec![0.0; BAND_COUNT];
         model.eq = settings.eq.clamped();
@@ -133,6 +140,7 @@ impl UiApp {
             model,
             playlist: Playlist::new(),
             eq_handle,
+            vis_plugin: RefCell::new(None),
             analyser,
             tap,
             title_scroll_accum: 0.0,
@@ -150,6 +158,12 @@ impl UiApp {
     /// Replaces the active skin, e.g. after a synchronous initial load.
     pub fn set_active_skin(&mut self, skin: ActiveSkin) {
         self.active_skin = Arc::new(skin);
+    }
+
+    /// Stores a vis plugin for the visualization window to render
+    /// through instead of the built-in bars.
+    pub fn set_vis_plugin(&self, plugin: PluginVis) {
+        *self.vis_plugin.borrow_mut() = Some(plugin);
     }
 
     /// Requests `path` be loaded on a worker thread. The result is picked

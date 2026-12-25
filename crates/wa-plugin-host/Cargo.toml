@@ -13,6 +13,7 @@ wa-core = { workspace = true }
 wa-codec = { workspace = true }
 wa-audio = { workspace = true }
 wa-dsp = { workspace = true }
+wa-player = { workspace = true }
 wa-config = { workspace = true }
 libloading = { workspace = true }
 thiserror = { workspace = true }
