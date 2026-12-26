@@ -1,6 +1,6 @@
 [package]
 name = "wa-app"
-description = "winamp-rs application entry point"
+description = "Rust reimplementation of the Winamp desktop player"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,7 +8,7 @@ license.workspace = true
 publish.workspace = true
 
 [[bin]]
-name = "winamp-rs"
+name = "rustamp"
 path = "src/main.rs"
 
 [dependencies]

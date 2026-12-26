@@ -8,17 +8,17 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 fn app(dir: &Path) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_winamp-rs"));
+    let mut command = Command::new(env!("CARGO_BIN_EXE_rustamp"));
     command
-        .env("WINAMP_RS_CONFIG_DIR", dir.join("config"))
-        .env("WINAMP_RS_DATA_DIR", dir.join("data"))
-        .env("WINAMP_RS_CACHE_DIR", dir.join("cache"))
-        .env_remove("WINAMP_RS_LOG");
+        .env("RUSTAMP_CONFIG_DIR", dir.join("config"))
+        .env("RUSTAMP_DATA_DIR", dir.join("data"))
+        .env("RUSTAMP_CACHE_DIR", dir.join("cache"))
+        .env_remove("RUSTAMP_LOG");
     command
 }
 
 fn run(dir: &Path, args: &[&str]) -> Output {
-    app(dir).args(args).output().expect("run winamp-rs")
+    app(dir).args(args).output().expect("run rustamp")
 }
 
 fn stdout(output: &Output) -> String {
@@ -48,7 +48,7 @@ fn version_command_prints_the_package_version() {
     assert!(output.status.success(), "{}", stderr(&output));
     assert_eq!(
         stdout(&output).trim(),
-        format!("winamp-rs {}", env!("CARGO_PKG_VERSION"))
+        format!("rustamp {}", env!("CARGO_PKG_VERSION"))
     );
 }
 

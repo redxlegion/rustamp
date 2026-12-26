@@ -1,6 +1,6 @@
 [package]
 name = "wa-ui"
-description = "Desktop interface for winamp-rs: canvas, software rasteriser and classic windows"
+description = "Desktop interface for rustamp: canvas, software rasteriser and classic windows"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

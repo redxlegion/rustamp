@@ -1,6 +1,6 @@
 [package]
 name = "wa-codec"
-description = "Decoder abstraction and symphonia-backed decoders for winamp-rs"
+description = "Decoder abstraction and symphonia-backed decoders for rustamp"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

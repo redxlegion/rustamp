@@ -1,4 +1,4 @@
-//! Audio engine for winamp-rs.
+//! Audio engine for rustamp.
 //!
 //! The engine owns the decode loop, the resampler, the mixer and the position clock
 //! ([ADR-0003](../../../docs/architecture/adr/0003-audio-pipeline-ownership.md)):

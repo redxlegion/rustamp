@@ -165,7 +165,7 @@ pub fn run(cli: &Cli) -> anyhow::Result<()> {
 
 /// Prints the application name and version.
 fn print_version() {
-    println!("winamp-rs {}", env!("CARGO_PKG_VERSION"));
+    println!("rustamp {}", env!("CARGO_PKG_VERSION"));
 }
 
 /// Prints environment, configuration and runtime status.
@@ -178,7 +178,7 @@ fn doctor(paths: &wa_config::Paths, config_path: &Path, loaded: &wa_config::Load
     let config = loaded.file.config();
     let unknown = loaded.file.unknown_keys();
 
-    println!("winamp-rs {}", env!("CARGO_PKG_VERSION"));
+    println!("rustamp {}", env!("CARGO_PKG_VERSION"));
     println!("config file: {} ({source})", config_path.display());
     println!("config warnings: {}", loaded.warnings.len());
     println!("unknown config keys: {}", unknown.len());
@@ -568,7 +568,7 @@ fn ui(
             Ok(skin) => app.set_active_skin(wa_ui::ActiveSkin::from_skin(skin)),
             Err(err) => {
                 eprintln!(
-                    "winamp-rs: embedded default skin failed to load ({err}); using the built-in skin"
+                    "rustamp: embedded default skin failed to load ({err}); using the built-in skin"
                 );
             }
         }
@@ -640,7 +640,7 @@ fn render_snapshot_from_files(
             Ok(skin) => wa_ui::ActiveSkin::from_skin(skin),
             Err(err) => {
                 eprintln!(
-                    "winamp-rs: cannot load skin {} ({err}); rendering with the built-in skin",
+                    "rustamp: cannot load skin {} ({err}); rendering with the built-in skin",
                     path.display()
                 );
                 wa_ui::ActiveSkin::builtin()

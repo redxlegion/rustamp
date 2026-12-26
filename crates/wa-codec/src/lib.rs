@@ -1,4 +1,4 @@
-//! Decoder abstraction for winamp-rs.
+//! Decoder abstraction for rustamp.
 //!
 //! This crate owns the boundary between the audio engine and concrete decoders: the
 //! [`Decoder`] trait, an error taxonomy that always names the offending file, and the

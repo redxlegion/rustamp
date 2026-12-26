@@ -1,6 +1,6 @@
 [package]
 name = "wa-playlist"
-description = "Playlist model, operations and file formats for winamp-rs"
+description = "Playlist model, operations and file formats for rustamp"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

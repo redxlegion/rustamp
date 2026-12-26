@@ -1,12 +1,12 @@
-# English strings for the winamp-rs interface.
+# English strings for the rustamp interface.
 #
 # The key of an entry is the snake_case name of its `StringId` variant; see
 # `wa_ui::strings::StringId::key` for the full mapping. A `{name}` placeholder is
 # replaced with the value the interface passes for that name.
 
-app_title = "WINAMP-RS"
+app_title = "RUSTAMP"
 
-window_title_main = "winamp-rs"
+window_title_main = "rustamp"
 window_title_equalizer = "Equalizer"
 window_title_playlist = "Playlist"
 window_title_visualization = "Spectrum"
@@ -32,5 +32,5 @@ transport_next = ">|"
 transport_eject = "^"
 
 error_window_create = "cannot create {window} window: {error}"
-error_skin_load = "winamp-rs: failed to load skin {path}: {error}; using the built-in skin"
-error_skin_load_file = "winamp-rs: failed to load skin {path}: {error}"
+error_skin_load = "rustamp: failed to load skin {path}: {error}; using the built-in skin"
+error_skin_load_file = "rustamp: failed to load skin {path}: {error}"

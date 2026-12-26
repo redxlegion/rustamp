@@ -106,7 +106,7 @@ impl UiModel {
             .as_ref()
             .and_then(|path| path.file_name())
             .map_or_else(
-                || "winamp-rs".to_owned(),
+                || "rustamp".to_owned(),
                 |name| name.to_string_lossy().into_owned(),
             )
     }

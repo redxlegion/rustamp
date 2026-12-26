@@ -1,6 +1,6 @@
 [package]
 name = "wa-net"
-description = "HTTP media sources for streaming playback in winamp-rs"
+description = "HTTP media sources for streaming playback in rustamp"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

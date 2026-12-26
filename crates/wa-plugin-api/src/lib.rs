@@ -1,4 +1,4 @@
-//! Versioned C ABI for winamp-rs plugins.
+//! Versioned C ABI for rustamp plugins.
 //!
 //! `wa-plugin-api` defines the `#[repr(C)]` tables for the five plugin
 //! categories — input, output, DSP, vis and general — plus the

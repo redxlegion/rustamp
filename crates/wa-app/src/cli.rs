@@ -5,11 +5,11 @@ use std::path::PathBuf;
 
 /// Rust reimplementation of the Winamp desktop player.
 #[derive(Debug, Parser)]
-#[command(name = "winamp-rs", version, about, long_about = None)]
+#[command(name = "rustamp", version, about, long_about = None)]
 pub struct Cli {
     /// Override the log level (`trace`, `debug`, `info`, `warn`, `error`).
     ///
-    /// Takes precedence over `WINAMP_RS_LOG` and the configured level.
+    /// Takes precedence over `RUSTAMP_LOG` and the configured level.
     #[arg(long, global = true, value_name = "LEVEL")]
     pub log_level: Option<String>,
 
@@ -291,19 +291,24 @@ pub enum PlaylistAction {
 #[cfg(test)]
 mod tests {
     use super::{Cli, Command, ConfigAction, LibraryAction, PlaylistAction};
-    use clap::Parser;
+    use clap::{CommandFactory, Parser};
+
+    #[test]
+    fn the_program_is_called_rustamp() {
+        assert_eq!(Cli::command().get_name(), "rustamp");
+    }
 
     #[test]
     fn global_options_may_precede_the_subcommand() {
         let cli =
-            Cli::try_parse_from(["winamp-rs", "--log-level", "debug", "doctor"]).expect("parse");
+            Cli::try_parse_from(["rustamp", "--log-level", "debug", "doctor"]).expect("parse");
         assert_eq!(cli.log_level.as_deref(), Some("debug"));
         assert!(matches!(cli.command, Command::Doctor));
     }
 
     #[test]
     fn global_options_may_follow_the_subcommand() {
-        let cli = Cli::try_parse_from(["winamp-rs", "config", "show", "--config", "/tmp/c.toml"])
+        let cli = Cli::try_parse_from(["rustamp", "config", "show", "--config", "/tmp/c.toml"])
             .expect("parse");
         assert_eq!(
             cli.config.as_deref(),
@@ -320,7 +325,7 @@ mod tests {
     #[test]
     fn ui_accepts_a_skin_path() {
         let cli =
-            Cli::try_parse_from(["winamp-rs", "ui", "--skin", "/tmp/theme.wsz"]).expect("parse");
+            Cli::try_parse_from(["rustamp", "ui", "--skin", "/tmp/theme.wsz"]).expect("parse");
         assert!(matches!(
             cli.command,
             Command::Ui {
@@ -332,22 +337,22 @@ mod tests {
 
     #[test]
     fn ui_skin_defaults_to_none() {
-        let cli = Cli::try_parse_from(["winamp-rs", "ui"]).expect("parse");
+        let cli = Cli::try_parse_from(["rustamp", "ui"]).expect("parse");
         assert!(matches!(cli.command, Command::Ui { skin: None, .. }));
     }
 
     #[test]
     fn play_requires_at_least_one_path() {
-        assert!(Cli::try_parse_from(["winamp-rs", "play"]).is_err());
+        assert!(Cli::try_parse_from(["rustamp", "play"]).is_err());
 
-        let cli = Cli::try_parse_from(["winamp-rs", "play", "a.flac", "--null"]).expect("parse");
+        let cli = Cli::try_parse_from(["rustamp", "play", "a.flac", "--null"]).expect("parse");
         assert!(matches!(cli.command, Command::Play { null: true, .. }));
     }
 
     #[test]
     fn probe_accepts_an_optional_seek_target() {
         let cli =
-            Cli::try_parse_from(["winamp-rs", "probe", "a.flac", "--seek", "1000"]).expect("parse");
+            Cli::try_parse_from(["rustamp", "probe", "a.flac", "--seek", "1000"]).expect("parse");
         assert!(matches!(
             cli.command,
             Command::Probe {
@@ -359,8 +364,7 @@ mod tests {
 
     #[test]
     fn playlist_subcommands_parse() {
-        let cli =
-            Cli::try_parse_from(["winamp-rs", "playlist", "show", "list.m3u"]).expect("parse");
+        let cli = Cli::try_parse_from(["rustamp", "playlist", "show", "list.m3u"]).expect("parse");
         assert!(matches!(
             cli.command,
             Command::Playlist {
@@ -368,7 +372,7 @@ mod tests {
             }
         ));
 
-        let cli = Cli::try_parse_from(["winamp-rs", "playlist", "create", "out.m3u", "a.flac"])
+        let cli = Cli::try_parse_from(["rustamp", "playlist", "create", "out.m3u", "a.flac"])
             .expect("parse");
         assert!(matches!(
             cli.command,
@@ -380,15 +384,9 @@ mod tests {
 
     #[test]
     fn library_subcommands_parse() {
-        let cli = Cli::try_parse_from([
-            "winamp-rs",
-            "library",
-            "scan",
-            "/music",
-            "--db",
-            "/tmp/l.db",
-        ])
-        .expect("parse");
+        let cli =
+            Cli::try_parse_from(["rustamp", "library", "scan", "/music", "--db", "/tmp/l.db"])
+                .expect("parse");
         assert!(matches!(
             cli.command,
             Command::Library {
@@ -396,7 +394,7 @@ mod tests {
             }
         ));
 
-        let cli = Cli::try_parse_from(["winamp-rs", "library", "search", "blue", "--limit", "5"])
+        let cli = Cli::try_parse_from(["rustamp", "library", "search", "blue", "--limit", "5"])
             .expect("parse");
         assert!(matches!(
             cli.command,
@@ -409,7 +407,7 @@ mod tests {
     #[test]
     fn config_import_parses() {
         let cli = Cli::try_parse_from([
-            "winamp-rs",
+            "rustamp",
             "config",
             "import-winamp",
             "winamp.ini",
@@ -426,7 +424,7 @@ mod tests {
 
     #[test]
     fn missing_subcommand_is_a_usage_error() {
-        let err = Cli::try_parse_from(["winamp-rs"]).expect_err("must fail");
+        let err = Cli::try_parse_from(["rustamp"]).expect_err("must fail");
         assert_eq!(
             err.kind(),
             clap::error::ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand
@@ -436,7 +434,7 @@ mod tests {
 
     #[test]
     fn unknown_subcommand_is_a_usage_error() {
-        let err = Cli::try_parse_from(["winamp-rs", "frobnicate"]).expect_err("must fail");
+        let err = Cli::try_parse_from(["rustamp", "frobnicate"]).expect_err("must fail");
         assert_eq!(err.kind(), clap::error::ErrorKind::InvalidSubcommand);
         assert_eq!(err.exit_code(), 2);
     }
@@ -444,7 +442,7 @@ mod tests {
     #[test]
     fn help_and_version_exit_successfully() {
         for flag in ["--help", "--version"] {
-            let err = Cli::try_parse_from(["winamp-rs", flag]).expect_err("must fail");
+            let err = Cli::try_parse_from(["rustamp", flag]).expect_err("must fail");
             assert_eq!(err.exit_code(), 0, "{flag}");
         }
     }

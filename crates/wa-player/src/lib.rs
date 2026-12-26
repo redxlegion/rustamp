@@ -689,7 +689,7 @@ impl Coordinator {
             Ok(loudness) => loudness,
             Err(err) => {
                 eprintln!(
-                    "winamp-rs: loudness scan failed for {}: {err}",
+                    "rustamp: loudness scan failed for {}: {err}",
                     path.display()
                 );
                 None

@@ -1,6 +1,6 @@
 [package]
 name = "wa-output-cpal"
-description = "cpal-backed audio output for winamp-rs"
+description = "cpal-backed audio output for rustamp"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

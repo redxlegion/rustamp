@@ -1,4 +1,4 @@
-//! Desktop interface for winamp-rs.
+//! Desktop interface for rustamp.
 //!
 //! The interface is a retained model rendered through the [`Canvas`] trait. This crate
 //! ships the CPU rasteriser that ADR-0008 specifies as the software backend; it is used

@@ -5,11 +5,11 @@ use std::path::{Path, PathBuf};
 use thiserror::Error;
 
 /// Environment variable that overrides the configuration directory.
-pub const ENV_CONFIG_DIR: &str = "WINAMP_RS_CONFIG_DIR";
+pub const ENV_CONFIG_DIR: &str = "RUSTAMP_CONFIG_DIR";
 /// Environment variable that overrides the data directory.
-pub const ENV_DATA_DIR: &str = "WINAMP_RS_DATA_DIR";
+pub const ENV_DATA_DIR: &str = "RUSTAMP_DATA_DIR";
 /// Environment variable that overrides the cache directory.
-pub const ENV_CACHE_DIR: &str = "WINAMP_RS_CACHE_DIR";
+pub const ENV_CACHE_DIR: &str = "RUSTAMP_CACHE_DIR";
 
 /// Failure to determine where configuration and data belong.
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -56,7 +56,7 @@ impl Paths {
     where
         F: Fn(&str) -> Option<OsString>,
     {
-        let project = directories::ProjectDirs::from("dev", "winamp-rs", "winamp-rs");
+        let project = directories::ProjectDirs::from("dev", "rustamp", "rustamp");
 
         let pick = |key: &str, fallback: Option<&Path>| -> Option<PathBuf> {
             env(key)
@@ -133,6 +133,21 @@ mod tests {
     use std::collections::HashMap;
     use std::ffi::OsString;
     use std::path::PathBuf;
+
+    #[test]
+    fn the_environment_overrides_are_renamed() {
+        assert_eq!(ENV_CONFIG_DIR, "RUSTAMP_CONFIG_DIR");
+        assert_eq!(ENV_DATA_DIR, "RUSTAMP_DATA_DIR");
+        assert_eq!(ENV_CACHE_DIR, "RUSTAMP_CACHE_DIR");
+    }
+
+    #[test]
+    fn the_platform_directories_belong_to_rustamp() {
+        let env: HashMap<&str, &str> = HashMap::new();
+        let paths = Paths::discover_with(|key| env.get(key).map(OsString::from)).expect("paths");
+        assert!(paths.config_dir().to_string_lossy().contains("rustamp"));
+        assert!(paths.data_dir().to_string_lossy().contains("rustamp"));
+    }
 
     #[test]
     fn derived_paths_hang_off_the_three_directories() {

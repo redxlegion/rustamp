@@ -469,7 +469,7 @@ impl Host {
         }
         if self.backend == Backend::Gpu {
             self.backend = Backend::Software;
-            eprintln!("winamp-rs: GPU rendering failed; falling back to software");
+            eprintln!("rustamp: GPU rendering failed; falling back to software");
         }
 
         let mut canvas = SoftwareCanvas::new(width.get(), height.get());
@@ -526,7 +526,7 @@ impl Host {
         let mut canvas = match GpuCanvas::new(&state.window, context, (width.get(), height.get())) {
             Ok(canvas) => canvas,
             Err(err) => {
-                eprintln!("winamp-rs: cannot create GPU canvas: {err}");
+                eprintln!("rustamp: cannot create GPU canvas: {err}");
                 return false;
             }
         };
@@ -899,7 +899,7 @@ impl Host {
 impl ApplicationHandler for Host {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if let Err(err) = self.create_windows(event_loop) {
-            eprintln!("winamp-rs: {err}");
+            eprintln!("rustamp: {err}");
             event_loop.exit();
         }
     }

@@ -1,6 +1,6 @@
 [package]
 name = "wa-library"
-description = "SQLite-backed media library for winamp-rs"
+description = "SQLite-backed media library for rustamp"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
