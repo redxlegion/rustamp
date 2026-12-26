@@ -12,6 +12,9 @@ ignore = []
 [licenses]
 version = 2
 confidence-threshold = 0.93
+# The project is private and unlicensed (see packaging/NOTICE.md), so the local
+# crates are unpublished and carry no licence to check.
+private = { ignore = true }
 allow = [
     "MIT",
     "Apache-2.0",
@@ -19,6 +22,10 @@ allow = [
     "BSD-1-Clause",
     "BSD-2-Clause",
     "BSD-3-Clause",
+    # The Mozilla CDLA, used by webpki-roots.
+    "CDLA-Permissive-2.0",
+    # The bzip2 licence, used by libbz2-rs-sys. It is not an SPDX identifier.
+    "bzip2-1.0.6",
     "ISC",
     "Unicode-3.0",
     "Zlib",

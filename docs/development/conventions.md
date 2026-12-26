@@ -98,7 +98,11 @@ global allocator that aborts the process on any allocation made while an asserti
 active, so the real-time path is proved allocation-free over the shipped code: the
 callback body of `wa-output-cpal` and the ring pull that feeds it.
 
-Policy checks: `deny.toml` (licences, advisories, duplicate versions, unknown sources). The dependency-policy and MSRV CI jobs block the merge; neither has run on a remote yet, so the declared MSRV and the dependency policy are unverified; see `docs/project-status.md`.
+Policy checks: `deny.toml` (licences, advisories, duplicate versions, unknown sources). The dependency-policy and MSRV CI jobs block the merge; neither has run on a remote yet, so the declared MSRV is unverified; the dependency policy itself is checked locally with `cargo deny --locked check`; see `docs/project-status.md`.
+
+The licence policy is part of `deny.toml`. The project is private and unlicensed
+(`packaging/NOTICE.md`), so the local crates are unpublished and are exempt from the
+licence check; the allow list covers the third-party licences the build may carry.
 
 ## Documentation policy
 
