@@ -4204,6 +4204,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "wa-icon"
+version = "0.1.0"
+dependencies = [
+ "png",
+ "tempfile",
+]
+
+[[package]]
 name = "wa-library"
 version = "0.1.0"
 dependencies = [
