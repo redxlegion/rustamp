@@ -220,11 +220,20 @@ pub fn read_artwork(path: &Path) -> Result<Vec<Artwork>, MetadataError> {
 /// artwork and the `REPLAYGAIN_*` items are left untouched. A file without a tag block
 /// gets one.
 ///
+/// The patch is applied to the file's primary tag; a file that carries a second tag
+/// type (an MP3 with both ID3v2 and APEv2, say) keeps its old values there.
+///
 /// # Errors
 ///
 /// Returns an error when the file cannot be opened, cannot be parsed, or its tag
 /// block cannot be written.
 pub fn write_tags(path: &Path, tags: &Tags) -> Result<(), MetadataError> {
+    // A file that cannot be opened is an I/O error, not a parse error.
+    File::open(path).map_err(|source| MetadataError::Io {
+        path: path.to_path_buf(),
+        source,
+    })?;
+
     let mut tagged = lofty::probe::Probe::open(path)
         .and_then(lofty::probe::Probe::read)
         .map_err(|err| MetadataError::Parse {

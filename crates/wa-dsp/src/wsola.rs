@@ -31,9 +31,13 @@ pub enum WsolaError {
 
 /// A WSOLA time-stretch stage.
 ///
-/// Buffers are owned by the stage; `process` performs no allocation once
-/// constructed. Output is held back by `WINDOW` frames so the first windows
-/// can accumulate before draining.
+/// The stage runs on the decode thread, so it may allocate while a window is
+/// searched; the real-time callback never touches it. Output is held back by
+/// `WINDOW` frames so the first windows can accumulate before draining.
+///
+/// The last input window shorter than `WINDOW` frames is dropped when the
+/// stream ends, so a track loses up to `WINDOW - 1` input frames (~23 ms at
+/// 44.1 kHz) of its tail.
 #[derive(Debug)]
 pub struct WsolaStage {
     speed: f32,

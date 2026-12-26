@@ -185,15 +185,16 @@ impl Strings {
     /// The locale is normalised: the case is ignored and a region suffix is dropped, so
     /// `DE`, `de` and `de-DE` all select German. A locale that is not embedded falls
     /// back to English, and a file at `data_dir/locales/<locale>.toml` overrides the
-    /// embedded entries for that locale. Keys the file does not define keep their
-    /// English text.
+    /// embedded entries for that locale. Keys the file does not define keep the text
+    /// of the embedded table for that locale. A malformed file is reported and
+    /// ignored.
     #[must_use]
     pub fn load(locale: &str, data_dir: &Path) -> Self {
         let id = normalise_locale(locale);
         let mut table = embedded(&id).table.clone();
         let path = data_dir.join("locales").join(format!("{id}.toml"));
         if let Ok(text) = std::fs::read_to_string(&path) {
-            for (key, value) in parse_toml(&text) {
+            for (key, value) in parse_locale_file(&text, &path) {
                 table.insert(key, value);
             }
         }
@@ -282,6 +283,26 @@ fn english_value(id: StringId) -> &'static str {
 }
 
 /// Parses a locale file into the strings it defines.
+///
+/// A malformed file is reported and yields no strings, so the embedded table
+/// stays in place.
+fn parse_locale_file(text: &str, path: &Path) -> BTreeMap<StringId, String> {
+    match toml::from_str::<BTreeMap<String, String>>(text) {
+        Ok(raw) => raw
+            .into_iter()
+            .filter_map(|(key, value)| StringId::from_key(&key).map(|id| (id, value)))
+            .collect(),
+        Err(err) => {
+            eprintln!(
+                "winamp-rs: the locale file {} is malformed: {err}",
+                path.display()
+            );
+            BTreeMap::new()
+        }
+    }
+}
+
+/// Parses an embedded table into the strings it defines.
 fn parse_toml(text: &str) -> BTreeMap<StringId, String> {
     let raw: BTreeMap<String, String> = toml::from_str(text).unwrap_or_default();
     raw.into_iter()

@@ -520,7 +520,6 @@ fn ui(
         scale,
         skin: config.ui.skin.clone(),
         always_on_top: config.ui.always_on_top,
-        locale,
         eq: EqualizerSettings::default(),
     };
     let eq_handle = EqualizerHandle::new(settings.eq.clamped());

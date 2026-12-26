@@ -60,8 +60,8 @@ fn writing_a_title_keeps_the_other_tags() {
 
     let after = read_tags(&path).expect("read");
     assert_eq!(after.title.as_deref(), Some("Patched Title"));
-    assert_eq!(after.artists, before.artists, "the artists changed");
-    assert_eq!(after.album, before.album, "the album changed");
+    assert_eq!(after.artists, before.artists, "the artists must not change");
+    assert_eq!(after.album, before.album, "the album must not change");
     assert_eq!(after.album_artist, before.album_artist);
     assert_eq!(after.genres, before.genres);
     assert_eq!(after.year, before.year);
@@ -72,8 +72,65 @@ fn writing_a_title_keeps_the_other_tags() {
     assert_eq!(after.comment, before.comment);
     assert_eq!(after.composer, before.composer);
     assert_eq!(after.isrc, before.isrc);
-    assert_eq!(after.extra, before.extra, "unmodelled items changed");
+    assert_eq!(
+        after.extra, before.extra,
+        "unmodelled items must not change"
+    );
     assert_eq!(after.replay_gain, before.replay_gain);
+}
+
+#[test]
+fn writing_keeps_the_replay_gain_items() {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let path = copy_into(directory.path(), "tagged_44100_stereo.flac");
+
+    // Write the replay-gain items with lofty: the metadata layer never
+    // writes them, so they are the interesting case.
+    write_replay_gain(&path);
+
+    let before = read_tags(&path).expect("read");
+    assert_eq!(before.replay_gain.track_gain_db, Some(-3.5));
+    assert_eq!(before.replay_gain.track_peak, Some(0.9));
+
+    let written = Tags {
+        title: Some("Patched Title".to_owned()),
+        ..Tags::default()
+    };
+    write_tags(&path, &written).expect("write");
+
+    let after = read_tags(&path).expect("read");
+    assert_eq!(
+        after.replay_gain, before.replay_gain,
+        "the replay gain changed"
+    );
+    assert_eq!(after.replay_gain.track_gain_db, Some(-3.5));
+    assert_eq!(after.replay_gain.track_peak, Some(0.9));
+}
+
+/// Writes `REPLAYGAIN_*` items into `path` with lofty.
+fn write_replay_gain(path: &Path) {
+    use lofty::file::{AudioFile, TaggedFileExt};
+    use lofty::tag::{ItemKey, Tag};
+
+    let mut tagged = lofty::probe::Probe::open(path)
+        .and_then(lofty::probe::Probe::read)
+        .expect("read the fixture");
+    let tag_type = tagged.primary_tag_type();
+    if tagged.tag(tag_type).is_none() {
+        tagged.insert_tag(Tag::new(tag_type));
+    }
+    let tag = tagged.tag_mut(tag_type).expect("the tag was inserted");
+    tag.insert_text(ItemKey::ReplayGainTrackGain, "-3.5 dB".to_owned());
+    tag.insert_text(ItemKey::ReplayGainTrackPeak, "0.9".to_owned());
+
+    let mut file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path)
+        .expect("open the fixture");
+    tagged
+        .save_to(&mut file, lofty::config::WriteOptions::default())
+        .expect("write the fixture");
 }
 
 #[test]

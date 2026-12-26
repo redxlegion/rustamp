@@ -511,8 +511,10 @@ struct Coordinator {
     loudness_cache: HashMap<(PathBuf, u64, SystemTime), Loudness>,
     /// Playback speed applied to every track the coordinator starts.
     speed: f32,
-    /// Crossfade window in frames; `0` disables crossfading.
+    /// Crossfade window in output frames; `0` disables crossfading.
     fade_frames: usize,
+    /// Sample rate of the output stream.
+    output_rate: u32,
     /// Whether the current track has already been faded into.
     fade_issued: bool,
     /// The track a pending crossfade will promote, when one is in flight.
@@ -1013,7 +1015,14 @@ impl Coordinator {
         let Some(duration) = self.duration_frames else {
             return;
         };
-        if self.engine.position_frames() < duration.saturating_sub(self.fade_frames as u64) {
+        // The fade window counts output frames, so the position and the
+        // length of the track are compared in the output domain too.
+        let scale = f64::from(self.output_rate) / f64::from(self.current_rate);
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let position = (self.engine.position_frames() as f64 * scale) as u64;
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let length = (duration as f64 * scale) as u64;
+        if position < length.saturating_sub(self.fade_frames as u64) {
             return;
         }
         // Resolve the next track the way `start_next` would.
@@ -1067,6 +1076,16 @@ impl Coordinator {
                 if let Some(target) = self.fade_target.take() {
                     if let Some(track) = self.current_id {
                         self.emit_core(PlayerEvent::TrackEnded { track });
+                    }
+                    if target.index.is_none() {
+                        // The track came from the play queue: it is playing
+                        // now, so it leaves the queue.
+                        if self.queue.front() == Some(&target.path) {
+                            self.queue.pop_front();
+                            self.emit(PlayerEventKind::QueueChanged {
+                                length: self.queue.len(),
+                            });
+                        }
                     }
                     self.current = target.index;
                     self.current_id = Some(target.id);
@@ -1204,6 +1223,7 @@ fn coordinate(
         status,
         speed,
         fade_frames,
+        output_rate: output.sample_rate(),
         fade_issued: false,
         fade_target: None,
     };

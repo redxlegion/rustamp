@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use reqwest::StatusCode;
 use reqwest::blocking::{Client, Response};
-use reqwest::header::{ACCEPT_RANGES, CONTENT_RANGE, RANGE};
+use reqwest::header::{CONTENT_RANGE, RANGE};
 use symphonia::core::io::MediaSource;
 use thiserror::Error;
 
@@ -73,6 +73,8 @@ pub struct HttpSource {
     buffer: Vec<u8>,
     /// The live response currently being read.
     response: Option<Response>,
+    /// Reconnect attempts spent on this stream.
+    attempts: u32,
 }
 
 impl std::fmt::Debug for HttpSource {
@@ -103,6 +105,7 @@ impl HttpSource {
             received: 0,
             buffer: Vec::new(),
             response: None,
+            attempts: 0,
         })
     }
 
@@ -121,14 +124,13 @@ impl HttpSource {
     /// A dropped connection is retried with an exponential backoff. Returns
     /// `false` when the stream ended cleanly.
     fn fill(&mut self) -> io::Result<bool> {
-        let mut attempt = 0;
         loop {
             match self.fetch() {
                 Ok(ended) => return Ok(!ended),
-                Err(err) if attempt < MAX_ATTEMPTS && is_retryable(&err) => {
-                    attempt += 1;
+                Err(err) if self.attempts < MAX_ATTEMPTS && is_retryable(&err) => {
+                    self.attempts += 1;
                     self.response = None;
-                    std::thread::sleep(backoff(attempt));
+                    std::thread::sleep(backoff(self.attempts));
                 }
                 Err(err) => return Err(err),
             }
@@ -155,12 +157,16 @@ impl HttpSource {
 
         let mut request = self.client.get(&self.url);
         if self.kind.is_seekable() {
-            let end = match self.kind {
-                StreamKind::Seekable { length } => (self.position + CHUNK_BYTES as u64)
-                    .min(length)
-                    .saturating_sub(1),
-                StreamKind::Live => self.position,
+            let StreamKind::Seekable { length } = self.kind else {
+                unreachable!("the kind is seekable here")
             };
+            if self.position >= length {
+                // The whole file was read: the stream ended.
+                return Ok(true);
+            }
+            let end = (self.position + CHUNK_BYTES as u64)
+                .min(length)
+                .saturating_sub(1);
             request = request.header(RANGE, format!("bytes={}-{end}", self.position));
         } else if self.received > 0 {
             // Resume a dropped live stream where it stopped.
@@ -176,6 +182,14 @@ impl HttpSource {
         }
 
         if self.kind.is_seekable() {
+            if status != StatusCode::PARTIAL_CONTENT {
+                // The server stopped honouring the range request: the body
+                // it sent would restart the file.
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "the server ignored the range request",
+                ));
+            }
             let mut chunk = Vec::new();
             response.read_to_end(&mut chunk)?;
             if chunk.is_empty() {
@@ -278,20 +292,15 @@ fn probe_with(client: &Client, url: &str) -> Result<StreamKind, HttpError> {
     }
 
     if status == StatusCode::PARTIAL_CONTENT {
+        // The server honoured the range request: the file can be seeked.
         if let Some(length) = total_length(response.headers()) {
             return Ok(StreamKind::Seekable { length });
         }
         return Ok(StreamKind::Live);
     }
 
-    let accepts_ranges = response
-        .headers()
-        .get(ACCEPT_RANGES)
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|value| value.eq_ignore_ascii_case("bytes"));
-    if accepts_ranges && let Some(length) = response.content_length() {
-        return Ok(StreamKind::Seekable { length });
-    }
+    // The server answered the range request with the whole body: it does
+    // not honour ranges, whatever its headers say, so the stream is live.
     Ok(StreamKind::Live)
 }
 

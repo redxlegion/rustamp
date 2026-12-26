@@ -334,8 +334,9 @@ impl Engine {
     /// Starts fading from the current source into a new one.
     ///
     /// The incoming source plays at the current session's speed. When
-    /// crossfading is disabled, or the incoming source has no known length
-    /// or is shorter than the fade window, the current source plays out.
+    /// crossfading is disabled, the incoming source replaces the current
+    /// one. When the incoming source has no known length or is shorter than
+    /// the fade window, the current source plays out.
     ///
     /// # Errors
     ///
@@ -651,8 +652,18 @@ impl DecodeThread {
 
         // A fade only starts when the next track's length is known and at
         // least the fade window; otherwise the current track plays out.
-        let frames = decoder.format().frames();
-        if frames.is_none_or(|frames| frames < self.config.fade_frames as u64) {
+        // The fade window counts output frames, so the length of the track
+        // is compared in the output domain too.
+        let format = decoder.format();
+        let frames = format.frames();
+        let Some(frames) = frames else {
+            return;
+        };
+        let output_rate = u128::from(self.config.output.sample_rate());
+        let source_rate = u128::from(format.sample_rate());
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let length = (u128::from(frames) * output_rate / source_rate) as u64;
+        if length < self.config.fade_frames as u64 {
             return;
         }
 
@@ -699,6 +710,9 @@ impl DecodeThread {
     /// at the output-frame position mapped back through `position_scale`
     /// and the ring is flushed; on exhaustion playback stops.
     fn recover_device(&mut self, reason: String) {
+        // The position is captured before the sink is restarted: the fresh
+        // callback resets the frame counter of the epoch it sees.
+        let position = self.shared.position_frames();
         let _ = self.sink.stop();
         self.producer = None;
 
@@ -706,7 +720,7 @@ impl DecodeThread {
             let backoff = Duration::from_millis(100_u64 << attempt).min(Duration::from_secs(2));
             std::thread::sleep(backoff);
             if self.start_sink().is_ok() {
-                self.resync_session();
+                self.resync_session(position);
                 self.emit(EngineEvent::DeviceRecovered { reason });
                 return;
             }
@@ -721,18 +735,17 @@ impl DecodeThread {
         self.shared.active.store(false, Ordering::Release);
     }
 
-    /// Re-opens the current session at the source-frame position mapped
-    /// from the device's consumed output frames, and flushes the ring.
+    /// Re-opens the current session at `position`, the source-frame position
+    /// the device had consumed, and flushes the ring.
     ///
     /// A crossfade in flight is cancelled: recovery re-opens the current
     /// session only.
-    fn resync_session(&mut self) {
+    fn resync_session(&mut self, position: u64) {
         self.next_session = None;
         self.fade_progress = 0;
         let Some(session) = self.session.as_mut() else {
             return;
         };
-        let position = self.shared.position_frames();
         // A source that cannot be seeked (a live stream) keeps playing from
         // where it is; the audio the device lost is lost either way.
         match session.seek(position) {
@@ -875,14 +888,18 @@ impl DecodeThread {
 
                 if in_written > mixed {
                     // The outgoing track ended: the incoming continues alone.
-                    // Its remaining frames keep the ramp gain of the last
-                    // mixed frame, so nothing is dropped.
-                    let t = (self.fade_progress as f32 / fade_frames as f32).min(1.0);
-                    let in_gain = (std::f32::consts::FRAC_PI_2 * t).sin();
+                    // Its gain ramps from the value the fade had reached up
+                    // to full level, so the hand-over does not step.
+                    let start = (std::f32::consts::FRAC_PI_2
+                        * (self.fade_progress as f32 / fade_frames as f32))
+                        .sin();
+                    let count = (in_written - mixed) as f32;
                     for frame in mixed..in_written {
+                        let step = (frame - mixed + 1) as f32 / count;
+                        let gain = start + (1.0 - start) * step;
                         for channel in 0..channels {
                             let index = frame * channels + channel;
-                            self.chunk[index] = self.next_chunk[index] * in_gain;
+                            self.chunk[index] = self.next_chunk[index] * gain;
                         }
                     }
                     self.promote_next();
@@ -891,13 +908,18 @@ impl DecodeThread {
                 }
                 if out_written > mixed {
                     // The incoming track ended early: the outgoing fades out
-                    // alone and plays out.
-                    let t = (self.fade_progress as f32 / fade_frames as f32).min(1.0);
-                    let out_gain = (std::f32::consts::FRAC_PI_2 * t).cos();
+                    // alone and plays out. Its gain ramps down to silence, so
+                    // the track does not stop at a reduced level.
+                    let start = (std::f32::consts::FRAC_PI_2
+                        * (self.fade_progress as f32 / fade_frames as f32))
+                        .cos();
+                    let count = (out_written - mixed) as f32;
                     for frame in mixed..out_written {
+                        let step = (frame - mixed + 1) as f32 / count;
+                        let gain = start * (1.0 - step);
                         for channel in 0..channels {
                             let index = frame * channels + channel;
-                            self.chunk[index] *= out_gain;
+                            self.chunk[index] *= gain;
                         }
                     }
                     self.next_session = None;
@@ -936,7 +958,9 @@ impl DecodeThread {
             consumer,
             shared: Arc::clone(&self.shared),
             channels: self.config.output.channels(),
-            seen_epoch: 0,
+            // The fresh ring starts in the current epoch, so its first fill
+            // does not reset the frame counter.
+            seen_epoch: self.shared.epoch.load(Ordering::Acquire),
         };
         self.sink
             .start(Box::new(source))

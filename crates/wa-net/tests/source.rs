@@ -5,7 +5,7 @@
 
 #![allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::Path;
 use std::thread::JoinHandle;
@@ -28,6 +28,9 @@ enum Mode {
     NoRange,
     /// Sends a prefix and drops the connection, then resumes on reconnect.
     Drop,
+    /// Advertises `Accept-Ranges` but answers every range request with the
+    /// whole body.
+    IgnoresRanges,
     /// Answers every request with an error status.
     Status(u16),
 }
@@ -125,6 +128,13 @@ fn serve(mut stream: TcpStream, body: &[u8], mode: Mode) {
             let _ = write!(
                 stream,
                 "HTTP/1.1 200 OK\r\nContent-Length: {total}\r\nConnection: close\r\n\r\n"
+            );
+            let _ = stream.write_all(body);
+        }
+        Mode::IgnoresRanges => {
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nAccept-Ranges: bytes\r\nContent-Length: {total}\r\nConnection: close\r\n\r\n"
             );
             let _ = stream.write_all(body);
         }
@@ -239,6 +249,21 @@ fn a_range_server_is_seekable_and_decodes() {
 }
 
 #[test]
+fn reading_past_the_end_of_a_file_reports_the_end() {
+    let body = fixture_bytes();
+    let server = TestServer::start(body.clone(), Mode::Range);
+
+    let mut source = HttpSource::open(&server.url).expect("open");
+    let mut bytes = Vec::new();
+    source.read_to_end(&mut bytes).expect("read");
+    assert_eq!(bytes, body);
+
+    // Reading past the end reports the end of the stream, not an error.
+    let mut extra = [0_u8; 16];
+    assert_eq!(source.read(&mut extra).expect("read"), 0);
+}
+
+#[test]
 fn a_server_without_ranges_is_live_and_cannot_seek() {
     let body = fixture_bytes();
     let server = TestServer::start(body.clone(), Mode::NoRange);
@@ -266,6 +291,21 @@ fn a_dropped_connection_is_reconnected() {
     let source = HttpSource::open(&server.url).expect("open");
     let bytes = read_all(source);
     assert_eq!(bytes, body, "the stream was not resumed after the drop");
+}
+
+#[test]
+fn a_server_that_ignores_ranges_is_live() {
+    let body = fixture_bytes();
+    let server = TestServer::start(body.clone(), Mode::IgnoresRanges);
+
+    // The server advertises `Accept-Ranges` but answers a range request
+    // with the whole body: the stream cannot be seeked.
+    assert_eq!(probe(&server.url).expect("probe"), StreamKind::Live);
+
+    let source = HttpSource::open(&server.url).expect("open");
+    assert!(!source.kind().is_seekable());
+    let bytes = read_all(source);
+    assert_eq!(bytes, body);
 }
 
 #[test]
