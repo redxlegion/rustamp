@@ -93,7 +93,7 @@ Approved direct dependencies (additions require justification and an ADR note):
 | Networking | `reqwest` (blocking, rustls-tls) |
 | Testing | `tempfile`, `proptest`, `insta`, `criterion`, `assert_no_alloc`, `cargo-fuzz` |
 
-Policy checks: `deny.toml` (licences, advisories, duplicate versions, unknown sources). The dependency-policy and MSRV CI jobs are non-blocking until the dependency set stabilises; see `docs/project-status.md`.
+Policy checks: `deny.toml` (licences, advisories, duplicate versions, unknown sources). The dependency-policy and MSRV CI jobs block the merge; neither has run on a remote yet, so the declared MSRV and the dependency policy are unverified; see `docs/project-status.md`.
 
 ## Documentation policy
 

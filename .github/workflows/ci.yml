@@ -26,33 +26,131 @@ jobs:
       - name: Install audio headers (Linux)
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libasound2-dev pkg-config
+      # cargo fmt runs rustfmt, not cargo, so it takes no --locked.
       - name: Format
         run: cargo fmt --all -- --check
       - name: Clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Check
-        run: cargo check --workspace --all-targets
+        run: cargo check --workspace --all-targets --locked
       - name: Test
-        run: cargo test --workspace
+        run: cargo test --workspace --locked
 
   msrv:
     name: MSRV (1.89)
     runs-on: ubuntu-latest
-    # Non-blocking until the dependency graph is proven against the declared MSRV.
-    continue-on-error: true
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.89.0
       - uses: Swatinem/rust-cache@v2
-      - run: cargo check --workspace --all-targets
+      - run: cargo check --workspace --all-targets --locked
 
   deny:
     name: Dependency policy
     runs-on: ubuntu-latest
-    # Non-blocking until the dependency set stabilises.
-    continue-on-error: true
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - uses: taiki-e/install-action@cargo-deny
-      - run: cargo deny check
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny
+      - run: cargo deny check --locked
+
+  bench:
+    name: Benchmarks
+    runs-on: ubuntu-latest
+    # The benchmarks do not exist until Task 10, so this job only reports until
+    # then. Task 10 removes this line to make a regression past the threshold a
+    # failure.
+    continue-on-error: true
+    permissions:
+      contents: read
+      # The stored baseline comes from the last successful run on main.
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      # cargo-criterion is installed for its reports; the gate itself runs
+      # `cargo bench` directly, because cargo-criterion refuses baselines.
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-criterion
+      # The baseline is the criterion baseline named "ci". It is stored as an
+      # artifact of the last successful run on main and restored here, so this
+      # run compares against main rather than against itself.
+      - name: Restore the stored baseline
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          run_id="$(gh run list --workflow ci.yml --branch main --status success --limit 1 --json databaseId --jq '.[0].databaseId' || true)"
+          if [ -z "$run_id" ]; then
+            echo "No successful main run to take a baseline from; this run establishes it."
+            exit 0
+          fi
+          gh run download "$run_id" --name bench-baseline --dir target/criterion \
+            || echo "That run stored no baseline; this run establishes it."
+      - name: Benchmarks
+        run: |
+          set -euo pipefail
+          cargo bench --workspace --locked -- --save-baseline ci | tee bench.log
+      # criterion compares the run against the restored baseline and prints the
+      # change; a change past the threshold fails the job.
+      - name: Regression gate (10 %)
+        run: |
+          set -euo pipefail
+          awk -v threshold=10 '
+            /change:/ {
+              if (match($0, /[+-]?[0-9]+\.?[0-9]*%/)) {
+                value = substr($0, RSTART, RLENGTH)
+                gsub(/[^0-9.+-]/, "", value)
+                if (value + 0 > threshold) {
+                  print "regression past " threshold "%: " $0
+                  failed = 1
+                }
+              }
+            }
+            END { exit failed }
+          ' bench.log
+      - name: Store the baseline
+        uses: actions/upload-artifact@v4
+        with:
+          name: bench-baseline
+          path: target/criterion/*/*/ci
+          if-no-files-found: ignore
+
+  fuzz:
+    name: Fuzzing
+    runs-on: ubuntu-latest
+    # The fuzz targets do not exist until Task 9, so this job only reports until
+    # then. Task 9 removes this line to make a crash a failure.
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      # cargo-fuzz needs a nightly compiler; the +nightly in the fuzz command
+      # overrides the stable toolchain the repository pins.
+      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: llvm-tools-preview
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-fuzz
+      # The targets are the sources in fuzz/fuzz_targets/; each one is fuzzed
+      # over the seed corpus checked in beside it.
+      - name: Fuzz (60000 runs per target)
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          targets=(fuzz/fuzz_targets/*.rs)
+          if [ ${#targets[@]} -eq 0 ]; then
+            echo "No fuzz targets in fuzz/fuzz_targets/ yet; there is nothing to fuzz."
+            exit 0
+          fi
+          for target in "${targets[@]}"; do
+            name="$(basename "$target" .rs)"
+            echo "::group::cargo fuzz run $name"
+            cargo +nightly fuzz run "$name" -- -runs=60000
+            echo "::endgroup::"
+          done

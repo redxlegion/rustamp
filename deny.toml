@@ -1,6 +1,5 @@
 # cargo-deny policy. Run with: cargo deny check
-# The CI job for this policy is non-blocking until the dependency set stabilises
-# (see docs/project-status.md).
+# The CI job for this policy blocks the merge (see docs/project-status.md).
 
 [graph]
 all-features = false

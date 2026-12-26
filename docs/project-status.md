@@ -192,7 +192,7 @@ Smaller decisions (no ADR): `clap` for arguments; `rtrb` for the ring; `crossbea
 - **Remote playlists** are deferred to M8; only single-stream URLs play today.
 - **Matroska declares no length**, so the player cannot show a duration or fade into such a track.
 - **Library-backed playlist persistence** is not implemented: playlists stay file-based (ADR-0009).
-- **CI has not run on a remote** — the workflow exists but no remote repository is configured. The MSRV and `cargo deny` jobs remain non-blocking until proven.
+- **CI has not run on a remote** — the workflow exists but no remote repository is configured. The MSRV and `cargo deny` jobs now block the merge, so the declared MSRV (1.89) and the dependency policy are unverified until the first run. The benchmark and fuzzing jobs are advisory until their targets exist.
 - **Linux CI needs audio headers** (`libasound2-dev`, `pkg-config`) for cpal's ALSA backend; the workflow must install them before the Linux job can build `wa-output-cpal`.
 - **Legal:** private, clean-room project; publishing requires legal review and renaming (ADR-0001).
 - **Modern skins:** full fidelity blocked by the Maki VM (ADR-0011). **Legacy plugins:** no binary-compatibility promise (ADR-0007). **Codec gaps:** Opus and WavPack are deferred (ADR-0017), tracker modules need a decision in M8. **NDE library data** is not importable.
