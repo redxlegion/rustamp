@@ -5,7 +5,11 @@ use std::path::PathBuf;
 
 /// Rust reimplementation of the Winamp desktop player.
 #[derive(Debug, Parser)]
-#[command(name = "rustamp", version, about, long_about = None)]
+#[command(
+    name = "rustamp",
+    version,
+    about = "Rust reimplementation of the Winamp desktop player.\n\nRunning `rustamp` without a command opens the desktop window."
+)]
 pub struct Cli {
     /// Override the log level (`trace`, `debug`, `info`, `warn`, `error`).
     ///
@@ -21,9 +25,9 @@ pub struct Cli {
     #[arg(long, global = true, value_name = "PATH")]
     pub config: Option<PathBuf>,
 
-    /// The command to run.
+    /// The command to run. Omit it to open the desktop interface.
     #[command(subcommand)]
-    pub command: Command,
+    pub command: Option<Command>,
 }
 
 /// Top-level commands.
@@ -303,7 +307,7 @@ mod tests {
         let cli =
             Cli::try_parse_from(["rustamp", "--log-level", "debug", "doctor"]).expect("parse");
         assert_eq!(cli.log_level.as_deref(), Some("debug"));
-        assert!(matches!(cli.command, Command::Doctor));
+        assert!(matches!(cli.command, Some(Command::Doctor)));
     }
 
     #[test]
@@ -316,9 +320,9 @@ mod tests {
         );
         assert!(matches!(
             cli.command,
-            Command::Config {
+            Some(Command::Config {
                 action: ConfigAction::Show
-            }
+            })
         ));
     }
 
@@ -328,17 +332,17 @@ mod tests {
             Cli::try_parse_from(["rustamp", "ui", "--skin", "/tmp/theme.wsz"]).expect("parse");
         assert!(matches!(
             cli.command,
-            Command::Ui {
+            Some(Command::Ui {
                 skin: Some(path),
                 ..
-            } if path == std::path::Path::new("/tmp/theme.wsz")
+            }) if path == std::path::Path::new("/tmp/theme.wsz")
         ));
     }
 
     #[test]
     fn ui_skin_defaults_to_none() {
         let cli = Cli::try_parse_from(["rustamp", "ui"]).expect("parse");
-        assert!(matches!(cli.command, Command::Ui { skin: None, .. }));
+        assert!(matches!(cli.command, Some(Command::Ui { skin: None, .. })));
     }
 
     #[test]
@@ -346,7 +350,10 @@ mod tests {
         assert!(Cli::try_parse_from(["rustamp", "play"]).is_err());
 
         let cli = Cli::try_parse_from(["rustamp", "play", "a.flac", "--null"]).expect("parse");
-        assert!(matches!(cli.command, Command::Play { null: true, .. }));
+        assert!(matches!(
+            cli.command,
+            Some(Command::Play { null: true, .. })
+        ));
     }
 
     #[test]
@@ -355,10 +362,10 @@ mod tests {
             Cli::try_parse_from(["rustamp", "probe", "a.flac", "--seek", "1000"]).expect("parse");
         assert!(matches!(
             cli.command,
-            Command::Probe {
+            Some(Command::Probe {
                 seek: Some(1_000),
                 ..
-            }
+            })
         ));
     }
 
@@ -367,18 +374,18 @@ mod tests {
         let cli = Cli::try_parse_from(["rustamp", "playlist", "show", "list.m3u"]).expect("parse");
         assert!(matches!(
             cli.command,
-            Command::Playlist {
+            Some(Command::Playlist {
                 action: PlaylistAction::Show { .. }
-            }
+            })
         ));
 
         let cli = Cli::try_parse_from(["rustamp", "playlist", "create", "out.m3u", "a.flac"])
             .expect("parse");
         assert!(matches!(
             cli.command,
-            Command::Playlist {
+            Some(Command::Playlist {
                 action: PlaylistAction::Create { .. }
-            }
+            })
         ));
     }
 
@@ -389,18 +396,18 @@ mod tests {
                 .expect("parse");
         assert!(matches!(
             cli.command,
-            Command::Library {
+            Some(Command::Library {
                 action: LibraryAction::Scan { .. }
-            }
+            })
         ));
 
         let cli = Cli::try_parse_from(["rustamp", "library", "search", "blue", "--limit", "5"])
             .expect("parse");
         assert!(matches!(
             cli.command,
-            Command::Library {
+            Some(Command::Library {
                 action: LibraryAction::Search { limit: 5, .. }
-            }
+            })
         ));
     }
 
@@ -416,20 +423,31 @@ mod tests {
         .expect("parse");
         assert!(matches!(
             cli.command,
-            Command::Config {
+            Some(Command::Config {
                 action: ConfigAction::ImportWinamp { write: true, .. }
-            }
+            })
         ));
     }
 
     #[test]
-    fn missing_subcommand_is_a_usage_error() {
-        let err = Cli::try_parse_from(["rustamp"]).expect_err("must fail");
-        assert_eq!(
-            err.kind(),
-            clap::error::ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand
-        );
-        assert_eq!(err.exit_code(), 2);
+    fn no_subcommand_parses() {
+        let cli = Cli::try_parse_from(["rustamp"]).expect("parse");
+        assert!(cli.command.is_none());
+    }
+
+    #[test]
+    fn ui_subcommand_parses() {
+        let cli = Cli::try_parse_from(["rustamp", "ui"]).expect("parse");
+        assert!(matches!(
+            cli.command,
+            Some(Command::Ui {
+                null: false,
+                scale: None,
+                snapshot: None,
+                skin: None,
+                ..
+            })
+        ));
     }
 
     #[test]

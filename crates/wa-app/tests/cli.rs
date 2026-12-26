@@ -188,15 +188,6 @@ fn unknown_subcommand_exits_with_the_usage_code() {
 }
 
 #[test]
-fn missing_subcommand_exits_with_the_usage_code() {
-    let dir = tempfile::tempdir().expect("temp dir");
-
-    let output = run(dir.path(), &[]);
-
-    assert_eq!(output.status.code(), Some(2));
-}
-
-#[test]
 fn invalid_log_level_fails_with_a_diagnostic() {
     let dir = tempfile::tempdir().expect("temp dir");
 

@@ -56,8 +56,9 @@ pub fn run(cli: &Cli) -> anyhow::Result<()> {
     }
 
     match &cli.command {
-        Command::Version => print_version(),
-        Command::Config { action } => match action {
+        None => ui(&[], false, None, None, None, config)?,
+        Some(Command::Version) => print_version(),
+        Some(Command::Config { action }) => match action {
             ConfigAction::Path => println!("{}", config_path.display()),
             ConfigAction::Show => {
                 let text = loaded
@@ -70,17 +71,17 @@ pub fn run(cli: &Cli) -> anyhow::Result<()> {
                 import_winamp(&config_path, &loaded, path, *write)?;
             }
         },
-        Command::Doctor => doctor(&paths, &config_path, &loaded),
-        Command::Probe { path, seek } => probe(path, *seek)?,
-        Command::Devices => devices(config)?,
-        Command::Play {
+        Some(Command::Doctor) => doctor(&paths, &config_path, &loaded),
+        Some(Command::Probe { path, seek }) => probe(path, *seek)?,
+        Some(Command::Devices) => devices(config)?,
+        Some(Command::Play {
             paths,
             null,
             device,
             volume,
             max_seconds,
             stdin,
-        } => play(
+        }) => play(
             PlayArgs {
                 paths: paths.clone(),
                 null: *null,
@@ -91,11 +92,11 @@ pub fn run(cli: &Cli) -> anyhow::Result<()> {
             },
             config,
         )?,
-        Command::Playlist { action } => match action {
+        Some(Command::Playlist { action }) => match action {
             PlaylistAction::Show { path } => playlist_show(path)?,
             PlaylistAction::Create { output, paths } => playlist_create(output, paths)?,
         },
-        Command::Tag { action } => match action {
+        Some(Command::Tag { action }) => match action {
             TagAction::Get { path } => tag_get(path)?,
             TagAction::Set {
                 path,
@@ -132,25 +133,25 @@ pub fn run(cli: &Cli) -> anyhow::Result<()> {
                 },
             )?,
         },
-        Command::Plugins { action } => match action {
+        Some(Command::Plugins { action }) => match action {
             PluginsAction::List => {
                 plugins_list(config);
             }
         },
-        Command::Library { action } => match action {
+        Some(Command::Library { action }) => match action {
             LibraryAction::Scan { folders, db } => library_scan(&paths, folders, db.as_deref())?,
             LibraryAction::Search { query, db, limit } => {
                 library_search(&paths, query, db.as_deref(), *limit)?;
             }
             LibraryAction::Stats { db } => library_stats(&paths, db.as_deref())?,
         },
-        Command::Ui {
+        Some(Command::Ui {
             paths,
             null,
             scale,
             snapshot,
             skin,
-        } => ui(
+        }) => ui(
             paths,
             *null,
             *scale,
