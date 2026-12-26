@@ -8,7 +8,7 @@
 | Upstream reference | `alexfreud/winamp` `community` @ `0954e03b3acbc11b6c90298598db6b6469568d72` (read-only) |
 | Rewrite root | `/Users/redlegion/Documents/rustrewrite/winamp-rs` (separate git repository) |
 | Last update | 2026-12-25 |
-| Current milestone | **M7 — Advanced features** (next) |
+| Current milestone | **M8 — Production readiness** (next) |
 
 ## Milestone status
 
@@ -21,7 +21,8 @@
 | M4 — User interface | ✅ complete | fmt / clippy `-D warnings` / check / **312 tests**, including reference-image, stall and equalizer-latency regression tests |
 | M5 — Skinning | ✅ complete | fmt / clippy `-D warnings` / check / **401 tests**, including skin archive, font, mask, backdrop and GPU-core tests |
 | M6 — DSP and plugins | ✅ complete | fmt / clippy `-D warnings` / check / **471 tests**, including plugin loading, adapter, sample-plugin, replay-gain and vis-dispatch tests |
-| M7 — Advanced features | ⬜ not started | — |
+| M7 — Advanced features | ✅ complete | fmt / clippy `-D warnings` / check / **525 tests**, including crossfade, speed, device-recovery, streaming, codec, tag-writing and localisation tests |
+| ADR-0017 — Opus and WavPack deferred | ✅ accepted | no mature pure-Rust decoder; FFI rejected by the dependency policy |
 | M8 — Production readiness | ⬜ not started | — |
 
 ## Completed work
@@ -179,28 +180,43 @@ git -C <upstream> status --porcelain                    → empty (upstream unto
 | 0013 | Seek and flush protocol: epoch counter with pre-roll | Accepted |
 | 0014 | M4 ships the software rasteriser behind the `Canvas` trait; `wgpu` backend deferred to M5 | Accepted (closed by ADR-0015) |
 | 0015 | M5 ships the `wgpu` backend and a static modern-skin subset (backdrop model) | Accepted |
+| 0016 | Plugin API implementation: five versioned C-ABI vtables, in-process loading | Accepted |
+| 0017 | Opus and WavPack deferred: no pure-Rust decoder, FFI rejected | Accepted |
 
 Smaller decisions (no ADR): `clap` for arguments; `rtrb` for the ring; `crossbeam-channel` for bounded channels; `roxmltree` for the XML playlist formats; `assert_no_alloc` as a dev-dependency for the allocation proof; chirp-based fixtures; `zip` for skin archives; `wgpu` + `pollster` for the GPU backend (wa-ui only).
 
 ## Known limitations and open items
 
-- **Gapless and crossfade are not implemented yet** (M7). The engine keeps one stream open and swaps sources, so the architecture supports both.
-- **Device-failure recovery is not implemented** (M7); device errors are reported as events and playback stops.
-- **Playback speed, replay gain, EQ and visualisation** are M4/M7 work.
-- **Skins, plugins, UI, streaming** are M4–M7 work.
-- **Tag writing** is deferred to M7; `wa-metadata` only reads.
+- **Opus and WavPack are not decodable** (ADR-0017): symphonia 0.6 has no decoder for them and FFI is rejected by the dependency policy.
+- **Tracker modules and MIDI** stay out of scope; the codec decisions are recorded in the feature matrix.
+- **Remote playlists** are deferred to M8; only single-stream URLs play today.
+- **Matroska declares no length**, so the player cannot show a duration or fade into such a track.
 - **Library-backed playlist persistence** is not implemented: playlists stay file-based (ADR-0009).
 - **CI has not run on a remote** — the workflow exists but no remote repository is configured. The MSRV and `cargo deny` jobs remain non-blocking until proven.
 - **Linux CI needs audio headers** (`libasound2-dev`, `pkg-config`) for cpal's ALSA backend; the workflow must install them before the Linux job can build `wa-output-cpal`.
 - **Legal:** private, clean-room project; publishing requires legal review and renaming (ADR-0001).
-- **Modern skins:** full fidelity blocked by the Maki VM (ADR-0011). **Legacy plugins:** no binary-compatibility promise (ADR-0007). **Codec gaps:** Opus, WavPack, tracker modules need decisions in M7. **NDE library data** is not importable.
+- **Modern skins:** full fidelity blocked by the Maki VM (ADR-0011). **Legacy plugins:** no binary-compatibility promise (ADR-0007). **Codec gaps:** Opus and WavPack are deferred (ADR-0017), tracker modules need a decision in M8. **NDE library data** is not importable.
 
-## Next highest-priority tasks (M5 — skinning)
+## Next highest-priority tasks (M8 — production readiness)
 
-1. `wa-skin`: `.wsz` / `.zip` / `.wal` archive reading, BMP sprite extraction, `pledit.txt` / `viscolor.txt` parsing, and a sprite-atlas builder behind the existing `Canvas` trait.
-2. Skin-driven rendering: replace the built-in palette with skin sprites (main, EQ, playlist, visualisation), non-rectangular window regions, and skin fonts (`text.bmp`, `numbers.bmp`, `nums_ex.bmp`, `gen.bmp`).
-3. `wgpu` backend behind the `Canvas` trait (ADR-0014), evaluated against a real skin.
-4. Classic skin fallback: when a skin asset is missing or malformed, fall back to the built-in skin and report the defect instead of panicking.
+1. Distribution: packaging, icons, installation paths, a release workflow.
+2. Robustness pass over the M7 features: long-running streaming sessions, device loss while a crossfade runs, tag writing on read-only media.
+3. Tracker-module codec decision (the M8 stretch in the feature matrix) and remote playlists.
+4. Documentation: user-facing manual pages for the command-line interface and the desktop window.
+
+### 2026-12-25 — M7: advanced features
+
+**Crates added:** `wa-net` (HTTP media source); **`wa-dsp`** gained the WSOLA stage; **`wa-audio`** gained the crossfade mixer, the speed path and device-failure recovery.
+
+- **Multichannel** — `ChannelMix` accepts any channel pair in 1..=8 and mixes with the standard coefficients: downmix C and surrounds to L/R at 0.707 (LFE dropped), upmix L→Ls and R→Rs at 1.0 (LFE zero), layout from the channel count (1 mono, 2 stereo, 4 quad, 6 5.1, 8 7.1).
+- **Playback speed** — a WSOLA stage (window 1024, hop 256) runs between the decoder staging and the resampler inside `Session`; the speed range is 0.5×–2.0× and is rejected at the API boundary. The engine's position scale combines the resampler ratio and the speed. Live streams ignore the speed.
+- **Crossfade** — `EngineConfig::fade_frames` (from `playback.crossfade_ms`) drives a two-session mixer with equal-power ramps. A fade starts only when the next track's length is known and at least the fade window; the last track plays out; a failed open leaves the current track playing; seek, pause and stop cancel a fade.
+- **Device-failure recovery** — the decode thread restarts the sink with a backoff of 100 ms doubling to 2 s, at most five attempts, resynchronises the current session at the mapped source position and flushes the ring. `wa-output-cpal` falls back to the default device and stays there for the session. The player keeps playing until the attempts are exhausted.
+- **Gapless verified** — the LAME-tagged MP3 fixture decodes to exactly the WAV reference length; the encoder delay and padding are trimmed.
+- **Streaming** — the new `wa-net` crate serves an HTTP `MediaSource` for symphonia: a range request decides between a seekable file and a live stream, live streams reconnect with the same backoff budget. `wa_codec::open_url` and `winamp-rs play http(s)://…` use it.
+- **Extended codecs** — AIFF, MKV audio and ADPCM decode through symphonia (ADR-0017 defers Opus and WavPack).
+- **Tag writing** — `wa-metadata::write_tags` patches the tag block of every read format (artwork and `REPLAYGAIN_*` are preserved); `winamp-rs tag get|set` exposes it.
+- **Localisation** — `wa-ui` renders through a `StringId` table with embedded English and German tables; `data_dir/locales/<id>.toml` overrides the embedded text, and `ui.locale` selects the language.
 
 ## Verification commands
 

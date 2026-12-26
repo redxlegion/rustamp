@@ -36,6 +36,9 @@ winamp-rs play --stdin track.flac      # read transport commands from stdin
 winamp-rs playlist create out.m3u a.flac b.flac
 winamp-rs playlist show out.m3u            # M3U, M3U8, PLS, XSPF, B4S, WPL, ASX
 
+winamp-rs tag get track.flac             # print the tags of a file
+winamp-rs tag set track.flac --title "Blue Skies" --artist "Test Artist"
+
 winamp-rs library scan ~/Music             # index folders into the media library
 winamp-rs library search "blue skies"      # full-text search
 winamp-rs library stats                    # schema version and counts
@@ -60,16 +63,20 @@ Exit codes: `0` success, `1` runtime failure, `2` usage error, `3` configuration
 |---|---|
 | `wa-core` | Leaf crate: identifiers, PCM types, gain controls, playback state, command/event vocabulary |
 | `wa-config` | Configuration schema, TOML persistence with unknown-key preservation, platform paths |
-| `wa-codec` | `Decoder` trait and symphonia-backed decoders (MP3, WAV, FLAC, Ogg Vorbis, AAC, ALAC) |
-| `wa-audio` | Engine: decode thread, ring buffer, resampler, mixer, gain, position clock, `OutputSink` |
+| `wa-codec` | `Decoder` trait and symphonia-backed decoders (MP3, WAV, FLAC, Ogg Vorbis, AAC, ALAC, AIFF, MKV, ADPCM) |
+| `wa-audio` | Engine: decode thread, ring buffer, resampler, mixer, gain, position clock, crossfade, WSOLA speed, device recovery, `OutputSink` |
 | `wa-output-cpal` | cpal output backend (device enumeration and selection, latency reporting) |
 | `wa-playlist` | Playlist model, operations, M3U/M3U8/PLS formats, directory scanning |
 | `wa-player` | Transport state machine, playlist integration, event and status publication |
+| `wa-net` | HTTP media source for streaming playback (`http`/`https`, seekable files and live streams) |
+| `wa-metadata` | Tag and artwork reading and writing (ID3v1/v2, APEv2, Vorbis comments, MP4 `ilst`, RIFF INFO) |
 | `wa-skin` | Skin archives (`.wsz`/`.zip`/`.wal`): classic sprite skins and the modern WasabiXML static subset |
-| `wa-ui` | Retained-model windows rendered through a `Canvas` trait (software and `wgpu` backends) |
+| `wa-ui` | Retained-model windows rendered through a `Canvas` trait (software and `wgpu` backends), localised string table |
 | `wa-app` | Binary: argument parsing, diagnostics, command dispatch |
+| `wa-library` | SQLite media library with FTS5 search |
+| `wa-plugin-api`, `wa-plugin-host` | Versioned C-ABI plugin tables and the in-process plugin host |
 
-Crates for metadata, the media library, plugins, skins and the user interface arrive with the milestones that need them — see [ADR-0002](docs/architecture/adr/0002-workspace-and-crate-boundaries.md).
+The crate boundaries and the dependency rules that keep them apart are recorded in [ADR-0002](docs/architecture/adr/0002-workspace-and-crate-boundaries.md).
 
 ## Documentation
 
