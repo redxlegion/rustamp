@@ -26,14 +26,29 @@ use wa_core::StreamFormat;
 const TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Level both tracks carry during the crossfade.
+///
+/// The two tracks carry the same level on purpose: the crossfade sums them with
+/// complementary sine and cosine gains, so two tracks at the same level mix to
+/// `level * sqrt(2)` in the middle of the fade. The test does not rely on those numbers
+/// though. It measures the peak a single track reaches and asks the mixed peak to beat
+/// it by [`MIX_MARGIN`], so the detection follows the chain instead of a hardcoded
+/// level.
 const TRACK_LEVEL: f32 = 0.5;
 
-/// A frame louder than this can only come from the mixer.
+/// How much louder the mixed audio has to be than a single track.
 ///
-/// The crossfade sums the two tracks with complementary sine and cosine gains, so two
-/// tracks at the same level mix to `level * sqrt(2)` at the middle of the fade. A track
-/// on its own never exceeds its own level: the time-stretch stage holds the level flat.
-const MIXED_LEVEL: f32 = TRACK_LEVEL * 1.2;
+/// A single track keeps a flat level, so a mixer that does not sum the two leaves the
+/// peak unchanged to within a rounding error. The crossfade sums the tracks with
+/// equal-power gains, which takes the middle of the fade to `sqrt(2)` times the level of
+/// one track. The margin sits well clear of the flat level and well below that:
+/// measured, the mixer reaches 1.41 times the single-track peak.
+const MIX_MARGIN: f32 = 1.1;
+
+/// How much audio the first track plays alone before the crossfade starts.
+///
+/// The baseline has to cover the start-up transient of the time-stretch and resampling
+/// stages, so the measured peak is the loudest a single track ever reaches.
+const BASELINE_FRAMES: usize = 8_192;
 
 #[global_allocator]
 static ALLOCATOR: AllocDisabler = AllocDisabler;
@@ -182,6 +197,28 @@ fn steady_state_audio_path_does_not_allocate() {
     });
 }
 
+/// Pulls from the source and records the loudest sample it produced.
+///
+/// The pull is the engine's real-time callback body, so it is asserted allocation-free.
+/// The cpal wrapper that calls into the engine is covered by `wa-output-cpal`'s own
+/// test; this one drives the engine's own ring source.
+fn pull(source: &mut dyn AudioSource, buffer: &mut [f32], peak: &mut f32) -> usize {
+    let mut pulled = 0_usize;
+    assert_no_alloc(|| {
+        for _ in 0..64 {
+            let got = source.fill(buffer);
+            pulled += got;
+            let loudest = buffer[..got * 2]
+                .iter()
+                .fold(0.0_f32, |loudest, sample| loudest.max(sample.abs()));
+            if loudest > *peak {
+                *peak = loudest;
+            }
+        }
+    });
+    pulled
+}
+
 /// The callback path must stay allocation-free while the engine's chain feeds it.
 ///
 /// The time-stretch stage and the crossfade mixer run on the decode thread, where
@@ -200,9 +237,7 @@ fn the_callback_path_does_not_allocate_while_a_stretched_track_crossfades() {
     let engine =
         Engine::start(Box::new(SourceSink { source: sender }), config).expect("engine starts");
 
-    // Speed 1.25 keeps the time-stretch stage in the chain; the second track starts
-    // the crossfade into the first. Both tracks carry the same level, so the mixer
-    // sums them louder than either track alone.
+    // Speed 1.25 keeps the time-stretch stage in the chain.
     engine
         .open(
             Box::new(ConstantDecoder::with_level(
@@ -215,6 +250,31 @@ fn the_callback_path_does_not_allocate_while_a_stretched_track_crossfades() {
             1.25,
         )
         .expect("open");
+
+    let mut source = receiver
+        .recv_timeout(TIMEOUT)
+        .expect("the sink never received the source");
+
+    let mut buffer = vec![0.0_f32; 1_024 * 2];
+
+    // The first track plays on its own first. Its peak is the baseline the mixed
+    // audio has to beat, so the detection follows the chain instead of a hardcoded
+    // level.
+    let mut single_peak = 0.0_f32;
+    let mut frames = 0_usize;
+    let baseline_deadline = Instant::now() + TIMEOUT;
+    while frames < BASELINE_FRAMES && Instant::now() < baseline_deadline {
+        let pulled = pull(&mut *source, &mut buffer, &mut single_peak);
+        frames += pulled;
+        if pulled == 0 {
+            // The decode thread is still working; wait for it instead of spinning.
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+    assert!(single_peak > 0.0, "the callback never received audio");
+
+    // The second track starts the crossfade into the first. The mixer sums the two
+    // with equal-power gains, so the mixed audio is louder than either track alone.
     engine
         .open_next(
             Box::new(ConstantDecoder::with_level(
@@ -227,30 +287,12 @@ fn the_callback_path_does_not_allocate_while_a_stretched_track_crossfades() {
         )
         .expect("open_next");
 
-    let mut source = receiver
-        .recv_timeout(TIMEOUT)
-        .expect("the sink never received the source");
-
-    let mut buffer = vec![0.0_f32; 1_024 * 2];
-    let mut frames = 0_usize;
-    let mut mixed = false;
+    let mut mixed_peak = 0.0_f32;
     let mut crossfaded = false;
-    let deadline = Instant::now() + TIMEOUT;
-    while !crossfaded && Instant::now() < deadline {
-        let mut pulled = 0_usize;
-        assert_no_alloc(|| {
-            for _ in 0..64 {
-                let got = source.fill(&mut buffer);
-                pulled += got;
-                // A frame louder than a single track proves the mixer summed the two.
-                if buffer[..got * 2].iter().any(|sample| *sample > MIXED_LEVEL) {
-                    mixed = true;
-                }
-            }
-        });
-        frames += pulled;
+    let fade_deadline = Instant::now() + TIMEOUT;
+    while !(crossfaded && mixed_peak > single_peak * MIX_MARGIN) && Instant::now() < fade_deadline {
+        let pulled = pull(&mut *source, &mut buffer, &mut mixed_peak);
         if pulled == 0 {
-            // The decode thread is still working; wait for it instead of spinning.
             std::thread::sleep(Duration::from_millis(1));
         }
         while let Ok(event) = engine.events().try_recv() {
@@ -260,9 +302,12 @@ fn the_callback_path_does_not_allocate_while_a_stretched_track_crossfades() {
         }
     }
 
-    assert!(mixed, "the crossfade mixer never mixed the two tracks");
     assert!(crossfaded, "the crossfade never completed");
-    assert!(frames > 0, "the callback never received audio");
+    assert!(
+        mixed_peak > single_peak * MIX_MARGIN,
+        "the crossfade mixer never mixed the two tracks: the mixed peak {mixed_peak} \
+         does not beat the single-track peak {single_peak} by the required margin"
+    );
 }
 
 #[test]
