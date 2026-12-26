@@ -23,7 +23,11 @@ use wa_codec::{CodecError, Decoder, DecoderInfo, SeekMode};
 use wa_core::StreamFormat;
 
 /// How long the tests wait for the engine to make progress.
-const TIMEOUT: Duration = Duration::from_secs(10);
+///
+/// The crossfade costs a few seconds of decode-thread work, and a loaded CI machine is
+/// slower than a development one, so the deadline is generous: it bounds a hang, it is
+/// not the test's working time.
+const TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Level both tracks carry during the crossfade.
 ///
@@ -44,10 +48,12 @@ const TRACK_LEVEL: f32 = 0.5;
 /// measured, the mixer reaches 1.41 times the single-track peak.
 const MIX_MARGIN: f32 = 1.1;
 
-/// How much audio the first track plays alone before the crossfade starts.
+/// The least audio the first track plays alone before the crossfade starts.
 ///
-/// The baseline has to cover the start-up transient of the time-stretch and resampling
-/// stages, so the measured peak is the loudest a single track ever reaches.
+/// A pull accumulates its peak over the whole burst, so the measured window covers at
+/// least this many frames. The baseline has to cover the start-up transient of the
+/// time-stretch and resampling stages, so the measured peak is the loudest a single
+/// track ever reaches.
 const BASELINE_FRAMES: usize = 8_192;
 
 #[global_allocator]
