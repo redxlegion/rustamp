@@ -733,16 +733,11 @@ impl DecodeThread {
             return;
         };
         let position = self.shared.position_frames();
+        // A source that cannot be seeked (a live stream) keeps playing from
+        // where it is; the audio the device lost is lost either way.
         match session.seek(position) {
-            Ok(position) => self.shared.flush(position),
-            Err(err) => {
-                self.emit(EngineEvent::Error {
-                    message: err.to_string(),
-                });
-                self.shared.active.store(false, Ordering::Release);
-                self.shared.flush(0);
-                self.session = None;
-            }
+            Ok(seeked) => self.shared.flush(seeked),
+            Err(_) => self.shared.flush(position),
         }
     }
 
@@ -877,6 +872,40 @@ impl DecodeThread {
                     }
                 }
                 self.fade_progress += mixed;
+
+                if in_written > mixed {
+                    // The outgoing track ended: the incoming continues alone.
+                    // Its remaining frames keep the ramp gain of the last
+                    // mixed frame, so nothing is dropped.
+                    let t = (self.fade_progress as f32 / fade_frames as f32).min(1.0);
+                    let in_gain = (std::f32::consts::FRAC_PI_2 * t).sin();
+                    for frame in mixed..in_written {
+                        for channel in 0..channels {
+                            let index = frame * channels + channel;
+                            self.chunk[index] = self.next_chunk[index] * in_gain;
+                        }
+                    }
+                    self.promote_next();
+                    self.push_output(in_written, channels);
+                    return;
+                }
+                if out_written > mixed {
+                    // The incoming track ended early: the outgoing fades out
+                    // alone and plays out.
+                    let t = (self.fade_progress as f32 / fade_frames as f32).min(1.0);
+                    let out_gain = (std::f32::consts::FRAC_PI_2 * t).cos();
+                    for frame in mixed..out_written {
+                        for channel in 0..channels {
+                            let index = frame * channels + channel;
+                            self.chunk[index] *= out_gain;
+                        }
+                    }
+                    self.next_session = None;
+                    self.fade_progress = 0;
+                    self.push_output(out_written, channels);
+                    return;
+                }
+
                 if self.fade_progress >= fade_frames {
                     self.promote_next();
                 }

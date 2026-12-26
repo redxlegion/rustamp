@@ -558,6 +558,21 @@ impl TestPump for NullPump {
     }
 }
 
+/// Pumps `frames` frames out of a null sink, returning the frames pumped.
+fn pump_frames(pump: &NullPump, frames: usize) -> usize {
+    let mut buffer = vec![0.0_f32; 4_096 * 2];
+    let mut total = 0;
+    let deadline = Instant::now() + TIMEOUT;
+    while total < frames && Instant::now() < deadline {
+        let produced = pump.pump_into(&mut buffer);
+        if produced == 0 {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        total += produced;
+    }
+    total
+}
+
 /// Pumps until `predicate` matches an engine event, collecting every sample
 /// pumped along the way.
 ///
@@ -640,6 +655,46 @@ fn crossfade_keeps_the_energy_constant() {
     assert!(
         (ratio - 1.0).abs() < 0.01,
         "fade window RMS ratio {ratio} is outside 1% of the constant level"
+    );
+}
+
+#[test]
+fn a_crossfade_keeps_every_frame_of_the_incoming_track() {
+    // The fade window is longer than the outgoing track has left, so the
+    // outgoing track ends while the fade is still running.
+    let fade_frames = 16_384;
+    let mut cfg = config(48_000, 2);
+    cfg.fade_frames = fade_frames;
+    cfg.ring_frames = 2_048;
+    let (sink, pump) = NullSink::manual();
+    let engine = Engine::start(Box::new(sink), cfg).expect("start");
+
+    engine
+        .open(Box::new(TestDecoder::new(48_000, 2, 60_000)), 0, 1.0)
+        .expect("open");
+    let before = u64::try_from(pump_frames(&pump, 45_000)).expect("frames fit in u64");
+
+    engine
+        .open_next(
+            Box::new(TestDecoder::with_offset(48_000, 2, 20_000, 1_000_000)),
+            0,
+        )
+        .expect("open_next");
+
+    pump_until_event(
+        &engine,
+        &pump,
+        |event| matches!(event, EngineEvent::SourceEnded),
+        true,
+    );
+
+    // The incoming track plays to its end: no frame of it is dropped when
+    // the outgoing track ends in the middle of the fade.
+    let pulled = pump.pulled_frames();
+    assert!(
+        pulled >= before + 20_000,
+        "pulled {pulled} frames, expected at least {}",
+        before + 20_000
     );
 }
 
