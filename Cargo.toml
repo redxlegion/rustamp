@@ -22,6 +22,7 @@ members = [
     "crates/wa-plugin-sample-general",
     "crates/wa-plugin-host",
     "crates/wa-app",
+    "crates/wa-icon",
 ]
 
 [workspace.package]
