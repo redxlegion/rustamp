@@ -7,9 +7,23 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# The physical working directory, used to resolve a relative --out-dir.
+cwd="$(pwd -P)"
 
 platform="$(uname -s)"
 arch="$(uname -m)"
+
+# The release ships one archive per platform. The architecture of the
+# platform this script runs on comes from uname -m; the other two are the
+# architectures the release targets.
+macos_arch="arm64"
+windows_arch="x86_64"
+linux_arch="x86_64"
+case "$platform" in
+    Darwin) macos_arch="$arch" ;;
+    Linux) linux_arch="$arch" ;;
+    MINGW*|CYGWIN*|MSYS*) windows_arch="$arch" ;;
+esac
 
 require_tool() {
     local tool
@@ -26,11 +40,14 @@ usage() {
 Usage: scripts/package.sh [--out-dir DIR]
 
 Builds the release binary and the icon, then writes the artifact for the
-platform it runs on into DIR (default: dist/):
+platform it runs on into DIR:
 
-  rustamp-<version>-macos-$arch.dmg
-  rustamp-<version>-windows-$arch.zip
-  rustamp-<version>-linux-$arch.tar.gz
+  rustamp-<version>-macos-$macos_arch.dmg
+  rustamp-<version>-windows-$windows_arch.zip
+  rustamp-<version>-linux-$linux_arch.tar.gz
+
+DIR defaults to the repository's dist/ directory; a relative DIR is
+resolved against the current directory.
 
 On macOS it also writes Rustamp.app into DIR.
 EOF
@@ -64,8 +81,8 @@ done
 # script moves into the repository root, so a relative --out-dir keeps
 # pointing at the place the caller asked for.
 case "$out_dir" in
-    /*) ;;
-    *) out_dir="$PWD/$out_dir" ;;
+    /*|[A-Za-z]:/*|[A-Za-z]:\\*) ;;
+    *) out_dir="$cwd/$out_dir" ;;
 esac
 if [ "${#out_dir}" -gt 1 ]; then
     out_dir="${out_dir%/}"
@@ -200,10 +217,6 @@ EOF
         zip_file="$out_dir/rustamp-$version-windows-$arch.zip"
         rm -f "$zip_file"
         (cd "$staging" && zip "$zip_file" rustamp.exe README.md NOTICE.md)
-        ;;
-    *)
-        echo "package.sh: unsupported platform: $platform" >&2
-        exit 1
         ;;
 esac
 
