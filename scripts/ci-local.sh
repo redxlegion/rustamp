@@ -2,6 +2,11 @@
 # The local equivalent of the CI gate: the same checks .github/workflows/ci.yml
 # runs, so a change can be proven green before it is pushed.
 #
+# One deliberate difference: the dependency policy needs cargo-deny, which is
+# not installed everywhere (it does not build on some toolchains). The CI job
+# blocks on it; here it is skipped with a message when the tool is absent or
+# does not run, so a green local run does not prove the dependency policy.
+#
 # Usage: scripts/ci-local.sh
 set -euo pipefail
 
@@ -36,14 +41,15 @@ cargo test --workspace --locked
 # (it does not build on some toolchains). Its absence is reported and the
 # check is skipped rather than failing the run.
 if ! command -v cargo-deny >/dev/null 2>&1; then
-    skip "cargo deny check --locked" \
+    skip "cargo deny --locked check" \
         "cargo-deny is not installed (cargo install cargo-deny)"
 elif ! cargo deny --version >/dev/null 2>&1; then
-    skip "cargo deny check --locked" \
+    skip "cargo deny --locked check" \
         "cargo-deny is installed but does not run on this toolchain"
 else
-    step "cargo deny check --locked"
-    cargo deny check --locked
+    # --locked is a top-level cargo-deny flag; it goes before the subcommand.
+    step "cargo deny --locked check"
+    cargo deny --locked check
 fi
 
 printf '\nci-local.sh: every check passed.\n'

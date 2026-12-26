@@ -43,6 +43,12 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.89.0
       - uses: Swatinem/rust-cache@v2
+      # The workspace builds wa-output-cpal, whose ALSA backend needs the audio
+      # headers; without them the job would fail on the headers, not on the
+      # MSRV.
+      - name: Install audio headers (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev pkg-config
       - run: cargo check --workspace --all-targets --locked
 
   deny:
@@ -54,7 +60,8 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-deny
-      - run: cargo deny check --locked
+      # --locked is a top-level cargo-deny flag; it goes before the subcommand.
+      - run: cargo deny --locked check
 
   bench:
     name: Benchmarks
@@ -71,6 +78,9 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      - name: Install audio headers (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev pkg-config
       # cargo-criterion is installed for its reports; the gate itself runs
       # `cargo bench` directly, because cargo-criterion refuses baselines.
       - uses: taiki-e/install-action@v2
@@ -79,46 +89,188 @@ jobs:
       # The baseline is the criterion baseline named "ci". It is stored as an
       # artifact of the last successful run on main and restored here, so this
       # run compares against main rather than against itself.
-      - name: Restore the stored baseline
+      - name: Find the stored baseline
+        id: baseline
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          run_id="$(gh run list --workflow ci.yml --branch main --status success --limit 1 --json databaseId --jq '.[0].databaseId' || true)"
-          if [ -z "$run_id" ]; then
-            echo "No successful main run to take a baseline from; this run establishes it."
-            exit 0
+          # The most recent successful runs on main, newest first.
+          run_ids="$(gh run list --workflow ci.yml --branch main --status success --limit 5 --json databaseId --jq '.[].databaseId' || true)"
+          for run_id in $run_ids; do
+            artifact_id="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/artifacts" \
+              --jq '.artifacts[] | select(.name == "bench-baseline") | .id' || true)"
+            if [ -n "$artifact_id" ] && [ "$artifact_id" != "null" ]; then
+              echo "Taking the baseline from run $run_id."
+              echo "run_id=$run_id" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          done
+          echo "No stored baseline was found; this run establishes it."
+          echo "run_id=" >> "$GITHUB_OUTPUT"
+      - name: Restore the stored baseline
+        if: steps.baseline.outputs.run_id != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          mkdir -p baseline-download
+          gh run download "${{ steps.baseline.outputs.run_id }}" --name bench-baseline --dir baseline-download
+          if [ ! -f baseline-download/bench-baseline.tgz ]; then
+            echo "The stored baseline archive is missing; the gate would not gate." >&2
+            exit 1
           fi
-          gh run download "$run_id" --name bench-baseline --dir target/criterion \
-            || echo "That run stored no baseline; this run establishes it."
+          mkdir -p target/criterion
+          # The archive holds the criterion baseline directories, so it is
+          # unpacked into the criterion directory; criterion then finds the
+          # baseline under target/criterion/<group>/<id>/ci.
+          tar -xzf baseline-download/bench-baseline.tgz -C target/criterion
+          if [ -z "$(find target/criterion -path '*/ci/estimates.json' -print -quit)" ]; then
+            echo "The stored baseline carried no measurements; the gate would not gate." >&2
+            exit 1
+          fi
+          echo "Restored the stored criterion baseline."
+      # Each criterion benchmark is run on its own: the libtest harness of a
+      # crate without a criterion target rejects the baseline flag, so the
+      # workspace-wide form of the command cannot work.
       - name: Benchmarks
         run: |
           set -euo pipefail
-          cargo bench --workspace --locked -- --save-baseline ci | tee bench.log
+          : > bench.log
+          if ! command -v jq >/dev/null 2>&1; then
+            echo "jq is required to list the benchmark targets." >&2
+            exit 1
+          fi
+          metadata="$(cargo metadata --no-deps --format-version 1 --locked)" || {
+            echo "cargo metadata failed; the benchmark targets are unknown." >&2
+            exit 1
+          }
+          mapfile -t targets < <(jq -r '.packages[] | .name as $package | .targets[] | select(.kind | index("bench")) | "\($package)\t\(.name)"' <<< "$metadata")
+          if [ ${#targets[@]} -eq 0 ]; then
+            echo "No benchmark targets exist yet; there is nothing to measure."
+            exit 0
+          fi
+          for target in "${targets[@]}"; do
+            crate="${target%%$'\t'*}"
+            name="${target##*$'\t'}"
+            echo "::group::cargo bench -p $crate --bench $name"
+            log="$(mktemp)"
+            status=0
+            cargo bench --locked -p "$crate" --bench "$name" -- --save-baseline ci > "$log" 2>&1 || status=$?
+            tee -a bench.log < "$log"
+            if [ "$status" -ne 0 ]; then
+              if grep -q "Unrecognized option" "$log"; then
+                # The target is not a criterion benchmark: the libtest harness
+                # does not know the baseline flag. It is measured, but not
+                # gated.
+                echo "$crate/$name is not a criterion benchmark; it runs ungated."
+                cargo bench --locked -p "$crate" --bench "$name" 2>&1 | tee -a bench.log
+              else
+                rm -f "$log"
+                exit "$status"
+              fi
+            fi
+            rm -f "$log"
+            echo "::endgroup::"
+          done
       # criterion compares the run against the restored baseline and prints the
       # change; a change past the threshold fails the job.
       - name: Regression gate (10 %)
+        env:
+          BASELINE_RESTORED: ${{ steps.baseline.outputs.run_id != '' }}
         run: |
           set -euo pipefail
-          awk -v threshold=10 '
-            /change:/ {
-              if (match($0, /[+-]?[0-9]+\.?[0-9]*%/)) {
-                value = substr($0, RSTART, RLENGTH)
-                gsub(/[^0-9.+-]/, "", value)
-                if (value + 0 > threshold) {
-                  print "regression past " threshold "%: " $0
-                  failed = 1
-                }
+          if [ ! -s bench.log ]; then
+            echo "No benchmark measurements were produced; there is nothing to compare."
+            exit 0
+          fi
+          # criterion prints the change either on the "change:" line itself or,
+          # when the benchmark reports a throughput, on the "time:" line below
+          # it. The change is the middle value of the three it prints, which
+          # are the confidence interval around it.
+          awk -v threshold=10 -v expect_comparison="$BASELINE_RESTORED" '
+            function collect(line,   count, rest, text) {
+              count = 0
+              rest = line
+              while (match(rest, /[+-]?[0-9]+([.][0-9]+)? *%/)) {
+                text = substr(rest, RSTART, RLENGTH)
+                gsub(/[^0-9.+-]/, "", text)
+                values[++count] = text + 0
+                rest = substr(rest, RSTART + RLENGTH)
+              }
+              return count
+            }
+            function check(count, line) {
+              comparisons++
+              # Three values are the confidence interval around the change, of
+              # which the middle one is the change; one value is the change.
+              value = values[(count >= 3) ? 2 : count]
+              if (value > threshold) {
+                print "regression past " threshold "%: " line
+                failed = 1
               }
             }
-            END { exit failed }
+            /change:/ {
+              count = collect($0)
+              if (count == 0) {
+                # The change values are on the following "time:" line.
+                pending = 1
+                next
+              }
+              pending = 0
+              check(count, $0)
+              next
+            }
+            pending && /time:/ {
+              count = collect($0)
+              if (count > 0) {
+                check(count, $0)
+              }
+              pending = 0
+              next
+            }
+            {
+              pending = 0
+            }
+            END {
+              if (expect_comparison == "true" && comparisons == 0) {
+                print "The stored baseline was never compared; the gate would not gate." > "/dev/stderr"
+                failed = 1
+              }
+              exit failed
+            }
           ' bench.log
       - name: Store the baseline
+        id: store
+        run: |
+          set -euo pipefail
+          rm -f bench-baseline.tgz
+          if [ ! -d target/criterion ]; then
+            echo "No criterion output was produced; there is nothing to store."
+            echo "stored=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # criterion keeps a named baseline at target/criterion/<group>/<id>/ci;
+          # only those directories, each holding the estimates criterion compares
+          # against, are stored.
+          mapfile -t baselines < <(cd target/criterion \
+            && find . -path '*/ci/estimates.json' -exec dirname {} \;)
+          if [ ${#baselines[@]} -eq 0 ]; then
+            echo "No criterion baseline was produced; there is nothing to store."
+            echo "stored=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          tar -czf bench-baseline.tgz -C target/criterion "${baselines[@]}"
+          echo "stored=true" >> "$GITHUB_OUTPUT"
+      - name: Upload the baseline
+        if: steps.store.outputs.stored == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: bench-baseline
-          path: target/criterion/*/*/ci
-          if-no-files-found: ignore
+          path: bench-baseline.tgz
+          if-no-files-found: error
 
   fuzz:
     name: Fuzzing
@@ -134,6 +286,11 @@ jobs:
         with:
           components: llvm-tools-preview
       - uses: Swatinem/rust-cache@v2
+      # The fuzz targets drive the workspace parsers, whose crates reach the
+      # ALSA backend through the workspace.
+      - name: Install audio headers (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev pkg-config
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-fuzz
