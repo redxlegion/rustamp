@@ -8,6 +8,7 @@ use crate::canvas::{Canvas, Rect};
 use crate::model::{HitTarget, UiAction, UiModel};
 use crate::scale::ScaledCanvas;
 use crate::skin::Skin;
+use crate::strings::{StringId, current};
 use crate::widgets::{draw_centred_text, draw_vertical_slider};
 
 /// Size of the equalizer window in logical pixels.
@@ -78,7 +79,7 @@ fn draw_equalizer(canvas: &mut impl Canvas, model: &UiModel, skin: &ActiveSkin) 
     draw_centred_text(
         canvas,
         layout.title_bar,
-        "EQUALIZER",
+        current(StringId::EqualizerTitle),
         skin.palette.title_text,
     );
 
@@ -100,7 +101,7 @@ fn draw_equalizer(canvas: &mut impl Canvas, model: &UiModel, skin: &ActiveSkin) 
     canvas.draw_text(
         layout.preamp_label.x,
         layout.preamp_label.y,
-        "PRE",
+        current(StringId::EqualizerPreamp),
         skin.palette.dim_text,
         1,
     );

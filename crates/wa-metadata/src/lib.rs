@@ -41,6 +41,15 @@ pub enum MetadataError {
         /// Why parsing failed.
         reason: String,
     },
+
+    /// The tags could not be written.
+    #[error("cannot write the tags of {path}: {reason}")]
+    Write {
+        /// File whose tags could not be written.
+        path: PathBuf,
+        /// Why writing failed.
+        reason: String,
+    },
 }
 
 /// Normalised tag values.
@@ -202,6 +211,121 @@ pub fn read_tags(path: &Path) -> Result<Tags, MetadataError> {
 /// Returns an error when the file cannot be opened or carries no readable metadata.
 pub fn read_artwork(path: &Path) -> Result<Vec<Artwork>, MetadataError> {
     read(path).map(|metadata| metadata.artwork)
+}
+
+/// Writes `tags` into the tag block of `path`.
+///
+/// The write is a patch: a field that carries a value replaces what the file held, a
+/// field that carries none keeps it. Items the schema does not model, the embedded
+/// artwork and the `REPLAYGAIN_*` items are left untouched. A file without a tag block
+/// gets one.
+///
+/// # Errors
+///
+/// Returns an error when the file cannot be opened, cannot be parsed, or its tag
+/// block cannot be written.
+pub fn write_tags(path: &Path, tags: &Tags) -> Result<(), MetadataError> {
+    let mut tagged = lofty::probe::Probe::open(path)
+        .and_then(lofty::probe::Probe::read)
+        .map_err(|err| MetadataError::Parse {
+            path: path.to_path_buf(),
+            reason: err.to_string(),
+        })?;
+
+    let tag_type = tagged.primary_tag_type();
+    if tagged.tag(tag_type).is_none() {
+        tagged.insert_tag(Tag::new(tag_type));
+    }
+    if let Some(tag) = tagged.tag_mut(tag_type) {
+        apply_patch(tag, tags);
+    }
+
+    let mut file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path)
+        .map_err(|source| MetadataError::Io {
+            path: path.to_path_buf(),
+            source,
+        })?;
+    tagged
+        .save_to(&mut file, lofty::config::WriteOptions::default())
+        .map_err(|err| MetadataError::Write {
+            path: path.to_path_buf(),
+            reason: err.to_string(),
+        })?;
+    Ok(())
+}
+
+/// Applies `tags` to `tag` as a patch: only fields that carry a value change.
+fn apply_patch(tag: &mut Tag, tags: &Tags) {
+    if let Some(title) = &tags.title {
+        set_text(tag, ItemKey::TrackTitle, title);
+    }
+    if !tags.artists.is_empty() {
+        set_texts(tag, ItemKey::TrackArtist, &tags.artists);
+    }
+    if let Some(album) = &tags.album {
+        set_text(tag, ItemKey::AlbumTitle, album);
+    }
+    if let Some(album_artist) = &tags.album_artist {
+        set_text(tag, ItemKey::AlbumArtist, album_artist);
+    }
+    if !tags.genres.is_empty() {
+        set_texts(tag, ItemKey::Genre, &tags.genres);
+    }
+    if let Some(year) = tags.year {
+        let value = year.to_string();
+        // Not every format has a year field; the recording date carries it
+        // everywhere else.
+        if !tag.insert_text(ItemKey::Year, value.clone()) {
+            tag.insert_text(ItemKey::RecordingDate, value);
+        }
+    }
+    if let Some(track_number) = tags.track_number {
+        set_text(tag, ItemKey::TrackNumber, &track_number.to_string());
+    }
+    if let Some(track_total) = tags.track_total {
+        set_text(tag, ItemKey::TrackTotal, &track_total.to_string());
+    }
+    if let Some(disc_number) = tags.disc_number {
+        set_text(tag, ItemKey::DiscNumber, &disc_number.to_string());
+    }
+    if let Some(disc_total) = tags.disc_total {
+        set_text(tag, ItemKey::DiscTotal, &disc_total.to_string());
+    }
+    if let Some(comment) = &tags.comment {
+        set_text(tag, ItemKey::Comment, comment);
+    }
+    if let Some(composer) = &tags.composer {
+        set_text(tag, ItemKey::Composer, composer);
+    }
+    if let Some(isrc) = &tags.isrc {
+        set_text(tag, ItemKey::Isrc, isrc);
+    }
+}
+
+/// Replaces the value of `key` with `value`; an empty value clears the key.
+fn set_text(tag: &mut Tag, key: ItemKey, value: &str) {
+    tag.remove_key(key);
+    let value = value.trim();
+    if !value.is_empty() {
+        tag.insert_text(key, value.to_owned());
+    }
+}
+
+/// Replaces the values of `key` with `values`; empty values are dropped.
+fn set_texts(tag: &mut Tag, key: ItemKey, values: &[String]) {
+    tag.remove_key(key);
+    for value in values {
+        let value = value.trim();
+        if !value.is_empty() {
+            tag.push(lofty::tag::TagItem::new(
+                key,
+                ItemValue::Text(value.to_owned()),
+            ));
+        }
+    }
 }
 
 /// Item keys the schema models; everything else is preserved in [`Tags::extra`].

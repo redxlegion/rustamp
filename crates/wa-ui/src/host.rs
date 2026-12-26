@@ -32,6 +32,7 @@ use crate::gpu::{Backend, GpuCanvas, GpuContext, choose_backend};
 use crate::model::{HitTarget, UiAction};
 use crate::skin::Skin;
 use crate::software::SoftwareCanvas;
+use crate::strings::{StringId, current, current_format};
 use crate::widgets::round_to_i32;
 use crate::windows::{
     EQ_WINDOW_SIZE, MAIN_WINDOW_SIZE, PLAYLIST_WINDOW_SIZE, VIS_WINDOW_SIZE, render_equalizer,
@@ -97,10 +98,10 @@ impl WindowKind {
     /// The window's title.
     fn title(self) -> &'static str {
         match self {
-            Self::Main => "winamp-rs",
-            Self::Equalizer => "Equalizer",
-            Self::Playlist => "Playlist",
-            Self::Visualization => "Spectrum",
+            Self::Main => current(StringId::WindowTitleMain),
+            Self::Equalizer => current(StringId::WindowTitleEqualizer),
+            Self::Playlist => current(StringId::WindowTitlePlaylist),
+            Self::Visualization => current(StringId::WindowTitleVisualization),
         }
     }
 
@@ -294,9 +295,14 @@ pub fn run(app: UiApp, options: HostOptions) -> Result<(), UiError> {
                 host.current_skin_path = Some(path.clone());
             }
             Err(err) => {
+                let path = path.display().to_string();
+                let error = err.to_string();
                 eprintln!(
-                    "winamp-rs: failed to load skin {}: {err}; using the built-in skin",
-                    path.display()
+                    "{}",
+                    current_format(
+                        StringId::ErrorSkinLoad,
+                        &[("path", path.as_str()), ("error", error.as_str())]
+                    )
                 );
             }
         }
@@ -385,7 +391,11 @@ impl Host {
                 });
 
             let window = event_loop.create_window(attributes).map_err(|err| {
-                UiError::Host(format!("cannot create {} window: {err}", kind.title()))
+                let error = err.to_string();
+                UiError::Host(current_format(
+                    StringId::ErrorWindowCreate,
+                    &[("window", kind.title()), ("error", error.as_str())],
+                ))
             })?;
             windows.push((kind, window));
         }
@@ -970,7 +980,14 @@ impl ApplicationHandler for Host {
                     self.current_skin_path = Some(path);
                 }
                 SkinLoadEvent::Failed { path, error } => {
-                    eprintln!("winamp-rs: failed to load skin {}: {error}", path.display());
+                    let path = path.display().to_string();
+                    eprintln!(
+                        "{}",
+                        current_format(
+                            StringId::ErrorSkinLoadFile,
+                            &[("path", path.as_str()), ("error", error.as_str())]
+                        )
+                    );
                 }
             }
         }

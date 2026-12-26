@@ -65,6 +65,8 @@ pub struct UiSettings {
     pub always_on_top: bool,
     /// Equalizer settings applied on startup.
     pub eq: EqualizerSettings,
+    /// Locale of the interface strings, for example `de`.
+    pub locale: String,
 }
 
 impl Default for UiSettings {
@@ -74,6 +76,7 @@ impl Default for UiSettings {
             skin: "default".to_owned(),
             always_on_top: false,
             eq: EqualizerSettings::default(),
+            locale: "en".to_owned(),
         }
     }
 }

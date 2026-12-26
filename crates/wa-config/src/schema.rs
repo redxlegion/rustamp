@@ -191,6 +191,10 @@ pub struct UiConfig {
     pub scale: u32,
     /// Keep windows above other applications.
     pub always_on_top: bool,
+    /// Locale of the interface strings, for example `de`.
+    ///
+    /// `None` selects English.
+    pub locale: Option<String>,
 }
 
 impl Default for UiConfig {
@@ -199,6 +203,7 @@ impl Default for UiConfig {
             skin: "default".to_owned(),
             scale: 1,
             always_on_top: false,
+            locale: None,
         }
     }
 }
