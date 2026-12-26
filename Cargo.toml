@@ -67,8 +67,9 @@ reqwest = { version = "0.12", features = ["blocking", "rustls-tls"] }
 
 # Audio (Milestone 2) — see ADRs 0004, 0005, 0012
 # Default features cover WAV/FLAC/OGG/Vorbis/PCM/ADPCM/MKV plus SIMD and metadata readers;
-# the extras add MPEG audio (MP1/2/3), MP4 with AAC and ALAC, and AIFF.
-symphonia = { version = "0.6", features = ["mpa", "isomp4", "aac", "alac", "aiff"] }
+# the extras add MPEG audio (MP1/2/3), MP4 with AAC and ALAC, and AIFF. ADPCM and MKV are
+# named explicitly so a change of the defaults cannot silently drop them.
+symphonia = { version = "0.6", features = ["mpa", "isomp4", "aac", "alac", "aiff", "mkv", "adpcm"] }
 cpal = "0.18"
 rubato = "5.1"
 lofty = "0.26"
