@@ -52,6 +52,11 @@ pub enum PlayerEvent {
         /// Human-readable reason reported by the backend.
         reason: String,
     },
+    /// The output device recovered after a failure.
+    DeviceRecovered {
+        /// Human-readable reason for the failure that was recovered from.
+        reason: String,
+    },
     /// A playback error occurred.
     Error {
         /// Human-readable description of the failure.

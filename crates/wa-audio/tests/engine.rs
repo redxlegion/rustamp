@@ -6,8 +6,13 @@
 #![allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use wa_audio::{Engine, EngineConfig, EngineEvent, Gain, NullPump, NullSink, Session};
+use wa_audio::{
+    AudioSource, Engine, EngineConfig, EngineEvent, Gain, NullPump, NullSink, OutputError,
+    OutputSink, Session, SinkConfig,
+};
 use wa_codec::{CodecError, Decoder, DecoderInfo, SeekMode};
 use wa_core::{Pan, StreamFormat, Volume};
 
@@ -541,6 +546,18 @@ fn fade_engine(sample_rate: u32, channels: u16, fade_frames: usize) -> (Engine, 
     (engine, pump)
 }
 
+/// A sink that can be pulled from by a test.
+trait TestPump {
+    /// Pulls audio into `out` and returns the number of frames written.
+    fn pull(&self, out: &mut [f32]) -> usize;
+}
+
+impl TestPump for NullPump {
+    fn pull(&self, out: &mut [f32]) -> usize {
+        self.pump_into(out)
+    }
+}
+
 /// Pumps until `predicate` matches an engine event, collecting every sample
 /// pumped along the way.
 ///
@@ -548,7 +565,7 @@ fn fade_engine(sample_rate: u32, channels: u16, fade_frames: usize) -> (Engine, 
 /// seen (for terminal events such as `SourceEnded`).
 fn pump_until_event(
     engine: &Engine,
-    pump: &NullPump,
+    pump: &impl TestPump,
     predicate: impl Fn(&EngineEvent) -> bool,
     drain: bool,
 ) -> Vec<f32> {
@@ -556,7 +573,7 @@ fn pump_until_event(
     let mut buffer = vec![0.0_f32; 4_096 * 2];
     let deadline = Instant::now() + TIMEOUT;
     while Instant::now() < deadline {
-        let produced = pump.pump_into(&mut buffer);
+        let produced = pump.pull(&mut buffer);
         if produced > 0 {
             collected.extend_from_slice(&buffer[..produced * 2]);
         }
@@ -564,7 +581,7 @@ fn pump_until_event(
             if predicate(&event) {
                 if drain {
                     loop {
-                        let produced = pump.pump_into(&mut buffer);
+                        let produced = pump.pull(&mut buffer);
                         if produced == 0 {
                             break;
                         }
@@ -677,4 +694,206 @@ fn open_next_with_a_failing_decoder_plays_the_current_out() {
         (19_900..=20_000).contains(&pulled),
         "pulled {pulled} frames"
     );
+}
+
+/// Shared state of the flaky sink used by the device-recovery tests.
+#[derive(Default)]
+struct FlakyInner {
+    source: Mutex<Option<Box<dyn AudioSource>>>,
+    /// Number of upcoming `start` calls that must fail.
+    fail_starts: AtomicU32,
+    /// Whether the next `take_error` reports a device failure.
+    error_pending: AtomicBool,
+    /// Number of successful starts.
+    starts: AtomicU32,
+}
+
+/// A sink that can be told to fail, so device recovery can be exercised.
+struct FlakySink {
+    inner: Arc<FlakyInner>,
+}
+
+/// Pulls audio from a [`FlakySink`].
+struct FlakyPump {
+    inner: Arc<FlakyInner>,
+}
+
+impl FlakyPump {
+    /// Pulls audio until `frames` frames arrived, returning the frames pulled.
+    fn pump_frames(&self, frames: usize, channels: usize) -> usize {
+        let mut buffer = vec![0.0_f32; frames * channels];
+        let mut total = 0;
+        let deadline = Instant::now() + TIMEOUT;
+        while total < frames && Instant::now() < deadline {
+            let produced = self.pull(&mut buffer);
+            if produced == 0 {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            total += produced;
+        }
+        total
+    }
+}
+
+impl TestPump for FlakyPump {
+    fn pull(&self, out: &mut [f32]) -> usize {
+        let mut guard = self.inner.source.lock().expect("flaky sink mutex poisoned");
+        match guard.as_mut() {
+            Some(source) => source.fill(out),
+            None => 0,
+        }
+    }
+}
+
+impl OutputSink for FlakySink {
+    fn open(&mut self, _config: SinkConfig) -> Result<(), OutputError> {
+        Ok(())
+    }
+
+    fn start(&mut self, source: Box<dyn AudioSource>) -> Result<(), OutputError> {
+        if self.inner.fail_starts.load(Ordering::SeqCst) > 0 {
+            self.inner.fail_starts.fetch_sub(1, Ordering::SeqCst);
+            return Err(OutputError::Stream("injected start failure".to_owned()));
+        }
+        *self.inner.source.lock().expect("flaky sink mutex poisoned") = Some(source);
+        self.inner.starts.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+
+    fn stop(&mut self) -> Result<(), OutputError> {
+        *self.inner.source.lock().expect("flaky sink mutex poisoned") = None;
+        Ok(())
+    }
+
+    fn latency_frames(&self) -> u64 {
+        0
+    }
+
+    fn description(&self) -> String {
+        "flaky sink".to_owned()
+    }
+
+    fn take_error(&mut self) -> Option<OutputError> {
+        if self.inner.error_pending.swap(false, Ordering::SeqCst) {
+            Some(OutputError::Stream("injected device failure".to_owned()))
+        } else {
+            None
+        }
+    }
+}
+
+/// Starts an engine on a flaky sink and returns the engine, the pump and the
+/// shared sink state.
+fn flaky_engine(fade_frames: usize) -> (Engine, FlakyPump, Arc<FlakyInner>) {
+    let inner = Arc::new(FlakyInner::default());
+    let sink = Box::new(FlakySink {
+        inner: Arc::clone(&inner),
+    });
+    let pump = FlakyPump {
+        inner: Arc::clone(&inner),
+    };
+    let mut cfg = config(48_000, 2);
+    cfg.fade_frames = fade_frames;
+    let engine = Engine::start(sink, cfg).expect("start");
+    (engine, pump, inner)
+}
+
+#[test]
+fn device_failure_recovers_and_resumes_playback() {
+    let (engine, pump, inner) = flaky_engine(0);
+    engine
+        .open(Box::new(TestDecoder::new(48_000, 2, 60_000)), 0, 1.0)
+        .expect("open");
+    assert!(pump.pump_frames(4_096, 2) > 0);
+    let before = engine.position_frames();
+
+    // The first two restarts fail; the third succeeds.
+    inner.fail_starts.store(2, Ordering::SeqCst);
+    inner.error_pending.store(true, Ordering::SeqCst);
+
+    pump_until_event(
+        &engine,
+        &pump,
+        |event| matches!(event, EngineEvent::DeviceRecovered { .. }),
+        false,
+    );
+    let after = engine.position_frames();
+    assert!(
+        after + 1_024 >= before,
+        "the position went backwards: {before} -> {after}"
+    );
+    // Playback continues after the recovery.
+    assert!(pump.pump_frames(4_096, 2) > 0);
+    assert!(engine.position_frames() > after);
+}
+
+#[test]
+fn device_failure_that_never_recovers_stops_playback() {
+    let (engine, pump, inner) = flaky_engine(0);
+    engine
+        .open(Box::new(TestDecoder::new(48_000, 2, 60_000)), 0, 1.0)
+        .expect("open");
+    assert!(pump.pump_frames(4_096, 2) > 0);
+
+    // Every restart fails.
+    inner.fail_starts.store(5, Ordering::SeqCst);
+    inner.error_pending.store(true, Ordering::SeqCst);
+
+    wait_for_event(&engine, |event| matches!(event, EngineEvent::Error { .. }));
+
+    let position = engine.position_frames();
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(
+        engine.position_frames(),
+        position,
+        "playback continued after the recovery attempts were exhausted"
+    );
+}
+
+#[test]
+fn device_failure_during_a_crossfade_drops_the_incoming_track() {
+    let (engine, pump, inner) = flaky_engine(32_768);
+    engine
+        .open(Box::new(TestDecoder::new(48_000, 2, 60_000)), 0, 1.0)
+        .expect("open");
+    engine
+        .open_next(
+            Box::new(TestDecoder::with_offset(48_000, 2, 60_000, 1_000_000)),
+            0,
+        )
+        .expect("open_next");
+    assert!(pump.pump_frames(4_096, 2) > 0);
+
+    inner.error_pending.store(true, Ordering::SeqCst);
+
+    pump_until_event(
+        &engine,
+        &pump,
+        |event| matches!(event, EngineEvent::DeviceRecovered { .. }),
+        false,
+    );
+
+    // The incoming track was dropped, so no source change follows the
+    // recovery and the current track plays out.
+    let mut promoted = false;
+    let mut ended = false;
+    let deadline = Instant::now() + TIMEOUT;
+    while Instant::now() < deadline && !ended {
+        while let Ok(event) = engine.events().try_recv() {
+            match event {
+                EngineEvent::SourceChanged => promoted = true,
+                EngineEvent::SourceEnded => ended = true,
+                _ => {}
+            }
+        }
+        if !ended {
+            std::thread::sleep(Duration::from_millis(2));
+            pump.pump_frames(512, 2);
+        }
+    }
+    assert!(
+        !promoted,
+        "the incoming track was promoted after the recovery"
+    );
+    assert!(ended, "the current track did not play out");
 }

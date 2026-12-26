@@ -1055,7 +1055,12 @@ impl Coordinator {
             }
             EngineEvent::Underrun { frames } => self.emit_core(PlayerEvent::Underrun { frames }),
             EngineEvent::DeviceLost { reason } => {
+                // The engine retries and resynchronises on its own; the
+                // player keeps playing.
                 self.emit_core(PlayerEvent::DeviceLost { reason });
+            }
+            EngineEvent::DeviceRecovered { reason } => {
+                self.emit_core(PlayerEvent::DeviceRecovered { reason });
             }
             EngineEvent::Error { message } => self.fail(message),
         }

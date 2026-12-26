@@ -673,6 +673,7 @@ fn print_event(event: &PlayerEvent) {
         PlayerEvent::PanChanged { pan } => println!("pan: {:.2}", pan.get()),
         PlayerEvent::Underrun { frames } => println!("underrun: {frames} frame(s)"),
         PlayerEvent::DeviceLost { reason } => println!("device lost: {reason}"),
+        PlayerEvent::DeviceRecovered { reason } => println!("device recovered: {reason}"),
         PlayerEvent::Error { message } => eprintln!("error: {message}"),
     }
 }

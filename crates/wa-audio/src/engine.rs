@@ -84,6 +84,11 @@ pub enum EngineEvent {
     SourceEnded,
     /// A crossfade promoted the incoming source to the current one.
     SourceChanged,
+    /// The output device recovered after a failure.
+    DeviceRecovered {
+        /// Human-readable reason for the failure that was recovered from.
+        reason: String,
+    },
     /// The output device ran out of audio.
     Underrun {
         /// Frames of silence that were inserted.
@@ -171,6 +176,24 @@ impl Shared {
         f32::from_bits(self.pan_bits.load(Ordering::Relaxed))
     }
 
+    /// The source-frame position of the audio the device has consumed.
+    ///
+    /// The resampler delay is removed, the consumed output frames are
+    /// scaled back to the source rate, and the position the current
+    /// source started from is added.
+    pub(crate) fn position_frames(&self) -> u64 {
+        let base = self.base_frames.load(Ordering::Acquire);
+        let played = self.frames_since_epoch.load(Ordering::Acquire);
+        let delay = self.delay_frames.load(Ordering::Relaxed);
+        let scale = f64::from_bits(self.position_scale_bits.load(Ordering::Relaxed));
+
+        // Both operands are non-negative and bounded by the stream length.
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let advanced = (played.saturating_sub(delay) as f64 * scale) as u64;
+
+        base.saturating_add(advanced)
+    }
+
     /// Invalidates queued audio and rebases the position clock.
     ///
     /// The decode thread must not push audio until the output callback has acknowledged the
@@ -178,6 +201,9 @@ impl Shared {
     fn flush(&self, base_frames: u64) {
         self.base_frames.store(base_frames, Ordering::Release);
         self.ready.store(false, Ordering::Release);
+        // The queued audio is invalidated, so the frames the device
+        // consumed for it no longer count towards the position.
+        self.frames_since_epoch.store(0, Ordering::Release);
         self.epoch.fetch_add(1, Ordering::AcqRel);
     }
 }
@@ -211,7 +237,6 @@ impl Engine {
 
         let description = sink.description();
         let latency_frames = sink.latency_frames();
-        let (producer, consumer) = audio_ring(config.ring_frames * usize::from(channels));
         let tap_capacity = usize::try_from(config.output.sample_rate()).unwrap_or(48_000)
             * VISUALIZATION_SECONDS
             * usize::from(channels);
@@ -227,8 +252,6 @@ impl Engine {
             .spawn(move || {
                 decode_loop(DecodeThreadInit {
                     sink,
-                    producer,
-                    consumer,
                     tap: tap_producer,
                     shared: thread_shared,
                     control: control_rx,
@@ -397,16 +420,7 @@ impl Engine {
     /// is in flight can briefly mix the old base with the new counter, which is why callers
     /// treat it as a display value rather than an exact index.
     pub fn position_frames(&self) -> u64 {
-        let base = self.shared.base_frames.load(Ordering::Acquire);
-        let played = self.shared.frames_since_epoch.load(Ordering::Acquire);
-        let delay = self.shared.delay_frames.load(Ordering::Relaxed);
-        let scale = f64::from_bits(self.shared.position_scale_bits.load(Ordering::Relaxed));
-
-        // Both operands are non-negative and bounded by the stream length.
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let advanced = (played.saturating_sub(delay) as f64 * scale) as u64;
-
-        base.saturating_add(advanced)
+        self.shared.position_frames()
     }
 
     /// Stops the engine and releases the device.
@@ -507,7 +521,8 @@ fn publish_interleaved(tap: &mut rtrb::Producer<f32>, samples: &[f32]) {
 /// State owned by the decode thread.
 struct DecodeThread {
     sink: Box<dyn OutputSink>,
-    producer: RingProducer,
+    /// Producer end of the current ring; `None` while the sink is stopped.
+    producer: Option<RingProducer>,
     tap: rtrb::Producer<f32>,
     shared: Arc<Shared>,
     control: Receiver<EngineCommand>,
@@ -656,11 +671,16 @@ impl DecodeThread {
     }
 
     /// Turns device errors and underrun counters into events.
+    ///
+    /// A device error triggers recovery: the sink is restarted with
+    /// exponential backoff and the current session is resynchronised.
     fn poll_device(&mut self) {
         if let Some(err) = self.sink.take_error() {
+            let reason = err.to_string();
             self.emit(EngineEvent::DeviceLost {
-                reason: err.to_string(),
+                reason: reason.clone(),
             });
+            self.recover_device(reason);
         }
 
         let underruns = self.shared.underrun_frames.load(Ordering::Relaxed);
@@ -669,6 +689,60 @@ impl DecodeThread {
                 frames: underruns - self.reported_underruns,
             });
             self.reported_underruns = underruns;
+        }
+    }
+
+    /// Attempts to restart the sink after a device failure.
+    ///
+    /// Restarts are retried with a backoff of 100 ms doubling to 2 s, at
+    /// most five attempts. On success the current session is resynchronised
+    /// at the output-frame position mapped back through `position_scale`
+    /// and the ring is flushed; on exhaustion playback stops.
+    fn recover_device(&mut self, reason: String) {
+        let _ = self.sink.stop();
+        self.producer = None;
+
+        for attempt in 0..5 {
+            let backoff = Duration::from_millis(100_u64 << attempt).min(Duration::from_secs(2));
+            std::thread::sleep(backoff);
+            if self.start_sink().is_ok() {
+                self.resync_session();
+                self.emit(EngineEvent::DeviceRecovered { reason });
+                return;
+            }
+        }
+
+        self.emit(EngineEvent::Error {
+            message: format!("the audio device failed after 5 recovery attempts: {reason}"),
+        });
+        self.session = None;
+        self.next_session = None;
+        self.fade_progress = 0;
+        self.shared.active.store(false, Ordering::Release);
+    }
+
+    /// Re-opens the current session at the source-frame position mapped
+    /// from the device's consumed output frames, and flushes the ring.
+    ///
+    /// A crossfade in flight is cancelled: recovery re-opens the current
+    /// session only.
+    fn resync_session(&mut self) {
+        self.next_session = None;
+        self.fade_progress = 0;
+        let Some(session) = self.session.as_mut() else {
+            return;
+        };
+        let position = self.shared.position_frames();
+        match session.seek(position) {
+            Ok(position) => self.shared.flush(position),
+            Err(err) => {
+                self.emit(EngineEvent::Error {
+                    message: err.to_string(),
+                });
+                self.shared.active.store(false, Ordering::Release);
+                self.shared.flush(0);
+                self.session = None;
+            }
         }
     }
 
@@ -682,7 +756,7 @@ impl DecodeThread {
         }
 
         let channels = self.channels();
-        let free = self.producer.available();
+        let free = self.producer.as_ref().map_or(0, RingProducer::available);
 
         let Some(session) = self.session.as_mut() else {
             idle();
@@ -702,7 +776,7 @@ impl DecodeThread {
         }
 
         if !self.shared.ready.load(Ordering::Relaxed) {
-            let queued = self.producer.capacity() - free;
+            let queued = self.producer.as_ref().map_or(0, RingProducer::capacity) - free;
             let prebuffer = self.config.prebuffer_frames * channels;
             if queued >= prebuffer || session.is_finished() {
                 self.shared.ready.store(true, Ordering::Release);
@@ -744,7 +818,9 @@ impl DecodeThread {
             processor.process(samples, output);
         }
         publish_interleaved(&mut self.tap, samples);
-        self.producer.push(samples);
+        if let Some(producer) = self.producer.as_mut() {
+            producer.push(samples);
+        }
     }
 
     /// Makes the incoming session the current one and ends the crossfade.
@@ -819,15 +895,29 @@ impl DecodeThread {
         }
     }
 
-    fn run(mut self, consumer: RingConsumer) {
+    /// Creates a fresh ring and starts the sink on it.
+    ///
+    /// The previous ring (if any) is dropped with the old source, which
+    /// disconnects the old producer; a successful restart installs a new
+    /// one.
+    fn start_sink(&mut self) -> Result<(), AudioError> {
+        let channels = usize::from(self.config.output.channels());
+        let (producer, consumer) = audio_ring(self.config.ring_frames * channels);
         let source = RingSource {
             consumer,
             shared: Arc::clone(&self.shared),
             channels: self.config.output.channels(),
             seen_epoch: 0,
         };
+        self.sink
+            .start(Box::new(source))
+            .map_err(|err| AudioError::Config(err.to_string()))?;
+        self.producer = Some(producer);
+        Ok(())
+    }
 
-        if let Err(err) = self.sink.start(Box::new(source)) {
+    fn run(mut self) {
+        if let Err(err) = self.start_sink() {
             self.emit(EngineEvent::Error {
                 message: format!("cannot start audio output: {err}"),
             });
@@ -856,8 +946,6 @@ impl DecodeThread {
 /// Everything the decode thread needs to start.
 struct DecodeThreadInit {
     sink: Box<dyn OutputSink>,
-    producer: RingProducer,
-    consumer: RingConsumer,
     tap: rtrb::Producer<f32>,
     shared: Arc<Shared>,
     control: Receiver<EngineCommand>,
@@ -870,7 +958,7 @@ fn decode_loop(init: DecodeThreadInit) {
     let channels = usize::from(init.config.output.channels());
     DecodeThread {
         sink: init.sink,
-        producer: init.producer,
+        producer: None,
         tap: init.tap,
         shared: init.shared,
         control: init.control,
@@ -885,5 +973,5 @@ fn decode_loop(init: DecodeThreadInit) {
         next_chunk: vec![0.0_f32; DECODE_CHUNK_FRAMES * channels],
         reported_underruns: 0,
     }
-    .run(init.consumer);
+    .run();
 }
