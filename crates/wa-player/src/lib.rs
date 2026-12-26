@@ -64,6 +64,10 @@ pub enum PlayerError {
     /// The coordinator thread could not be started or joined.
     #[error("player thread failure: {0}")]
     Thread(String),
+
+    /// An argument to a player call was invalid.
+    #[error("invalid player argument: {0}")]
+    InvalidArgument(String),
 }
 
 /// Opens a file into a decoder.
@@ -86,7 +90,45 @@ pub struct SymphoniaOpener;
 
 impl DecoderOpener for SymphoniaOpener {
     fn open(&self, path: &Path) -> Result<Box<dyn Decoder>, CodecError> {
-        wa_codec::open(path)
+        match path.to_str().and_then(stream_url) {
+            Some(url) => wa_codec::open_url(url),
+            None => wa_codec::open(path),
+        }
+    }
+}
+
+/// The HTTP URL `path` names, if it names one.
+///
+/// The player carries URLs as paths, so a track added as `http://host/file.mp3`
+/// reaches the opener as a path with that text.
+fn stream_url(path: &str) -> Option<&str> {
+    if path.starts_with("http://") || path.starts_with("https://") {
+        return Some(path);
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::stream_url;
+
+    #[test]
+    fn http_urls_are_recognised() {
+        assert_eq!(
+            stream_url("http://example.invalid/audio.mp3"),
+            Some("http://example.invalid/audio.mp3")
+        );
+        assert_eq!(
+            stream_url("https://example.invalid/audio.mp3"),
+            Some("https://example.invalid/audio.mp3")
+        );
+    }
+
+    #[test]
+    fn local_paths_are_not_urls() {
+        assert_eq!(stream_url("/home/user/audio.mp3"), None);
+        assert_eq!(stream_url("audio.mp3"), None);
+        assert_eq!(stream_url("ftp://example.invalid/audio.mp3"), None);
     }
 }
 
@@ -161,6 +203,11 @@ pub enum PlayerRequest {
         /// Channel that receives the tap, or `None` when it was already taken.
         reply: Sender<Option<VisualizationTap>>,
     },
+    /// Set the playback speed, 0.5×–2.0×.
+    SetSpeed {
+        /// Requested speed.
+        speed: f32,
+    },
     /// Stop the player and release the audio device.
     Shutdown,
 }
@@ -190,6 +237,7 @@ impl std::fmt::Debug for PlayerRequest {
                 .finish(),
             Self::SetProcessor { .. } => f.write_str("SetProcessor"),
             Self::TakeVisualization { .. } => f.write_str("TakeVisualization"),
+            Self::SetSpeed { speed } => f.debug_struct("SetSpeed").field("speed", speed).finish(),
             Self::Shutdown => f.write_str("Shutdown"),
         }
     }
@@ -275,19 +323,28 @@ impl Player {
     ///
     /// `opener` opens every track the player starts; `replay_gain`
     /// configures per-track gain application and `gain` is the handle
-    /// the player writes the resolved gain to.
+    /// the player writes the resolved gain to. `speed` is the initial
+    /// playback speed, 0.5×–2.0×; `crossfade_ms` is the crossfade window
+    /// in milliseconds (0 disables crossfading).
     ///
     /// # Errors
     ///
-    /// Returns an error when the audio engine cannot start or the coordinator thread
-    /// cannot be spawned.
+    /// Returns an error when `speed` is outside 0.5×–2.0×, when the audio
+    /// engine cannot start or the coordinator thread cannot be spawned.
     pub fn start(
         sink: Box<dyn OutputSink>,
         output: StreamFormat,
         opener: Arc<dyn DecoderOpener>,
         replay_gain: ReplayGainSettings,
         gain: GainStageHandle,
+        speed: f32,
+        crossfade_ms: u32,
     ) -> Result<Self, PlayerError> {
+        if !(0.5..=2.0).contains(&speed) {
+            return Err(PlayerError::InvalidArgument(format!(
+                "speed {speed} is outside the supported range 0.5..=2.0"
+            )));
+        }
         let (requests, request_rx) = bounded::<PlayerRequest>(64);
         let (event_tx, events) = bounded::<PlayerEventKind>(512);
         let status = Arc::new(Mutex::new(PlayerStatus {
@@ -318,6 +375,8 @@ impl Player {
                         opener,
                         replay_gain,
                         gain,
+                        speed,
+                        crossfade_ms,
                     },
                     &request_rx,
                     event_tx,
@@ -352,6 +411,24 @@ impl Player {
     /// Returns an error when the player has stopped.
     pub fn command(&self, command: PlayerCommand) -> Result<(), PlayerError> {
         self.send(PlayerRequest::Command(command))
+    }
+
+    /// Sets the playback speed, 0.5×–2.0×.
+    ///
+    /// A playing track is re-opened at its current source position at the
+    /// new speed. Live streams (no known length) ignore the change.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when `speed` is outside 0.5×–2.0× or when the
+    /// player has stopped.
+    pub fn set_speed(&self, speed: f32) -> Result<(), PlayerError> {
+        if !(0.5..=2.0).contains(&speed) {
+            return Err(PlayerError::InvalidArgument(format!(
+                "speed {speed} is outside the supported range 0.5..=2.0"
+            )));
+        }
+        self.send(PlayerRequest::SetSpeed { speed })
     }
 
     /// Installs or removes the audio processor.
@@ -432,6 +509,16 @@ struct Coordinator {
     gain: GainStageHandle,
     /// Loudness scans, cached by `(path, size, mtime)`.
     loudness_cache: HashMap<(PathBuf, u64, SystemTime), Loudness>,
+    /// Playback speed applied to every track the coordinator starts.
+    speed: f32,
+    /// Crossfade window in output frames; `0` disables crossfading.
+    fade_frames: usize,
+    /// Sample rate of the output stream.
+    output_rate: u32,
+    /// Whether the current track has already been faded into.
+    fade_issued: bool,
+    /// The track a pending crossfade will promote, when one is in flight.
+    fade_target: Option<FadeTarget>,
     playlist: Playlist,
     queue: VecDeque<PathBuf>,
     ids: wa_core::IdGen,
@@ -484,6 +571,8 @@ impl Coordinator {
         self.current_id = None;
         self.current_path = None;
         self.duration_frames = None;
+        self.fade_issued = false;
+        self.fade_target = None;
         self.state = PlaybackState::Stopped;
         self.emit_core(PlayerEvent::StateChanged {
             state: PlaybackState::Stopped,
@@ -620,10 +709,18 @@ impl Coordinator {
                 let format = decoder.format();
                 self.current_rate = format.sample_rate();
                 self.duration_frames = format.frames();
-                match self.engine.open(decoder, 0) {
+                // Live streams (no known length) ignore the speed setting.
+                let speed = if format.frames().is_some() {
+                    self.speed
+                } else {
+                    1.0
+                };
+                match self.engine.open(decoder, 0, speed) {
                     Ok(()) => {
                         self.current_id = Some(id);
                         self.current_path = Some(path);
+                        self.fade_issued = false;
+                        self.fade_target = None;
                         self.set_state(PlaybackState::Playing);
                         self.emit_core(PlayerEvent::TrackStarted { track: id });
                         true
@@ -638,6 +735,50 @@ impl Coordinator {
                 self.fail(err.to_string());
                 false
             }
+        }
+    }
+
+    /// Stores `speed` and, when a seekable track is playing, re-opens it
+    /// at its current source position at the new speed. Live streams
+    /// (no known length) keep running at their current speed.
+    fn set_speed(&mut self, speed: f32) {
+        self.speed = speed;
+        if self.current_path.is_some()
+            && self.current_id.is_some()
+            && self.duration_frames.is_some()
+        {
+            self.reopen_current();
+        }
+    }
+
+    /// Re-opens the current track at the engine's current source position
+    /// with the coordinator's stored speed.
+    fn reopen_current(&mut self) {
+        let Some(path) = self.current_path.clone() else {
+            return;
+        };
+        let Some(id) = self.current_id else {
+            return;
+        };
+        let position = self.engine.position_frames();
+        match self.opener.open(&path) {
+            Ok(decoder) => {
+                self.apply_replay_gain(&path);
+                let format = decoder.format();
+                self.current_rate = format.sample_rate();
+                self.duration_frames = format.frames();
+                match self.engine.open(decoder, position, self.speed) {
+                    Ok(()) => {
+                        self.current_id = Some(id);
+                        self.current_path = Some(path);
+                        if self.state == PlaybackState::Paused {
+                            self.engine.set_paused(true);
+                        }
+                    }
+                    Err(err) => self.fail(err.to_string()),
+                }
+            }
+            Err(err) => self.fail(err.to_string()),
         }
     }
 
@@ -711,6 +852,8 @@ impl Coordinator {
         self.current_id = None;
         self.current_path = None;
         self.duration_frames = None;
+        self.fade_issued = false;
+        self.fade_target = None;
         self.set_state(PlaybackState::Stopped);
     }
 
@@ -733,6 +876,9 @@ impl Coordinator {
                     self.engine.set_paused(true);
                     self.set_state(PlaybackState::Paused);
                 }
+                // Pausing cancels an in-progress crossfade.
+                self.fade_issued = false;
+                self.fade_target = None;
             }
             PlayerCommand::Stop => self.stop(),
             PlayerCommand::Seek { position } => {
@@ -743,6 +889,9 @@ impl Coordinator {
                             message: err.to_string(),
                         });
                     }
+                    // Seeking cancels an in-progress crossfade.
+                    self.fade_issued = false;
+                    self.fade_target = None;
                 }
             }
             PlayerCommand::Next => self.start_next(),
@@ -848,6 +997,7 @@ impl Coordinator {
                     self.fail(err.to_string());
                 }
             }
+            PlayerRequest::SetSpeed { speed } => self.set_speed(speed),
             PlayerRequest::TakeVisualization { reply } => {
                 let _ = reply.try_send(self.engine.visualization_consumer());
             }
@@ -856,8 +1006,96 @@ impl Coordinator {
         true
     }
 
+    /// Pre-opens the next track when the current one is within the fade
+    /// window of its end, so the engine can crossfade into it.
+    fn maybe_start_fade(&mut self) {
+        if self.fade_frames == 0 || self.fade_issued || self.state != PlaybackState::Playing {
+            return;
+        }
+        let Some(duration) = self.duration_frames else {
+            return;
+        };
+        // The fade window counts output frames, so the position and the
+        // length of the track are compared in the output domain too.
+        let scale = f64::from(self.output_rate) / f64::from(self.current_rate);
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let position = (self.engine.position_frames() as f64 * scale) as u64;
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let length = (duration as f64 * scale) as u64;
+        if position < length.saturating_sub(self.fade_frames as u64) {
+            return;
+        }
+        // Resolve the next track the way `start_next` would.
+        let resolved = if let Some(path) = self.queue.front() {
+            Some((None, path.clone()))
+        } else {
+            self.next_playlist_index().and_then(|index| {
+                self.playlist
+                    .get(index)
+                    .map(|entry| (Some(index), entry.path.clone()))
+            })
+        };
+        let Some((index, next_path)) = resolved else {
+            return;
+        };
+        self.fade_issued = true;
+        // The next track failing to open leaves the current track playing out.
+        let Ok(decoder) = self.opener.open(&next_path) else {
+            return;
+        };
+        let format = decoder.format();
+        if format
+            .frames()
+            .is_none_or(|frames| frames < self.fade_frames as u64)
+        {
+            // Too short or unknown length: no fade.
+            return;
+        }
+        self.apply_replay_gain(&next_path);
+        if self.engine.open_next(decoder, 0).is_ok() {
+            let id = match index {
+                Some(index) => self
+                    .playlist
+                    .get(index)
+                    .map_or_else(|| self.ids.next_track(), |entry| entry.id),
+                None => self.ids.next_track(),
+            };
+            self.fade_target = Some(FadeTarget {
+                index,
+                path: next_path,
+                id,
+                sample_rate: format.sample_rate(),
+                frames: format.frames(),
+            });
+        }
+    }
+
     fn handle_engine_event(&mut self, event: EngineEvent) {
         match event {
+            EngineEvent::SourceChanged => {
+                if let Some(target) = self.fade_target.take() {
+                    if let Some(track) = self.current_id {
+                        self.emit_core(PlayerEvent::TrackEnded { track });
+                    }
+                    if target.index.is_none() {
+                        // The track came from the play queue: it is playing
+                        // now, so it leaves the queue.
+                        if self.queue.front() == Some(&target.path) {
+                            self.queue.pop_front();
+                            self.emit(PlayerEventKind::QueueChanged {
+                                length: self.queue.len(),
+                            });
+                        }
+                    }
+                    self.current = target.index;
+                    self.current_id = Some(target.id);
+                    self.current_path = Some(target.path);
+                    self.current_rate = target.sample_rate;
+                    self.duration_frames = target.frames;
+                    self.set_state(PlaybackState::Playing);
+                    self.emit_core(PlayerEvent::TrackStarted { track: target.id });
+                }
+            }
             EngineEvent::SourceEnded => {
                 if let Some(track) = self.current_id {
                     self.emit_core(PlayerEvent::TrackEnded { track });
@@ -874,7 +1112,12 @@ impl Coordinator {
             }
             EngineEvent::Underrun { frames } => self.emit_core(PlayerEvent::Underrun { frames }),
             EngineEvent::DeviceLost { reason } => {
+                // The engine retries and resynchronises on its own; the
+                // player keeps playing.
                 self.emit_core(PlayerEvent::DeviceLost { reason });
+            }
+            EngineEvent::DeviceRecovered { reason } => {
+                self.emit_core(PlayerEvent::DeviceRecovered { reason });
             }
             EngineEvent::Error { message } => self.fail(message),
         }
@@ -893,12 +1136,28 @@ impl Coordinator {
     }
 }
 
+/// A track a pending crossfade will promote when the fade completes.
+struct FadeTarget {
+    /// Playlist index of the incoming track, or `None` for queued tracks.
+    index: Option<usize>,
+    /// Path of the incoming track.
+    path: PathBuf,
+    /// Identifier assigned to the incoming track.
+    id: TrackId,
+    /// Sample rate of the incoming track.
+    sample_rate: u32,
+    /// Length of the incoming track, when known.
+    frames: Option<u64>,
+}
+
 /// The opener and per-track gain configuration a coordinator is
 /// started with.
 struct CoordinatorSetup {
     opener: Arc<dyn DecoderOpener>,
     replay_gain: ReplayGainSettings,
     gain: GainStageHandle,
+    speed: f32,
+    crossfade_ms: u32,
 }
 
 /// Body of the coordinator thread.
@@ -914,8 +1173,14 @@ fn coordinate(
         opener,
         replay_gain,
         gain,
+        speed,
+        crossfade_ms,
     } = setup;
-    let engine = match Engine::start(sink, EngineConfig::new(output)) {
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let fade_frames = (f64::from(crossfade_ms) * f64::from(output.sample_rate()) / 1000.0) as usize;
+    let mut engine_config = EngineConfig::new(output);
+    engine_config.fade_frames = fade_frames;
+    let engine = match Engine::start(sink, engine_config) {
         Ok(engine) => engine,
         Err(err) => {
             let _ = events.try_send(PlayerEventKind::Core(PlayerEvent::Error {
@@ -956,6 +1221,11 @@ fn coordinate(
         last_position_event: Duration::ZERO,
         events,
         status,
+        speed,
+        fade_frames,
+        output_rate: output.sample_rate(),
+        fade_issued: false,
+        fade_target: None,
     };
     coordinator.publish();
 
@@ -974,6 +1244,7 @@ fn coordinate(
             Err(RecvTimeoutError::Disconnected) => break,
         }
 
+        coordinator.maybe_start_fade();
         coordinator.maybe_emit_position();
         coordinator.publish();
     }

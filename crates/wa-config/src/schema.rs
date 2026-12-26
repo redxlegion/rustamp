@@ -68,6 +68,18 @@ impl Config {
             self.playback.crossfade_ms = PlaybackConfig::default().crossfade_ms;
         }
 
+        if !(0.5..=2.0).contains(&self.playback.speed) {
+            warnings.push(format!(
+                "playback.speed = {} is outside 0.5..=2.0; clamped to the range",
+                self.playback.speed
+            ));
+            self.playback.speed = if self.playback.speed.is_finite() {
+                self.playback.speed.clamp(0.5, 2.0)
+            } else {
+                PlaybackConfig::default().speed
+            };
+        }
+
         if self.ui.scale == 0 || self.ui.scale > MAX_UI_SCALE {
             warnings.push(format!(
                 "ui.scale = {} is outside 1..={MAX_UI_SCALE}; using default",
@@ -132,6 +144,8 @@ pub struct PlaybackConfig {
     pub gapless: bool,
     /// Crossfade window in milliseconds; `0` disables crossfading.
     pub crossfade_ms: u32,
+    /// Playback speed, 0.5×–2.0×.
+    pub speed: f32,
     /// Apply replay gain when available.
     pub replay_gain: bool,
     /// Replay gain preamp in decibels.
@@ -145,6 +159,7 @@ impl Default for PlaybackConfig {
         Self {
             gapless: true,
             crossfade_ms: 0,
+            speed: 1.0,
             replay_gain: false,
             replay_gain_preamp_db: 0.0,
             replay_gain_album: false,
@@ -176,6 +191,10 @@ pub struct UiConfig {
     pub scale: u32,
     /// Keep windows above other applications.
     pub always_on_top: bool,
+    /// Locale of the interface strings, for example `de`.
+    ///
+    /// `None` selects English.
+    pub locale: Option<String>,
 }
 
 impl Default for UiConfig {
@@ -184,6 +203,7 @@ impl Default for UiConfig {
             skin: "default".to_owned(),
             scale: 1,
             always_on_top: false,
+            locale: None,
         }
     }
 }
@@ -311,6 +331,7 @@ mod tests {
         assert_eq!(config.audio.buffer_ms, 0);
         assert!(config.playback.gapless);
         assert_eq!(config.playback.crossfade_ms, 0);
+        assert_eq!(config.playback.speed, 1.0);
         assert_eq!(config.ui.scale, 1);
         assert_eq!(config.logging.level, "info");
         assert_eq!(config.validate(), Vec::<String>::new());
@@ -351,6 +372,30 @@ mod tests {
         assert_eq!(config.logging.level, LoggingConfig::default().level);
         // A valid value in the same section must survive.
         assert_eq!(config.audio.prebuffer_ms, 400);
+    }
+
+    #[test]
+    fn validation_clamps_out_of_range_speed() {
+        let mut config = Config {
+            playback: PlaybackConfig {
+                speed: 3.0,
+                ..PlaybackConfig::default()
+            },
+            ..Config::default()
+        };
+        let warnings = config.validate();
+        assert_eq!(config.playback.speed, 2.0);
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+
+        let mut config = Config {
+            playback: PlaybackConfig {
+                speed: 0.25,
+                ..PlaybackConfig::default()
+            },
+            ..Config::default()
+        };
+        config.validate();
+        assert_eq!(config.playback.speed, 0.5);
     }
 
     #[test]

@@ -8,7 +8,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
-use wa_audio::{Engine, EngineConfig, EngineEvent, NullPump, NullSink};
+use wa_audio::{ChannelLayout, ChannelMix, Engine, EngineConfig, EngineEvent, NullPump, NullSink};
 use wa_codec::{CodecError, Decoder, DecoderInfo, SeekMode};
 use wa_core::{AudioProcessor, StreamFormat};
 
@@ -117,7 +117,7 @@ fn a_processor_sees_every_frame() {
         .expect("install processor");
 
     engine
-        .open(Box::new(ConstantDecoder::new(48_000, 2, 20_000)), 0)
+        .open(Box::new(ConstantDecoder::new(48_000, 2, 20_000)), 0, 1.0)
         .expect("open");
 
     let mut buffer = vec![0.0_f32; 256 * 2];
@@ -142,7 +142,7 @@ fn a_processor_sees_every_frame() {
 fn processor_output_reaches_the_sink() {
     let (plain, plain_pump) = engine(48_000, 2);
     plain
-        .open(Box::new(ConstantDecoder::new(48_000, 2, 20_000)), 0)
+        .open(Box::new(ConstantDecoder::new(48_000, 2, 20_000)), 0, 1.0)
         .expect("open");
     let (reference, _) = pump_until_audio(&plain_pump, 256, 2);
 
@@ -154,7 +154,7 @@ fn processor_output_reaches_the_sink() {
         })))
         .expect("install processor");
     processed
-        .open(Box::new(ConstantDecoder::new(48_000, 2, 20_000)), 0)
+        .open(Box::new(ConstantDecoder::new(48_000, 2, 20_000)), 0, 1.0)
         .expect("open");
     let (actual, _) = pump_until_audio(&processed_pump, 256, 2);
 
@@ -173,7 +173,7 @@ fn processor_output_reaches_the_sink() {
 fn changing_the_processor_does_not_interrupt_playback() {
     let (engine, pump) = engine(48_000, 2);
     engine
-        .open(Box::new(ConstantDecoder::new(48_000, 2, 200_000)), 0)
+        .open(Box::new(ConstantDecoder::new(48_000, 2, 200_000)), 0, 1.0)
         .expect("open");
 
     let mut buffer = vec![0.0_f32; 256 * 2];
@@ -218,7 +218,7 @@ fn visualization_consumer_receives_interleaved_samples() {
         .expect("a visualisation tap");
 
     engine
-        .open(Box::new(ConstantDecoder::new(48_000, 2, 48_000)), 0)
+        .open(Box::new(ConstantDecoder::new(48_000, 2, 48_000)), 0, 1.0)
         .expect("open");
 
     let mut buffer = vec![0.0_f32; 1_024 * 2];
@@ -271,7 +271,7 @@ fn a_removed_processor_leaves_the_signal_untouched() {
     engine.set_processor(None).expect("remove processor");
 
     engine
-        .open(Box::new(ConstantDecoder::new(48_000, 2, 20_000)), 0)
+        .open(Box::new(ConstantDecoder::new(48_000, 2, 20_000)), 0, 1.0)
         .expect("open");
 
     let (buffer, produced) = pump_until_audio(&pump, 256, 2);
@@ -296,4 +296,147 @@ fn the_visualization_tap_can_only_be_taken_once() {
     );
 
     engine.shutdown().expect("shutdown");
+}
+
+#[test]
+fn channel_layout_from_channel_count_maps_named_layouts() {
+    assert_eq!(
+        ChannelLayout::from_channel_count(1),
+        Some(ChannelLayout::Mono)
+    );
+    assert_eq!(
+        ChannelLayout::from_channel_count(2),
+        Some(ChannelLayout::Stereo)
+    );
+    assert_eq!(
+        ChannelLayout::from_channel_count(4),
+        Some(ChannelLayout::Quad)
+    );
+    assert_eq!(
+        ChannelLayout::from_channel_count(6),
+        Some(ChannelLayout::Surround51)
+    );
+    assert_eq!(
+        ChannelLayout::from_channel_count(8),
+        Some(ChannelLayout::Surround71)
+    );
+    assert_eq!(ChannelLayout::Mono.channel_count(), 1);
+    assert_eq!(ChannelLayout::Stereo.channel_count(), 2);
+    assert_eq!(ChannelLayout::Quad.channel_count(), 4);
+    assert_eq!(ChannelLayout::Surround51.channel_count(), 6);
+    assert_eq!(ChannelLayout::Surround71.channel_count(), 8);
+}
+
+#[test]
+fn channel_layout_from_channel_count_rejects_unnamed_counts() {
+    for count in [0, 3, 5, 7, 9] {
+        assert_eq!(
+            ChannelLayout::from_channel_count(count),
+            None,
+            "count {count} has no named layout"
+        );
+    }
+}
+
+#[test]
+fn channel_mix_accepts_any_pair_in_1_to_8_and_rejects_outside() {
+    for source in 1..=8 {
+        for output in 1..=8 {
+            assert!(
+                ChannelMix::new(source, output).is_ok(),
+                "{source}->{output} must be accepted"
+            );
+        }
+    }
+    assert!(ChannelMix::new(0, 2).is_err());
+    assert!(ChannelMix::new(2, 0).is_err());
+    assert!(ChannelMix::new(9, 2).is_err());
+    assert!(ChannelMix::new(2, 9).is_err());
+}
+
+#[test]
+fn surround51_to_stereo_uses_downmix_coefficients() {
+    let mix = ChannelMix::new(6, 2).expect("supported");
+    // Frame 1: L=1, R=0, C=1, LFE=0, Ls=1, Rs=0.
+    // Frame 2: only LFE=10, which must be dropped.
+    let source = [
+        1.0_f32, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 10.0, 0.0, 0.0,
+    ];
+    let mut output = [0.0_f32; 4];
+    assert_eq!(mix.apply(&source, &mut output), 2);
+    assert!((output[0] - 2.414).abs() < 1e-5, "L_out was {}", output[0]);
+    assert!((output[1] - 0.707).abs() < 1e-5, "R_out was {}", output[1]);
+    assert_eq!(output[2], 0.0);
+    assert_eq!(output[3], 0.0);
+}
+
+#[test]
+fn stereo_to_surround51_upmix_duplicates_front_to_surrounds() {
+    let mix = ChannelMix::new(2, 6).expect("supported");
+    let mut output = [0.0_f32; 6];
+    assert_eq!(mix.apply(&[1.0, 0.5], &mut output), 1);
+    // L, R, C, LFE, Ls, Rs: surrounds duplicate the front, C and LFE get 0.
+    assert_eq!(output, [1.0, 0.5, 0.0, 0.0, 1.0, 0.5]);
+}
+
+#[test]
+fn surround51_to_mono_is_mean_of_non_lfe_channels() {
+    let mix = ChannelMix::new(6, 1).expect("supported");
+    // L=1, R=2, C=3, LFE=100 (dropped), Ls=4, Rs=5: mean of 1, 2, 3, 4, 5.
+    let mut output = [0.0_f32; 1];
+    assert_eq!(mix.apply(&[1.0, 2.0, 3.0, 100.0, 4.0, 5.0], &mut output), 1);
+    assert_eq!(output, [3.0]);
+}
+
+#[test]
+fn mono_and_stereo_conversions_are_unchanged() {
+    let mix = ChannelMix::new(1, 2).expect("supported");
+    let mut output = [0.0_f32; 4];
+    assert_eq!(mix.apply(&[0.5, -0.5], &mut output), 2);
+    assert_eq!(output, [0.5, 0.5, -0.5, -0.5]);
+
+    let mix = ChannelMix::new(2, 1).expect("supported");
+    let mut output = [0.0_f32; 2];
+    assert_eq!(mix.apply(&[1.0, 0.0, -1.0, 1.0], &mut output), 2);
+    assert_eq!(output, [0.5, 0.0]);
+}
+
+#[test]
+fn quad_to_stereo_folds_surrounds_at_downmix_gain() {
+    let mix = ChannelMix::new(4, 2).expect("supported");
+    // L=1, R=1, Ls=1, Rs=1.
+    let mut output = [0.0_f32; 2];
+    assert_eq!(mix.apply(&[1.0, 1.0, 1.0, 1.0], &mut output), 1);
+    assert!((output[0] - 1.707).abs() < 1e-5, "L_out was {}", output[0]);
+    assert!((output[1] - 1.707).abs() < 1e-5, "R_out was {}", output[1]);
+}
+
+#[test]
+fn surround51_to_quad_drops_centre_and_lfe() {
+    let mix = ChannelMix::new(6, 4).expect("supported");
+    // L=1, R=2, C=10, LFE=10, Ls=3, Rs=4.
+    let mut output = [0.0_f32; 4];
+    assert_eq!(mix.apply(&[1.0, 2.0, 10.0, 10.0, 3.0, 4.0], &mut output), 1);
+    assert_eq!(output, [1.0, 2.0, 3.0, 4.0]);
+}
+
+#[test]
+fn stereo_to_quad_upmix_duplicates_front_to_surrounds() {
+    let mix = ChannelMix::new(2, 4).expect("supported");
+    let mut output = [0.0_f32; 4];
+    assert_eq!(mix.apply(&[1.0, 0.5], &mut output), 1);
+    // L, R, Ls, Rs.
+    assert_eq!(output, [1.0, 0.5, 1.0, 0.5]);
+}
+
+#[test]
+fn same_layout_mixes_copy_samples() {
+    for count in [4, 6, 8] {
+        let mix = ChannelMix::new(count, count).expect("supported");
+        assert!(mix.is_identity());
+        let source = vec![0.25_f32; usize::from(count)];
+        let mut output = vec![0.0_f32; usize::from(count)];
+        assert_eq!(mix.apply(&source, &mut output), 1);
+        assert_eq!(output, source);
+    }
 }

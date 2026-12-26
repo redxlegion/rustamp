@@ -21,7 +21,7 @@ mod session;
 mod sink;
 mod tap;
 
-pub use dsp::{ChannelMix, Gain};
+pub use dsp::{ChannelLayout, ChannelMix, Gain};
 pub use engine::{Engine, EngineCommand, EngineConfig, EngineEvent};
 pub use error::{AudioError, OutputError};
 pub use resample::ResamplerStage;

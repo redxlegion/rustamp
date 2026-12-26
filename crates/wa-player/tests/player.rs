@@ -31,6 +31,8 @@ fn player() -> Player {
             preamp_db: 0.0,
         },
         GainStageHandle::new(),
+        1.0,
+        0,
     )
     .expect("start player")
 }
@@ -68,6 +70,28 @@ fn add_and_play(player: &Player, paths: &[PathBuf]) {
         })
         .expect("add tracks");
     player.command(PlayerCommand::Play).expect("play");
+}
+
+#[test]
+fn set_speed_keeps_playback_running_and_position_advances() {
+    let player = player();
+    add_and_play(&player, &[fixture("chirp_44100_stereo.wav")]);
+
+    wait_until("playback to start", || {
+        player.status().state == PlaybackState::Playing
+    });
+    let before = player.status().position;
+    player.set_speed(2.0).expect("set speed");
+
+    // The re-opened session keeps playing; the reported position moves on.
+    wait_until("position to advance after set_speed", || {
+        player.status().position > before
+    });
+    assert_eq!(player.status().state, PlaybackState::Playing);
+
+    // Out-of-range speeds are rejected at the API boundary.
+    assert!(player.set_speed(0.4).is_err());
+    assert!(player.set_speed(2.1).is_err());
 }
 
 #[test]

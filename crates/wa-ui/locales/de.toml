@@ -1,0 +1,36 @@
+# German strings for the winamp-rs interface.
+#
+# The key of an entry is the snake_case name of its `StringId` variant; see
+# `wa_ui::strings::StringId::key` for the full mapping. A `{name}` placeholder is
+# replaced with the value the interface passes for that name.
+
+app_title = "WINAMP-RS"
+
+window_title_main = "winamp-rs"
+window_title_equalizer = "Equalizer"
+window_title_playlist = "Wiedergabeliste"
+window_title_visualization = "Spektrum"
+
+equalizer_title = "EQUALIZER"
+equalizer_preamp = "VOR"
+playlist_title = "WIEDERGABELISTE"
+playlist_track_count = "{count} Titel"
+visualization_title = "SPEKTRUM"
+visualization_frequency_range = "40 Hz - 16 kHz"
+main_info_format = "{rate} kHz  {channels} Kan."
+
+toggle_shuffle = "ZUF"
+toggle_repeat = "WDH"
+toggle_equalizer = "EQ"
+toggle_playlist = "PL"
+
+transport_previous = "|<"
+transport_play = ">"
+transport_pause = "||"
+transport_stop = "[]"
+transport_next = ">|"
+transport_eject = "^"
+
+error_window_create = "{window}-Fenster kann nicht erstellt werden: {error}"
+error_skin_load = "winamp-rs: Skin {path} konnte nicht geladen werden: {error}; das eingebaute Skin wird verwendet"
+error_skin_load_file = "winamp-rs: Skin {path} konnte nicht geladen werden: {error}"

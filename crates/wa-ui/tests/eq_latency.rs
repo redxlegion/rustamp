@@ -101,7 +101,7 @@ fn equalizer_changes_apply_within_one_buffer() {
         .set_processor(Some(Box::new(Equalizer::new(&handle))))
         .expect("install processor");
     engine
-        .open(Box::new(SineDecoder::new(48_000, 2, 100_000)), 0)
+        .open(Box::new(SineDecoder::new(48_000, 2, 100_000)), 0, 1.0)
         .expect("open");
 
     // Baseline: flat equalizer, a full 1 kHz sine.
@@ -121,7 +121,7 @@ fn equalizer_changes_apply_within_one_buffer() {
     // asynchronous, so wait until the flush is observed: the position drops back to
     // the start frame once the ring has been drained.
     engine
-        .open(Box::new(SineDecoder::new(48_000, 2, 100_000)), 0)
+        .open(Box::new(SineDecoder::new(48_000, 2, 100_000)), 0, 1.0)
         .expect("reopen");
     let mut scratch = vec![0.0_f32; 2048 * 2];
     let deadline = Instant::now() + Duration::from_secs(10);

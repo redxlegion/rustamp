@@ -566,3 +566,43 @@ fn ui_snapshot_with_a_skin_renders_differently_from_the_builtin_skin() {
         "the skin did not change the rendered snapshot"
     );
 }
+
+#[test]
+fn tag_get_prints_the_tags_of_a_file() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let output = run(
+        dir.path(),
+        &["tag", "get", &fixture_arg("tagged_44100_stereo.flac")],
+    );
+    assert!(output.status.success(), "{}", stderr(&output));
+    let text = stdout(&output);
+    assert!(text.contains("title: Blue Skies"), "{text}");
+    assert!(text.contains("artist: Test Artist"), "{text}");
+}
+
+#[test]
+fn tag_set_writes_the_supplied_fields() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let target = dir.path().join("copy.flac");
+    fs::copy(fixture("chirp_44100_stereo.flac"), &target).expect("copy the fixture");
+
+    let output = run(
+        dir.path(),
+        &[
+            "tag",
+            "set",
+            &target.to_string_lossy(),
+            "--title",
+            "Written Title",
+            "--artist",
+            "Written Artist",
+        ],
+    );
+    assert!(output.status.success(), "{}", stderr(&output));
+
+    let output = run(dir.path(), &["tag", "get", &target.to_string_lossy()]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let text = stdout(&output);
+    assert!(text.contains("title: Written Title"), "{text}");
+    assert!(text.contains("artist: Written Artist"), "{text}");
+}

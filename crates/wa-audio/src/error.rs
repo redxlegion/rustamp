@@ -56,6 +56,13 @@ pub enum AudioError {
     #[error("invalid audio engine configuration: {0}")]
     Config(String),
 
+    /// The requested playback speed is outside the supported 0.5×–2.0× range.
+    #[error("playback speed {speed} is outside the supported range 0.5..=2.0")]
+    Speed {
+        /// The rejected speed.
+        speed: f32,
+    },
+
     /// The engine thread has stopped.
     #[error("the audio engine has stopped")]
     Stopped,

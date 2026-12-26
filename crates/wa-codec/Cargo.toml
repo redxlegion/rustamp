@@ -9,6 +9,7 @@ publish.workspace = true
 
 [dependencies]
 wa-core = { workspace = true }
+wa-net = { workspace = true }
 symphonia = { workspace = true }
 thiserror = { workspace = true }
 

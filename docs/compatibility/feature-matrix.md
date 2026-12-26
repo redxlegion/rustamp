@@ -4,19 +4,19 @@ Feature-by-feature mapping from the existing Winamp desktop source to the Rust r
 
 **Status legend** — Source: `Exists` (implemented and built), `Partial`, `Absent`, `Non-goal` (deliberately out of scope). Rust: `Planned` (milestone), `Done` (verified in this repo), `Deferred`, `Rejected`.
 
-## Implementation status (updated 2026-12-20, end of Milestone 3)
+## Implementation status (updated 2026-12-25, end of Milestone 7)
 
 | Area | Verified now | Remaining |
 |---|---|---|
-| Core playback | play / pause / stop, sample-accurate seek, position clock, volume, pan, buffer and underrun handling, resampling, channel mixing, device selection plumbing, replay gain | gapless, crossfade, playback speed, device-failure recovery |
-| Codecs | MP3, WAV, FLAC, Ogg Vorbis, AAC (MP4), ALAC (MP4) — exact frame counts, accurate seeks | AIFF, MKV audio, ADPCM; Opus and WavPack decisions (M7) |
-| Output | cpal sink (enumeration, selection by id, latency reporting), null sink for tests | device-failure recovery (M7) |
+| Core playback | play / pause / stop, sample-accurate seek, position clock, volume, pan, buffer and underrun handling, resampling, channel mixing, device selection plumbing, replay gain, verified gapless trimming, crossfade, playback speed, device-failure recovery, multichannel layouts | — |
+| Codecs | MP3, WAV, FLAC, Ogg Vorbis, AAC (MP4), ALAC (MP4), AIFF, MKV audio, ADPCM — exact frame counts, accurate seeks | Opus and WavPack deferred (ADR-0017) |
+| Output | cpal sink (enumeration, selection by id, latency reporting), null sink for tests, device-failure recovery with backoff and default-device fallback | — |
 | Playlist | model and operations, M3U / M3U8 / PLS / XSPF import and export, B4S / WPL / ASX import, portable relative-path writing, directory scan | library-backed persistence (not planned, ADR-0009) |
-| Player | transport state machine, playlist integration, play queue, repeat off / one / all, shuffle, events, status snapshot | gapless and crossfade (M7) |
-| Metadata | tags for ID3v1/v2, APEv2, Vorbis comments, MP4 `ilst`, RIFF INFO; embedded artwork; audio properties | tag writing (M7) |
+| Player | transport state machine, playlist integration, play queue, repeat off / one / all, shuffle, events, status snapshot, crossfade, playback speed | — |
+| Metadata | tags for ID3v1/v2, APEv2, Vorbis comments, MP4 `ilst`, RIFF INFO; embedded artwork; audio properties; tag writing | — |
 | Media library | SQLite schema v2 with migrations, incremental indexing, FTS5 search with `LIKE` fallback, artwork storage | library-backed playlists (not planned), NDE import (impossible) |
 | Settings | TOML configuration with unknown-key preservation, `winamp.ini` importer that keeps unmapped keys | — |
-| Skins, plugins, UI, streaming | not started | M4–M7 |
+| Skins, plugins, UI, streaming | classic skins, plugin host, desktop UI, HTTP streaming (`wa-net`), localisation | — |
 
 ## 1. Core playback
 
@@ -27,15 +27,15 @@ Feature-by-feature mapping from the existing Winamp desktop source to the Rust r
 | Track position | Exists | `Out_Module::GetOutputTime/GetWrittenTime` | frames-written clock + device latency compensation (`cpal::OutputCallbackInfo`) | M2 | test: position monotonic, matches decoded frames |
 | Volume (0–255) | Exists | `Out_Module::SetVolume` | engine-side f32 gain (sample-accurate, backend-independent) | M2 | test: gain applied to rendered output |
 | Pan (−128..128) | Exists | `Out_Module::SetPan` | engine-side constant-power pan | M2 | test: L/R energy ratio |
-| Gapless playback | Partial | `in_mp3` (`LAMEinfo.cpp`, `config_gapless`, `endCut`); `out_ds` `HINT_EOF_GAPLESS`; fades disable gapless | engine keeps output stream open across track boundaries; exact frame counts from decoder | M2 (basic) / M7 (verified MP3 trimming) | test: concatenated fixtures produce no gap and no overlap |
-| Crossfade | Partial | `out_ds` only (`wa2.cpp`, `ds_ipc.h`) | two-source mixer in `wa-audio` with configurable fade window | M7 | test: overlapping region energy envelope |
+| Gapless playback | Partial | `in_mp3` (`LAMEinfo.cpp`, `config_gapless`, `endCut`); `out_ds` `HINT_EOF_GAPLESS`; fades disable gapless | engine keeps output stream open across track boundaries; exact frame counts from decoder | M2 (basic) / M7 (verified MP3 trimming) ✅ | test: MP3 decode length equals the WAV reference after trimming |
+| Crossfade | Partial | `out_ds` only (`wa2.cpp`, `ds_ipc.h`) | two-source mixer in `wa-audio` with configurable fade window | M7 ✅ | test: overlapping region energy envelope |
 | Sample-rate conversion | Exists (OS) | `Resampler.h` (Windows ACM) | `rubato` in `wa-audio`, engine-owned | M2 | test: resampled length/ratio, no NaN, DC preserved |
-| Channel management (mono/stereo/5.1) | Partial | output plugin negotiation | engine downmix/upmix to device layout | M2 (stereo/mono) / M7 (multichannel) | test: channel count + energy conservation |
-| Playback speed / pitch | **Absent** | no tempo/pitch DSP in tree | WSOLA time-stretch in `wa-dsp` | M7 | test: duration ratio, no clicks (spectral flux) |
+| Channel management (mono/stereo/5.1) | Partial | output plugin negotiation | engine downmix/upmix to device layout | M2 (stereo/mono) / M7 (multichannel) ✅ | test: channel count + energy conservation |
+| Playback speed / pitch | **Absent** | no tempo/pitch DSP in tree | WSOLA time-stretch in `wa-dsp`, driven by the session | M7 ✅ | test: duration ratio, no clicks (spectral flux) |
 | Buffer management / underruns | Exists | `Out_Module::CanWrite/Write` backpressure | SPSC ring buffer, prebuffer target, underrun counter + event | M2 | test: underrun path emits silence + event, no panic |
 | Device selection | Exists | output plugin preferences | `cpal` device enumeration, stable `DeviceId`, persisted selection | M2 | test: enumerate + select by id (null-safe in CI) |
-| Device-failure recovery | Partial | output plugins handle device loss individually | engine reopens stream with backoff, resyncs to position, falls back to default device | M7 | test: simulated stream error → recovery |
-| ReplayGain | Partial | `Src/ReplayGainAnalysis`, `ml_rg`, `IN_MODULE_FLAG_REPLAYGAIN*` | `wa-dsp` loudness scan + engine gain stage | M7 | test: gain applied from tags/scan |
+| Device-failure recovery | Partial | output plugins handle device loss individually | engine reopens stream with backoff, resyncs to position, falls back to default device | M7 ✅ | test: simulated stream error → recovery |
+| ReplayGain | Partial | `Src/ReplayGainAnalysis`, `ml_rg`, `IN_MODULE_FLAG_REPLAYGAIN*` | `wa-dsp` loudness scan + engine gain stage | M6 ✅ | test: gain applied from tags/scan |
 
 ## 2. Audio formats (codec matrix)
 
@@ -49,10 +49,10 @@ Symphonia 0.6.1 capability set was verified against its published support matrix
 | Ogg Vorbis | `in_vorbis` | Exists | symphonia `ogg` + `vorbis` | Pure Rust | M2 |
 | AAC-LC (MP4/M4A, ADTS) | `in_mp4`, `Src/aacdec`, `aacdec-mft` | Exists | symphonia `isomp4` + `aac` | Pure Rust | M2 |
 | ALAC | `in_mp4`, `Src/alac` | Exists | symphonia `isomp4` + `alac` | Pure Rust | M2 |
-| AIFF | — (not in source) | Absent | symphonia `aiff` | Bonus | M7 |
-| MKV/WebM audio | `in_mkv` | Exists | symphonia `mkv` | Audio-only | M7 |
-| Opus | — (not in source) | Absent | **not in symphonia 0.6.1** | FFI (`libopus`) or defer | M7 (decision) |
-| WavPack | `in_wv` | Exists | no mature pure-Rust decoder | FFI or defer | M7 (decision) |
+| AIFF | — (not in source) | Absent | symphonia `aiff` | Bonus | M7 ✅ |
+| MKV/WebM audio | `in_mkv` | Exists | symphonia `mkv` | Audio-only | M7 ✅ |
+| Opus | — (not in source) | Absent | **not in symphonia 0.6.1** | Deferred — no pure-Rust decoder, FFI rejected (ADR-0017) | Deferred (ADR-0017) |
+| WavPack | `in_wv` | Exists | no mature pure-Rust decoder | Deferred — no pure-Rust decoder, FFI rejected (ADR-0017) | Deferred (ADR-0017) |
 | Tracker modules (MOD/S3M/XM/IT) | `in_mod-openmpt` (libopenmpt) | Exists | no pure-Rust equivalent | FFI (`libopenmpt`) | M8 (stretch) |
 | MIDI | `in_midi` (DirectMusic) | Exists | none portable | Non-goal (documented) | — |
 | CD audio (CDDA) | `in_cdda` | Exists | none | Non-goal (no optical media target) | — |
@@ -70,7 +70,7 @@ Symphonia 0.6.1 capability set was verified against its published support matrix
 | Replay gain | Exists | `IN2.H` (`IN_MODULE_FLAG_REPLAYGAIN`), `ReplayGain.cpp`, `REPLAYGAIN_*` tags | `wa-dsp` loudness scan (K-weighting, absolute/relative gating) + `wa-metadata` tag reading; `wa-player` applies per-track gain, peak-capped, with a scan cache | M6 |
 | VU meters | Exists | `vu.cpp` | peak/RMS meters in analysis tap | M4 |
 | Built-in visualization | Exists | `classic_vis.cpp`, `vis_nsfs`, `vis_avs`, `vis_milk2` | classic spectrum/oscilloscope in `wa-ui`; AVS/MilkDrop out of scope (EEL VM) | M4 / Non-goal |
-| Time-stretch | Absent | — | WSOLA in `wa-dsp` | M7 |
+| Time-stretch | Absent | — | WSOLA in `wa-dsp` | M7 ✅ |
 
 ## 4. Playlist and media library
 
@@ -103,7 +103,7 @@ Symphonia 0.6.1 capability set was verified against its published support matrix
 | Lyrics3 | Exists | `in_mp3/Lyrics3.cpp` | `lofty` (MP3) | M3 |
 | Artwork extraction | Exists | `Src/albumart`, `AlbumArtRetrieval.cpp` | `lofty::picture` | M3 |
 | Tag query language (`tagz`) | Exists | `Src/tagz`, `api_tagz.h` | deferred; SQL/FTS covers library queries | Deferred |
-| Writing tags | Partial | plugin-dependent | `lofty` write support | M7 |
+| Writing tags | Partial | plugin-dependent | `wa-metadata::write_tags` — read-modify-write patch; artwork and `REPLAYGAIN_*` preserved | M7 ✅ |
 
 ## 6. Skins and UI
 
@@ -118,7 +118,7 @@ Symphonia 0.6.1 capability set was verified against its published support matrix
 | Always-on-top, transparency, non-rectangular windows | Exists | `main_nonclient.cpp`, `dwm.cpp`, `alphamgr.cpp` | always-on-top (done, M4); per-pixel alpha and non-rectangular windows need the GPU backend (M5) | M4 (always-on-top) / M5 |
 | Media library UI | Exists | `gen_ml`, `ml_*` | `wa-ui` library views | M6 |
 | Embedded browser / minibrowser | Exists | `Src/omBrowser` (CEF), `mb*.cpp` | **Non-goal** | — |
-| Localization | Exists | `Src/Agave/Language`, `Src/resources/languages` | `wa-ui` string table + locale files | M6 |
+| Localization | Exists | `Src/Agave/Language`, `Src/resources/languages` | `wa-ui` string table + locale files (`en`, `de`) | M7 ✅ |
 
 ## 7. Plugins and extensibility
 
@@ -139,8 +139,8 @@ Symphonia 0.6.1 capability set was verified against its published support matrix
 
 | Feature | Source | Evidence | Rust equivalent | Milestone |
 |---|---|---|---|---|
-| HTTP streaming playback (Icecast/Shoutcast style) | Exists | `Src/replicant/jnetlib`, `Src/Winamp/Http.cpp` | `wa-net` (tokio + reqwest) feeding `wa-codec` over a `MediaSource` | M7 |
-| Playlist URLs / remote playlists | Exists | `Src/Winamp/jnetcom.cpp`, `HTTPRetrieveFile.cpp` | `wa-net` + `wa-playlist` URL entries | M7 |
+| HTTP streaming playback (Icecast/Shoutcast style) | Exists | `Src/replicant/jnetlib`, `Src/Winamp/Http.cpp` | `wa-net` (blocking reqwest + rustls) feeding `wa-codec` over a `MediaSource` | M7 ✅ |
+| Playlist URLs / remote playlists | Exists | `Src/Winamp/jnetcom.cpp`, `HTTPRetrieveFile.cpp` | `wa-net` + `wa-playlist` URL entries | Deferred (M8) |
 | UPnP discovery | Exists | `Src/replicant/ssdp` | deferred | M8 |
 | Account login, online services, ads, feeds, update checks | Exists | `Src/auth`, `ml_online`, `ml_wire`, `ml_fanzone`, `ml_hotmixradio`, `ml_nft`, `AdData.cpp`, `updateService.cpp` | **Non-goal** (no service backend; privacy-positive default) | — |
 | Gracenote CDDB / MusicID | Exists (prebuilt DLLs) | `Src/gracenote/*.dll` | **Non-goal** (proprietary, no source) | — |

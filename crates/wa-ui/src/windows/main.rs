@@ -15,6 +15,7 @@ use crate::canvas::{Canvas, Rect};
 use crate::model::{HitTarget, TransportButton, UiAction, UiModel};
 use crate::scale::ScaledCanvas;
 use crate::skin::Skin;
+use crate::strings::{StringId, current, current_format};
 use crate::widgets::{
     draw_button, draw_centred_text, draw_marquee, draw_slider, draw_toggle, draw_visualizer_bands,
     fraction_at, text_width,
@@ -221,7 +222,7 @@ fn draw_main(canvas: &mut impl Canvas, model: &UiModel, skin: &ActiveSkin) {
         draw_centred_text(
             canvas,
             layout.title_bar,
-            "WINAMP-RS",
+            current(StringId::AppTitle),
             skin.palette.title_text,
         );
     }
@@ -252,10 +253,11 @@ fn draw_main(canvas: &mut impl Canvas, model: &UiModel, skin: &ActiveSkin) {
     );
 
     canvas.fill_rect(layout.info, skin.palette.panel);
-    let info = format!(
-        "{} kHz  {} ch",
-        model.status.output.sample_rate() / 1_000,
-        model.status.output.channels()
+    let rate = (model.status.output.sample_rate() / 1_000).to_string();
+    let channels = model.status.output.channels().to_string();
+    let info = current_format(
+        StringId::MainInfoFormat,
+        &[("rate", rate.as_str()), ("channels", channels.as_str())],
     );
     canvas.draw_text(
         layout.info.x + 2,
@@ -284,12 +286,18 @@ fn draw_main_controls(
 ) {
     for (button, rect) in layout.buttons {
         let (label, active) = match button {
-            TransportButton::Previous => ("|<", false),
-            TransportButton::Play => (">", model.status.state == PlaybackState::Playing),
-            TransportButton::Pause => ("||", model.status.state == PlaybackState::Paused),
-            TransportButton::Stop => ("[]", false),
-            TransportButton::Next => (">|", false),
-            TransportButton::Eject => ("^", false),
+            TransportButton::Previous => (current(StringId::TransportPrevious), false),
+            TransportButton::Play => (
+                current(StringId::TransportPlay),
+                model.status.state == PlaybackState::Playing,
+            ),
+            TransportButton::Pause => (
+                current(StringId::TransportPause),
+                model.status.state == PlaybackState::Paused,
+            ),
+            TransportButton::Stop => (current(StringId::TransportStop), false),
+            TransportButton::Next => (current(StringId::TransportNext), false),
+            TransportButton::Eject => (current(StringId::TransportEject), false),
         };
         draw_button(canvas, rect, label, active, skin.palette);
     }
@@ -316,28 +324,28 @@ fn draw_main_controls(
     draw_toggle(
         canvas,
         layout.shuffle,
-        "SHUF",
+        current(StringId::ToggleShuffle),
         model.status.shuffle,
         skin.palette,
     );
     draw_toggle(
         canvas,
         layout.repeat,
-        "REP",
+        current(StringId::ToggleRepeat),
         model.status.repeat != RepeatMode::Off,
         skin.palette,
     );
     draw_toggle(
         canvas,
         layout.equalizer_toggle,
-        "EQ",
+        current(StringId::ToggleEqualizer),
         model.eq.enabled,
         skin.palette,
     );
     draw_toggle(
         canvas,
         layout.playlist_toggle,
-        "PL",
+        current(StringId::TogglePlaylist),
         !model.playlist.is_empty(),
         skin.palette,
     );

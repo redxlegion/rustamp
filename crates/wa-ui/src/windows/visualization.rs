@@ -6,6 +6,7 @@ use crate::canvas::{Canvas, Color, Rect};
 use crate::model::{HitTarget, UiAction, UiModel};
 use crate::scale::ScaledCanvas;
 use crate::skin::Skin;
+use crate::strings::{StringId, current};
 use crate::widgets::draw_centred_text;
 use wa_plugin_host::VisBuffer;
 
@@ -67,7 +68,7 @@ fn draw_visualization(
     draw_centred_text(
         canvas,
         layout.title_bar,
-        "SPECTRUM",
+        current(StringId::VisualizationTitle),
         skin.palette.title_text,
     );
 
@@ -84,7 +85,12 @@ fn draw_visualization(
         i32::try_from(VIS_WINDOW_SIZE.1).unwrap_or(116) - layout.area.bottom(),
     );
     if !footer.is_empty() {
-        draw_centred_text(canvas, footer, "40 Hz - 16 kHz", skin.palette.dim_text);
+        draw_centred_text(
+            canvas,
+            footer,
+            current(StringId::VisualizationFrequencyRange),
+            skin.palette.dim_text,
+        );
     }
 
     if let Some(shape) = skin.mask("mb") {

@@ -1,6 +1,8 @@
 //! Command implementations.
 
-use crate::cli::{Cli, Command, ConfigAction, LibraryAction, PlaylistAction, PluginsAction};
+use crate::cli::{
+    Cli, Command, ConfigAction, LibraryAction, PlaylistAction, PluginsAction, TagAction,
+};
 use crate::logging;
 use anyhow::{Context, bail};
 use crossbeam_channel::{RecvTimeoutError, Sender};
@@ -12,7 +14,10 @@ use wa_audio::{NullSink, OutputSink};
 use wa_codec::SeekMode;
 use wa_core::time::format_mmss;
 use wa_core::{Pan, PlaybackState, PlayerCommand, PlayerEvent, StreamFormat, Volume};
-use wa_dsp::{DspChain, DspStage, Equalizer, EqualizerHandle, GainStage, GainStageHandle};
+use wa_dsp::{
+    DspChain, DspStage, Equalizer, EqualizerHandle, EqualizerSettings, GainStage, GainStageHandle,
+};
+use wa_metadata::Tags;
 use wa_output_cpal::{CpalSink, DeviceSelector};
 use wa_player::{
     Player, PlayerEventKind, PlayerRequest, PlayerStatus, RepeatMode, ReplayGainSettings,
@@ -26,6 +31,7 @@ use wa_ui::{
 };
 
 /// Runs the command selected on the command line.
+#[allow(clippy::too_many_lines)]
 pub fn run(cli: &Cli) -> anyhow::Result<()> {
     let paths =
         wa_config::Paths::discover().context("failed to determine application directories")?;
@@ -88,6 +94,43 @@ pub fn run(cli: &Cli) -> anyhow::Result<()> {
         Command::Playlist { action } => match action {
             PlaylistAction::Show { path } => playlist_show(path)?,
             PlaylistAction::Create { output, paths } => playlist_create(output, paths)?,
+        },
+        Command::Tag { action } => match action {
+            TagAction::Get { path } => tag_get(path)?,
+            TagAction::Set {
+                path,
+                title,
+                artist,
+                album,
+                album_artist,
+                genre,
+                year,
+                track,
+                track_total,
+                disc,
+                disc_total,
+                comment,
+                composer,
+                isrc,
+            } => tag_set(
+                path,
+                &Tags {
+                    title: title.clone(),
+                    artists: artist.clone(),
+                    album: album.clone(),
+                    album_artist: album_artist.clone(),
+                    genres: genre.clone(),
+                    year: *year,
+                    track_number: *track,
+                    track_total: *track_total,
+                    disc_number: *disc,
+                    disc_total: *disc_total,
+                    comment: comment.clone(),
+                    composer: composer.clone(),
+                    isrc: isrc.clone(),
+                    ..Tags::default()
+                },
+            )?,
         },
         Command::Plugins { action } => match action {
             PluginsAction::List => {
@@ -301,6 +344,8 @@ fn play(args: PlayArgs, config: &wa_config::Config) -> anyhow::Result<()> {
         Arc::new(PluginDecoderOpener::new(host)),
         replay_gain_settings(config),
         gain,
+        config.playback.speed,
+        config.playback.crossfade_ms,
     )
     .context("cannot start the player")?;
     player
@@ -454,6 +499,12 @@ fn ui(
 ) -> anyhow::Result<()> {
     let scale = scale.unwrap_or(config.ui.scale).max(1);
 
+    let locale = config.ui.locale.clone().unwrap_or_else(|| "en".to_owned());
+    let data_dir = wa_config::Paths::discover()
+        .map(|paths| paths.data_dir().to_path_buf())
+        .unwrap_or_default();
+    wa_ui::strings::install(wa_ui::strings::Strings::load(&locale, &data_dir));
+
     if let Some(snapshot) = snapshot {
         let bytes = render_snapshot_from_files(paths, scale, skin)?;
         std::fs::write(snapshot, &bytes)
@@ -469,7 +520,7 @@ fn ui(
         scale,
         skin: config.ui.skin.clone(),
         always_on_top: config.ui.always_on_top,
-        ..UiSettings::default()
+        eq: EqualizerSettings::default(),
     };
     let eq_handle = EqualizerHandle::new(settings.eq.clamped());
     let mut stages: Vec<Box<dyn DspStage>> =
@@ -495,6 +546,8 @@ fn ui(
         Arc::new(PluginDecoderOpener::new(host)),
         replay_gain_settings(config),
         gain,
+        config.playback.speed,
+        config.playback.crossfade_ms,
     )
     .context("cannot start the player")?;
     player
@@ -669,8 +722,65 @@ fn print_event(event: &PlayerEvent) {
         PlayerEvent::PanChanged { pan } => println!("pan: {:.2}", pan.get()),
         PlayerEvent::Underrun { frames } => println!("underrun: {frames} frame(s)"),
         PlayerEvent::DeviceLost { reason } => println!("device lost: {reason}"),
+        PlayerEvent::DeviceRecovered { reason } => println!("device recovered: {reason}"),
         PlayerEvent::Error { message } => eprintln!("error: {message}"),
     }
+}
+
+/// Prints the tags of an audio file.
+fn tag_get(path: &Path) -> anyhow::Result<()> {
+    let tags = wa_metadata::read_tags(path)
+        .with_context(|| format!("cannot read the tags of {}", path.display()))?;
+
+    println!("file: {}", path.display());
+    if let Some(title) = &tags.title {
+        println!("title: {title}");
+    }
+    if !tags.artists.is_empty() {
+        println!("artist: {}", tags.artists.join("; "));
+    }
+    if let Some(album) = &tags.album {
+        println!("album: {album}");
+    }
+    if let Some(album_artist) = &tags.album_artist {
+        println!("album artist: {album_artist}");
+    }
+    if !tags.genres.is_empty() {
+        println!("genre: {}", tags.genres.join("; "));
+    }
+    if let Some(year) = tags.year {
+        println!("year: {year}");
+    }
+    if let Some(track) = tags.track_number {
+        println!("track: {track}");
+    }
+    if let Some(total) = tags.track_total {
+        println!("track total: {total}");
+    }
+    if let Some(disc) = tags.disc_number {
+        println!("disc: {disc}");
+    }
+    if let Some(total) = tags.disc_total {
+        println!("disc total: {total}");
+    }
+    if let Some(comment) = &tags.comment {
+        println!("comment: {comment}");
+    }
+    if let Some(composer) = &tags.composer {
+        println!("composer: {composer}");
+    }
+    if let Some(isrc) = &tags.isrc {
+        println!("isrc: {isrc}");
+    }
+    Ok(())
+}
+
+/// Writes tags into an audio file.
+fn tag_set(path: &Path, tags: &Tags) -> anyhow::Result<()> {
+    wa_metadata::write_tags(path, tags)
+        .with_context(|| format!("cannot write the tags of {}", path.display()))?;
+    println!("wrote the tags of {}", path.display());
+    Ok(())
 }
 
 /// Prints the entries of a playlist file.

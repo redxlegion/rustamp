@@ -8,6 +8,7 @@ use crate::canvas::{Canvas, Rect};
 use crate::model::{HitTarget, UiAction, UiModel};
 use crate::scale::ScaledCanvas;
 use crate::skin::Skin;
+use crate::strings::{StringId, current, current_format};
 use crate::widgets::{draw_centred_text, glyph_width, text_width};
 
 /// Height of one playlist row, in logical pixels.
@@ -80,7 +81,7 @@ fn draw_playlist(canvas: &mut impl Canvas, model: &UiModel, skin: &ActiveSkin) {
     draw_centred_text(
         canvas,
         layout.title_bar,
-        "PLAYLIST",
+        current(StringId::PlaylistTitle),
         skin.palette.title_text,
     );
 
@@ -134,10 +135,11 @@ fn draw_playlist(canvas: &mut impl Canvas, model: &UiModel, skin: &ActiveSkin) {
     }
 
     canvas.fill_rect(layout.footer, skin.palette.title_bar);
+    let count = model.playlist.len().to_string();
     draw_centred_text(
         canvas,
         layout.footer,
-        &format!("{} tracks", model.playlist.len()),
+        &current_format(StringId::PlaylistTrackCount, &[("count", count.as_str())]),
         skin.palette.title_text,
     );
 

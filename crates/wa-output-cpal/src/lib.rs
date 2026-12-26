@@ -143,7 +143,11 @@ pub struct CpalSink {
     selector: DeviceSelector,
     device: Option<Device>,
     stream_config: Option<StreamConfig>,
+    config: Option<SinkConfig>,
     stream: Option<Stream>,
+    /// The configured device failed and the sink fell back to the default
+    /// device; sticky for the session.
+    use_default: bool,
     errors: Arc<DeviceErrors>,
     latency_frames: Arc<AtomicU64>,
     description: String,
@@ -156,11 +160,36 @@ impl CpalSink {
             selector,
             device: None,
             stream_config: None,
+            config: None,
             stream: None,
+            use_default: false,
             errors: Arc::new(DeviceErrors::default()),
             latency_frames: Arc::new(AtomicU64::new(0)),
             description: String::new(),
         }
+    }
+
+    /// Selects a device and negotiates an F32 stream configuration for it.
+    fn negotiate(
+        selector: &DeviceSelector,
+        config: SinkConfig,
+    ) -> Result<(Device, StreamConfig), OutputError> {
+        let device = select_device(&cpal::default_host(), selector)?;
+        let stream_config = device
+            .supported_output_configs()
+            .map_err(|err| OutputError::Stream(err.to_string()))?
+            .filter(|range| range.sample_format() == SampleFormat::F32)
+            .filter(|range| range.channels() == config.channels)
+            .find(|range| {
+                range.min_sample_rate() <= config.sample_rate
+                    && range.max_sample_rate() >= config.sample_rate
+            })
+            .map(|range| range.with_sample_rate(config.sample_rate).config())
+            .ok_or(OutputError::UnsupportedFormat {
+                sample_rate: config.sample_rate,
+                channels: config.channels,
+            })?;
+        Ok((device, stream_config))
     }
 
     /// Returns the device selection.
@@ -181,22 +210,7 @@ impl std::fmt::Debug for CpalSink {
 
 impl OutputSink for CpalSink {
     fn open(&mut self, config: SinkConfig) -> Result<(), OutputError> {
-        let device = select_device(&cpal::default_host(), &self.selector)?;
-
-        let stream_config = device
-            .supported_output_configs()
-            .map_err(|err| OutputError::Stream(err.to_string()))?
-            .filter(|range| range.sample_format() == SampleFormat::F32)
-            .filter(|range| range.channels() == config.channels)
-            .find(|range| {
-                range.min_sample_rate() <= config.sample_rate
-                    && range.max_sample_rate() >= config.sample_rate
-            })
-            .map(|range| range.with_sample_rate(config.sample_rate).config())
-            .ok_or(OutputError::UnsupportedFormat {
-                sample_rate: config.sample_rate,
-                channels: config.channels,
-            })?;
+        let (device, stream_config) = Self::negotiate(&self.selector, config)?;
 
         let name = device.description().map_or_else(
             |_| "unknown device".to_owned(),
@@ -206,10 +220,20 @@ impl OutputSink for CpalSink {
 
         self.device = Some(device);
         self.stream_config = Some(stream_config);
+        self.config = Some(config);
         Ok(())
     }
 
     fn start(&mut self, source: Box<dyn AudioSource>) -> Result<(), OutputError> {
+        if self.use_default {
+            // The configured device failed earlier; stay on the default device.
+            if let Some(config) = self.config {
+                let (device, stream_config) = Self::negotiate(&DeviceSelector::Default, config)?;
+                self.device = Some(device);
+                self.stream_config = Some(stream_config);
+            }
+        }
+
         let device = self
             .device
             .as_ref()
@@ -223,38 +247,48 @@ impl OutputSink for CpalSink {
         let latency = Arc::clone(&self.latency_frames);
         let sample_rate = f64::from(stream_config.sample_rate);
 
-        let stream = device
-            .build_output_stream_raw(
-                stream_config,
-                SampleFormat::F32,
-                move |data: &mut Data, info: &cpal::OutputCallbackInfo| {
-                    // The backend predicts when this buffer reaches the device; the delta from
-                    // the callback instant is the latency the position clock must discount.
-                    let timestamp = info.timestamp();
-                    if let Some(delay) = timestamp
-                        .playback
-                        .checked_duration_since(timestamp.callback)
-                    {
-                        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                        let frames = (delay.as_secs_f64() * sample_rate).round() as u64;
-                        latency.store(frames, Ordering::Relaxed);
-                    }
+        let stream = match device.build_output_stream_raw(
+            stream_config,
+            SampleFormat::F32,
+            move |data: &mut Data, info: &cpal::OutputCallbackInfo| {
+                // The backend predicts when this buffer reaches the device; the delta from
+                // the callback instant is the latency the position clock must discount.
+                let timestamp = info.timestamp();
+                if let Some(delay) = timestamp
+                    .playback
+                    .checked_duration_since(timestamp.callback)
+                {
+                    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                    let frames = (delay.as_secs_f64() * sample_rate).round() as u64;
+                    latency.store(frames, Ordering::Relaxed);
+                }
 
-                    if let Some(samples) = data.as_slice_mut::<f32>() {
-                        source.fill(samples);
-                    }
-                },
-                move |error: cpal::Error| errors.record(&error),
-                None,
-            )
-            .map_err(|err| OutputError::Stream(err.to_string()))?;
+                if let Some(samples) = data.as_slice_mut::<f32>() {
+                    source.fill(samples);
+                }
+            },
+            move |error: cpal::Error| errors.record(&error),
+            None,
+        ) {
+            Ok(stream) => stream,
+            Err(err) => {
+                // The configured device is dead: fall back to the default
+                // device on the next start and stay on it.
+                self.use_default = true;
+                return Err(OutputError::Stream(err.to_string()));
+            }
+        };
 
-        stream
-            .play()
-            .map_err(|err| OutputError::Stream(err.to_string()))?;
-
-        self.stream = Some(stream);
-        Ok(())
+        match stream.play() {
+            Ok(()) => {
+                self.stream = Some(stream);
+                Ok(())
+            }
+            Err(err) => {
+                self.use_default = true;
+                Err(OutputError::Stream(err.to_string()))
+            }
+        }
     }
 
     fn stop(&mut self) -> Result<(), OutputError> {

@@ -24,6 +24,7 @@ wa-plugin-host = { workspace = true }
 wa-skin = { workspace = true }
 wa-ui = { workspace = true }
 wa-library = { workspace = true }
+wa-metadata = { workspace = true }
 anyhow = { workspace = true }
 clap = { workspace = true }
 crossbeam-channel = { workspace = true }

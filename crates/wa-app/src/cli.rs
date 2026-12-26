@@ -57,7 +57,7 @@ pub enum Command {
 
     /// Play audio files.
     Play {
-        /// Files to play, in order.
+        /// Files or `http(s)` URLs to play, in order.
         #[arg(required = true)]
         paths: Vec<PathBuf>,
 
@@ -87,6 +87,13 @@ pub enum Command {
         /// What to do.
         #[command(subcommand)]
         action: PlaylistAction,
+    },
+
+    /// Read and write the tags of an audio file.
+    Tag {
+        /// What to do.
+        #[command(subcommand)]
+        action: TagAction,
     },
 
     /// Work with the media library.
@@ -187,6 +194,77 @@ pub enum LibraryAction {
         /// Use a specific library database instead of the platform default.
         #[arg(long, value_name = "PATH")]
         db: Option<PathBuf>,
+    },
+}
+
+/// Tag subcommands.
+#[derive(Debug, Subcommand)]
+#[allow(clippy::large_enum_variant)]
+pub enum TagAction {
+    /// Print the tags of an audio file.
+    Get {
+        /// Audio file to read.
+        path: PathBuf,
+    },
+
+    /// Write tags into an audio file.
+    ///
+    /// Only the supplied fields change; the others keep what the file holds.
+    Set {
+        /// Audio file to write.
+        path: PathBuf,
+
+        /// Track title.
+        #[arg(long, value_name = "TEXT")]
+        title: Option<String>,
+
+        /// Track artist; repeat the flag for several artists.
+        #[arg(long, value_name = "TEXT")]
+        artist: Vec<String>,
+
+        /// Album title.
+        #[arg(long, value_name = "TEXT")]
+        album: Option<String>,
+
+        /// Album artist.
+        #[arg(long, value_name = "TEXT")]
+        album_artist: Option<String>,
+
+        /// Genre; repeat the flag for several genres.
+        #[arg(long, value_name = "TEXT")]
+        genre: Vec<String>,
+
+        /// Release year.
+        #[arg(long, value_name = "YEAR")]
+        year: Option<u32>,
+
+        /// Track number.
+        #[arg(long, value_name = "N")]
+        track: Option<u32>,
+
+        /// Number of tracks on the album.
+        #[arg(long, value_name = "N")]
+        track_total: Option<u32>,
+
+        /// Disc number.
+        #[arg(long, value_name = "N")]
+        disc: Option<u32>,
+
+        /// Number of discs.
+        #[arg(long, value_name = "N")]
+        disc_total: Option<u32>,
+
+        /// Free-form comment.
+        #[arg(long, value_name = "TEXT")]
+        comment: Option<String>,
+
+        /// Composer.
+        #[arg(long, value_name = "TEXT")]
+        composer: Option<String>,
+
+        /// International Standard Recording Code.
+        #[arg(long, value_name = "CODE")]
+        isrc: Option<String>,
     },
 }
 

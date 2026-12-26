@@ -10,13 +10,13 @@ publish.workspace = true
 [dependencies]
 wa-core = { workspace = true }
 wa-codec = { workspace = true }
+wa-dsp = { workspace = true }
 rubato = { workspace = true }
 rtrb = { workspace = true }
 crossbeam-channel = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
-wa-dsp = { workspace = true }
 rtrb = { workspace = true }
 assert_no_alloc = "1.1"
 tempfile = { workspace = true }

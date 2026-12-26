@@ -22,6 +22,7 @@ pub mod skin;
 pub mod snapshot;
 pub mod software;
 pub mod sprite_font;
+pub mod strings;
 pub mod widgets;
 pub mod windows;
 
@@ -40,6 +41,7 @@ pub use skin::Skin;
 pub use snapshot::{encode_png, render_snapshot};
 pub use software::SoftwareCanvas;
 pub use sprite_font::draw_sprite_text;
+pub use strings::{StringId, Strings};
 pub use windows::draw_backdrop;
 pub use windows::equalizer::{
     EQ_WINDOW_SIZE, EqualizerLayout, equalizer_action, equalizer_hit_test, equalizer_layout,
