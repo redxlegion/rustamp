@@ -38,6 +38,13 @@ pub enum EngineCommand {
         /// Playback speed, 0.5×–2.0×.
         speed: f32,
     },
+    /// Starts fading from the current source into a new one.
+    OpenNext {
+        /// Decoder for the incoming source.
+        decoder: Box<dyn Decoder>,
+        /// Frame to start the incoming source from.
+        start_frame: u64,
+    },
     /// Seeks the current source.
     Seek {
         /// Target frame.
@@ -61,6 +68,7 @@ impl std::fmt::Debug for EngineCommand {
                 .debug_struct("Open")
                 .field("start_frame", start_frame)
                 .finish_non_exhaustive(),
+            Self::OpenNext { .. } => f.write_str("OpenNext"),
             Self::Seek { frame } => f.debug_struct("Seek").field("frame", frame).finish(),
             Self::SetProcessor { .. } => f.write_str("SetProcessor"),
             Self::Stop => f.write_str("Stop"),
@@ -74,6 +82,8 @@ impl std::fmt::Debug for EngineCommand {
 pub enum EngineEvent {
     /// The current source reached its end.
     SourceEnded,
+    /// A crossfade promoted the incoming source to the current one.
+    SourceChanged,
     /// The output device ran out of audio.
     Underrun {
         /// Frames of silence that were inserted.
@@ -100,6 +110,8 @@ pub struct EngineConfig {
     pub ring_frames: usize,
     /// Frames that must be queued before playback starts, in frames.
     pub prebuffer_frames: usize,
+    /// Crossfade window in frames; `0` disables crossfading.
+    pub fade_frames: usize,
 }
 
 impl EngineConfig {
@@ -109,6 +121,7 @@ impl EngineConfig {
             output,
             ring_frames: 16_384,
             prebuffer_frames: 1_024,
+            fade_frames: 0,
         }
     }
 }
@@ -292,6 +305,22 @@ impl Engine {
             decoder,
             start_frame,
             speed,
+        })
+    }
+
+    /// Starts fading from the current source into a new one.
+    ///
+    /// The incoming source plays at the current session's speed. When
+    /// crossfading is disabled, or the incoming source has no known length
+    /// or is shorter than the fade window, the current source plays out.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the engine has stopped.
+    pub fn open_next(&self, decoder: Box<dyn Decoder>, start_frame: u64) -> Result<(), AudioError> {
+        self.send(EngineCommand::OpenNext {
+            decoder,
+            start_frame,
         })
     }
 
@@ -485,8 +514,16 @@ struct DecodeThread {
     events: Sender<EngineEvent>,
     config: EngineConfig,
     session: Option<Session>,
+    /// Incoming session of an in-progress crossfade.
+    next_session: Option<Session>,
+    /// Frames already mixed during the current crossfade.
+    fade_progress: usize,
+    /// Speed of the current session, reused when opening the next one.
+    speed: f32,
     processor: Option<Box<dyn AudioProcessor>>,
     chunk: Vec<f32>,
+    /// Scratch for the incoming session during a crossfade.
+    next_chunk: Vec<f32>,
     reported_underruns: u64,
 }
 
@@ -507,10 +544,16 @@ impl DecodeThread {
                 start_frame,
                 speed,
             } => self.open(decoder, start_frame, speed),
+            EngineCommand::OpenNext {
+                decoder,
+                start_frame,
+            } => self.open_next(decoder, start_frame),
             EngineCommand::Seek { frame } => self.seek(frame),
             EngineCommand::SetProcessor { processor } => self.processor = processor,
             EngineCommand::Stop => {
                 self.session = None;
+                self.next_session = None;
+                self.fade_progress = 0;
                 self.shared.active.store(false, Ordering::Release);
                 self.shared.flush(0);
             }
@@ -526,6 +569,9 @@ impl DecodeThread {
 
         match Session::new(decoder, self.config.output, start_frame, speed) {
             Ok(session) => {
+                self.speed = speed;
+                self.next_session = None;
+                self.fade_progress = 0;
                 let scale = f64::from(session.source_format().sample_rate())
                     / f64::from(self.config.output.sample_rate())
                     * f64::from(speed);
@@ -560,7 +606,12 @@ impl DecodeThread {
         }
 
         match session.seek(frame) {
-            Ok(position) => self.shared.flush(position),
+            Ok(position) => {
+                // A seek cancels an in-progress crossfade.
+                self.next_session = None;
+                self.fade_progress = 0;
+                self.shared.flush(position);
+            }
             Err(err) => {
                 self.emit(EngineEvent::Error {
                     message: err.to_string(),
@@ -568,6 +619,38 @@ impl DecodeThread {
                 self.shared.active.store(false, Ordering::Release);
                 self.shared.flush(0);
                 self.session = None;
+                self.next_session = None;
+                self.fade_progress = 0;
+            }
+        }
+    }
+
+    /// Stores a new session for a crossfade into it.
+    fn open_next(&mut self, decoder: Box<dyn Decoder>, start_frame: u64) {
+        if self.config.fade_frames == 0 || self.session.is_none() {
+            // No fade configured, or nothing to fade from: replace the
+            // current session.
+            self.open(decoder, start_frame, self.speed);
+            return;
+        }
+
+        // A fade only starts when the next track's length is known and at
+        // least the fade window; otherwise the current track plays out.
+        let frames = decoder.format().frames();
+        if frames.is_none_or(|frames| frames < self.config.fade_frames as u64) {
+            return;
+        }
+
+        match Session::new(decoder, self.config.output, start_frame, self.speed) {
+            Ok(next) => {
+                self.next_session = Some(next);
+                self.fade_progress = 0;
+            }
+            Err(err) => {
+                self.emit(EngineEvent::Error {
+                    message: err.to_string(),
+                });
+                // The current track plays out.
             }
         }
     }
@@ -607,6 +690,9 @@ impl DecodeThread {
         };
 
         if self.shared.paused.load(Ordering::Relaxed) {
+            // Pause cancels an in-progress crossfade.
+            self.next_session = None;
+            self.fade_progress = 0;
             idle();
             return;
         }
@@ -626,21 +712,18 @@ impl DecodeThread {
         let frames = (free / channels).min(DECODE_CHUNK_FRAMES);
         let gain = Gain::new(self.shared.volume(), self.shared.pan());
 
+        if self.next_session.is_some() {
+            self.produce_fade(frames, channels, gain);
+            return;
+        }
+
         match session.produce(&mut self.chunk[..frames * channels], gain) {
             Ok(0) => {
                 self.emit(EngineEvent::SourceEnded);
                 self.shared.active.store(false, Ordering::Release);
                 self.session = None;
             }
-            Ok(written) => {
-                let output = self.config.output;
-                let samples = &mut self.chunk[..written * channels];
-                if let Some(processor) = self.processor.as_mut() {
-                    processor.process(samples, output);
-                }
-                publish_interleaved(&mut self.tap, samples);
-                self.producer.push(samples);
-            }
+            Ok(written) => self.push_output(written, channels),
             Err(err) => {
                 self.emit(EngineEvent::Error {
                     message: err.to_string(),
@@ -648,6 +731,90 @@ impl DecodeThread {
                 self.shared.active.store(false, Ordering::Release);
                 self.shared.flush(0);
                 self.session = None;
+            }
+        }
+    }
+
+    /// Runs the processor, visualisation tap and ring on `written` frames of
+    /// `self.chunk`.
+    fn push_output(&mut self, written: usize, channels: usize) {
+        let output = self.config.output;
+        let samples = &mut self.chunk[..written * channels];
+        if let Some(processor) = self.processor.as_mut() {
+            processor.process(samples, output);
+        }
+        publish_interleaved(&mut self.tap, samples);
+        self.producer.push(samples);
+    }
+
+    /// Makes the incoming session the current one and ends the crossfade.
+    fn promote_next(&mut self) {
+        if self.next_session.is_some() {
+            self.session = self.next_session.take();
+            self.fade_progress = 0;
+            self.emit(EngineEvent::SourceChanged);
+        }
+    }
+
+    /// Produces one chunk from both sessions and mixes it with equal-power
+    /// ramps over the fade window.
+    fn produce_fade(&mut self, frames: usize, channels: usize, gain: Gain) {
+        let Some(session) = self.session.as_mut() else {
+            return;
+        };
+        let Some(next) = self.next_session.as_mut() else {
+            return;
+        };
+        let outgoing = session.produce(&mut self.chunk[..frames * channels], gain);
+        let incoming = next.produce(&mut self.next_chunk[..frames * channels], gain);
+        match (outgoing, incoming) {
+            (Ok(out_written), Ok(in_written)) => {
+                if out_written == 0 || in_written == 0 {
+                    // One side is exhausted: promote the incoming session
+                    // and push the remaining audio unmixed.
+                    self.promote_next();
+                    if out_written == 0 && in_written == 0 {
+                        self.emit(EngineEvent::SourceEnded);
+                        self.shared.active.store(false, Ordering::Release);
+                        self.session = None;
+                        return;
+                    }
+                    if out_written == 0 {
+                        self.chunk[..in_written * channels]
+                            .copy_from_slice(&self.next_chunk[..in_written * channels]);
+                        self.push_output(in_written, channels);
+                    } else {
+                        self.push_output(out_written, channels);
+                    }
+                    return;
+                }
+                let mixed = out_written.min(in_written);
+                let fade_frames = self.config.fade_frames;
+                for frame in 0..mixed {
+                    let t = (self.fade_progress + frame) as f32 / fade_frames as f32;
+                    let out_gain = (std::f32::consts::FRAC_PI_2 * t).cos();
+                    let in_gain = (std::f32::consts::FRAC_PI_2 * t).sin();
+                    for channel in 0..channels {
+                        let index = frame * channels + channel;
+                        self.chunk[index] =
+                            self.chunk[index] * out_gain + self.next_chunk[index] * in_gain;
+                    }
+                }
+                self.fade_progress += mixed;
+                if self.fade_progress >= fade_frames {
+                    self.promote_next();
+                }
+                self.push_output(mixed, channels);
+            }
+            (Err(err), _) | (_, Err(err)) => {
+                self.emit(EngineEvent::Error {
+                    message: err.to_string(),
+                });
+                self.shared.active.store(false, Ordering::Release);
+                self.shared.flush(0);
+                self.session = None;
+                self.next_session = None;
+                self.fade_progress = 0;
             }
         }
     }
@@ -710,8 +877,12 @@ fn decode_loop(init: DecodeThreadInit) {
         events: init.events,
         config: init.config,
         session: None,
+        next_session: None,
+        fade_progress: 0,
+        speed: 1.0,
         processor: None,
         chunk: vec![0.0_f32; DECODE_CHUNK_FRAMES * channels],
+        next_chunk: vec![0.0_f32; DECODE_CHUNK_FRAMES * channels],
         reported_underruns: 0,
     }
     .run(init.consumer);

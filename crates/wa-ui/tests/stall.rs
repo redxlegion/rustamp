@@ -45,6 +45,7 @@ fn a_stalled_ui_thread_does_not_starve_playback() {
         },
         GainStageHandle::new(),
         1.0,
+        0,
     )
     .expect("start player");
     player

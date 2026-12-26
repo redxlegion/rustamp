@@ -32,6 +32,7 @@ fn player() -> Player {
         },
         GainStageHandle::new(),
         1.0,
+        0,
     )
     .expect("start player")
 }

@@ -302,6 +302,7 @@ fn play(args: PlayArgs, config: &wa_config::Config) -> anyhow::Result<()> {
         replay_gain_settings(config),
         gain,
         config.playback.speed,
+        config.playback.crossfade_ms,
     )
     .context("cannot start the player")?;
     player
@@ -497,6 +498,7 @@ fn ui(
         replay_gain_settings(config),
         gain,
         config.playback.speed,
+        config.playback.crossfade_ms,
     )
     .context("cannot start the player")?;
     player

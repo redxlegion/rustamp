@@ -286,7 +286,8 @@ impl Player {
     /// `opener` opens every track the player starts; `replay_gain`
     /// configures per-track gain application and `gain` is the handle
     /// the player writes the resolved gain to. `speed` is the initial
-    /// playback speed, 0.5×–2.0×.
+    /// playback speed, 0.5×–2.0×; `crossfade_ms` is the crossfade window
+    /// in milliseconds (0 disables crossfading).
     ///
     /// # Errors
     ///
@@ -299,6 +300,7 @@ impl Player {
         replay_gain: ReplayGainSettings,
         gain: GainStageHandle,
         speed: f32,
+        crossfade_ms: u32,
     ) -> Result<Self, PlayerError> {
         if !(0.5..=2.0).contains(&speed) {
             return Err(PlayerError::InvalidArgument(format!(
@@ -336,6 +338,7 @@ impl Player {
                         replay_gain,
                         gain,
                         speed,
+                        crossfade_ms,
                     },
                     &request_rx,
                     event_tx,
@@ -470,6 +473,12 @@ struct Coordinator {
     loudness_cache: HashMap<(PathBuf, u64, SystemTime), Loudness>,
     /// Playback speed applied to every track the coordinator starts.
     speed: f32,
+    /// Crossfade window in frames; `0` disables crossfading.
+    fade_frames: usize,
+    /// Whether the current track has already been faded into.
+    fade_issued: bool,
+    /// The track a pending crossfade will promote, when one is in flight.
+    fade_target: Option<FadeTarget>,
     playlist: Playlist,
     queue: VecDeque<PathBuf>,
     ids: wa_core::IdGen,
@@ -522,6 +531,8 @@ impl Coordinator {
         self.current_id = None;
         self.current_path = None;
         self.duration_frames = None;
+        self.fade_issued = false;
+        self.fade_target = None;
         self.state = PlaybackState::Stopped;
         self.emit_core(PlayerEvent::StateChanged {
             state: PlaybackState::Stopped,
@@ -668,6 +679,8 @@ impl Coordinator {
                     Ok(()) => {
                         self.current_id = Some(id);
                         self.current_path = Some(path);
+                        self.fade_issued = false;
+                        self.fade_target = None;
                         self.set_state(PlaybackState::Playing);
                         self.emit_core(PlayerEvent::TrackStarted { track: id });
                         true
@@ -799,6 +812,8 @@ impl Coordinator {
         self.current_id = None;
         self.current_path = None;
         self.duration_frames = None;
+        self.fade_issued = false;
+        self.fade_target = None;
         self.set_state(PlaybackState::Stopped);
     }
 
@@ -821,6 +836,9 @@ impl Coordinator {
                     self.engine.set_paused(true);
                     self.set_state(PlaybackState::Paused);
                 }
+                // Pausing cancels an in-progress crossfade.
+                self.fade_issued = false;
+                self.fade_target = None;
             }
             PlayerCommand::Stop => self.stop(),
             PlayerCommand::Seek { position } => {
@@ -831,6 +849,9 @@ impl Coordinator {
                             message: err.to_string(),
                         });
                     }
+                    // Seeking cancels an in-progress crossfade.
+                    self.fade_issued = false;
+                    self.fade_target = None;
                 }
             }
             PlayerCommand::Next => self.start_next(),
@@ -945,8 +966,79 @@ impl Coordinator {
         true
     }
 
+    /// Pre-opens the next track when the current one is within the fade
+    /// window of its end, so the engine can crossfade into it.
+    fn maybe_start_fade(&mut self) {
+        if self.fade_frames == 0 || self.fade_issued || self.state != PlaybackState::Playing {
+            return;
+        }
+        let Some(duration) = self.duration_frames else {
+            return;
+        };
+        if self.engine.position_frames() < duration.saturating_sub(self.fade_frames as u64) {
+            return;
+        }
+        // Resolve the next track the way `start_next` would.
+        let resolved = if let Some(path) = self.queue.front() {
+            Some((None, path.clone()))
+        } else {
+            self.next_playlist_index().and_then(|index| {
+                self.playlist
+                    .get(index)
+                    .map(|entry| (Some(index), entry.path.clone()))
+            })
+        };
+        let Some((index, next_path)) = resolved else {
+            return;
+        };
+        self.fade_issued = true;
+        // The next track failing to open leaves the current track playing out.
+        let Ok(decoder) = self.opener.open(&next_path) else {
+            return;
+        };
+        let format = decoder.format();
+        if format
+            .frames()
+            .is_none_or(|frames| frames < self.fade_frames as u64)
+        {
+            // Too short or unknown length: no fade.
+            return;
+        }
+        self.apply_replay_gain(&next_path);
+        if self.engine.open_next(decoder, 0).is_ok() {
+            let id = match index {
+                Some(index) => self
+                    .playlist
+                    .get(index)
+                    .map_or_else(|| self.ids.next_track(), |entry| entry.id),
+                None => self.ids.next_track(),
+            };
+            self.fade_target = Some(FadeTarget {
+                index,
+                path: next_path,
+                id,
+                sample_rate: format.sample_rate(),
+                frames: format.frames(),
+            });
+        }
+    }
+
     fn handle_engine_event(&mut self, event: EngineEvent) {
         match event {
+            EngineEvent::SourceChanged => {
+                if let Some(target) = self.fade_target.take() {
+                    if let Some(track) = self.current_id {
+                        self.emit_core(PlayerEvent::TrackEnded { track });
+                    }
+                    self.current = target.index;
+                    self.current_id = Some(target.id);
+                    self.current_path = Some(target.path);
+                    self.current_rate = target.sample_rate;
+                    self.duration_frames = target.frames;
+                    self.set_state(PlaybackState::Playing);
+                    self.emit_core(PlayerEvent::TrackStarted { track: target.id });
+                }
+            }
             EngineEvent::SourceEnded => {
                 if let Some(track) = self.current_id {
                     self.emit_core(PlayerEvent::TrackEnded { track });
@@ -982,6 +1074,20 @@ impl Coordinator {
     }
 }
 
+/// A track a pending crossfade will promote when the fade completes.
+struct FadeTarget {
+    /// Playlist index of the incoming track, or `None` for queued tracks.
+    index: Option<usize>,
+    /// Path of the incoming track.
+    path: PathBuf,
+    /// Identifier assigned to the incoming track.
+    id: TrackId,
+    /// Sample rate of the incoming track.
+    sample_rate: u32,
+    /// Length of the incoming track, when known.
+    frames: Option<u64>,
+}
+
 /// The opener and per-track gain configuration a coordinator is
 /// started with.
 struct CoordinatorSetup {
@@ -989,6 +1095,7 @@ struct CoordinatorSetup {
     replay_gain: ReplayGainSettings,
     gain: GainStageHandle,
     speed: f32,
+    crossfade_ms: u32,
 }
 
 /// Body of the coordinator thread.
@@ -1005,8 +1112,13 @@ fn coordinate(
         replay_gain,
         gain,
         speed,
+        crossfade_ms,
     } = setup;
-    let engine = match Engine::start(sink, EngineConfig::new(output)) {
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let fade_frames = (f64::from(crossfade_ms) * f64::from(output.sample_rate()) / 1000.0) as usize;
+    let mut engine_config = EngineConfig::new(output);
+    engine_config.fade_frames = fade_frames;
+    let engine = match Engine::start(sink, engine_config) {
         Ok(engine) => engine,
         Err(err) => {
             let _ = events.try_send(PlayerEventKind::Core(PlayerEvent::Error {
@@ -1048,6 +1160,9 @@ fn coordinate(
         events,
         status,
         speed,
+        fade_frames,
+        fade_issued: false,
+        fade_target: None,
     };
     coordinator.publish();
 
@@ -1066,6 +1181,7 @@ fn coordinate(
             Err(RecvTimeoutError::Disconnected) => break,
         }
 
+        coordinator.maybe_start_fade();
         coordinator.maybe_emit_position();
         coordinator.publish();
     }

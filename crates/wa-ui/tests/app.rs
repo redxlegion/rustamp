@@ -38,6 +38,7 @@ fn app() -> UiApp {
         },
         GainStageHandle::new(),
         1.0,
+        0,
     )
     .expect("start player");
     let settings = UiSettings::default();
