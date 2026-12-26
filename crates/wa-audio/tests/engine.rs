@@ -812,6 +812,13 @@ impl OutputSink for FlakySink {
         }
         *self.inner.source.lock().expect("flaky sink mutex poisoned") = Some(source);
         self.inner.starts.fetch_add(1, Ordering::SeqCst);
+        // A real device starts its callback right away: pull once, so the
+        // fresh ring sees the epoch of the recovery.
+        let mut buffer = [0.0_f32; 2];
+        let mut guard = self.inner.source.lock().expect("flaky sink mutex poisoned");
+        if let Some(source) = guard.as_mut() {
+            let _ = source.fill(&mut buffer);
+        }
         Ok(())
     }
 
@@ -859,6 +866,13 @@ fn device_failure_recovers_and_resumes_playback() {
     engine
         .open(Box::new(TestDecoder::new(48_000, 2, 60_000)), 0, 1.0)
         .expect("open");
+    assert!(pump.pump_frames(4_096, 2) > 0);
+    // A seek starts a new epoch, so the ring the recovery installs starts
+    // in an epoch it has already seen.
+    engine.seek(5_000).expect("seek");
+    wait_until("the seek to rebase the clock", || {
+        engine.position_frames() >= 5_000
+    });
     assert!(pump.pump_frames(4_096, 2) > 0);
     let before = engine.position_frames();
 
