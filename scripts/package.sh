@@ -8,18 +8,31 @@ set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
+platform="$(uname -s)"
+arch="$(uname -m)"
+
+require_tool() {
+    local tool
+    for tool in "$@"; do
+        command -v "$tool" >/dev/null 2>&1 || {
+            echo "package.sh: required tool not found: $tool" >&2
+            exit 1
+        }
+    done
+}
+
 usage() {
-    cat <<'EOF'
+    cat <<EOF
 Usage: scripts/package.sh [--out-dir DIR]
 
 Builds the release binary and the icon, then writes the artifact for the
 platform it runs on into DIR (default: dist/):
 
-  rustamp-<version>-macos-arm64.dmg
-  rustamp-<version>-windows-x86_64.zip
-  rustamp-<version>-linux-x86_64.tar.gz
+  rustamp-<version>-macos-$arch.dmg
+  rustamp-<version>-windows-$arch.zip
+  rustamp-<version>-linux-$arch.tar.gz
 
-On macOS it also writes dist/Rustamp.app.
+On macOS it also writes Rustamp.app into DIR.
 EOF
 }
 
@@ -47,12 +60,39 @@ while [ $# -gt 0 ]; do
     esac
 done
 
-require_tool() {
-    command -v "$1" >/dev/null 2>&1 || {
-        echo "package.sh: required tool not found: $1" >&2
+# The output directory is resolved against the invoking directory, before the
+# script moves into the repository root, so a relative --out-dir keeps
+# pointing at the place the caller asked for.
+case "$out_dir" in
+    /*) ;;
+    *) out_dir="$PWD/$out_dir" ;;
+esac
+if [ "${#out_dir}" -gt 1 ]; then
+    out_dir="${out_dir%/}"
+fi
+
+# Everything below runs from the repository root, so the cargo commands find
+# the workspace no matter where the script was invoked from.
+cd "$root"
+
+# The tools are checked before the release build, so a missing one does not
+# waste a full build first.
+require_tool cargo
+case "$platform" in
+    Darwin)
+        require_tool iconutil hdiutil codesign plutil
+        ;;
+    Linux)
+        require_tool tar
+        ;;
+    MINGW*|CYGWIN*|MSYS*)
+        require_tool zip
+        ;;
+    *)
+        echo "package.sh: unsupported platform: $platform" >&2
         exit 1
-    }
-}
+        ;;
+esac
 
 # Staging is removed only on success; on failure it is left in place and its
 # path is reported, so a failed step can be inspected instead of hidden.
@@ -65,12 +105,20 @@ on_exit() {
 }
 trap on_exit EXIT
 
-version="$(sed -n '/^\[workspace\.package\]/,/^$/p' "$root/Cargo.toml" \
-    | sed -n 's/^version = "\(.*\)"/\1/p' | head -n 1)"
-[ -n "$version" ] || { echo "package.sh: could not read workspace version from Cargo.toml" >&2; exit 1; }
-
-platform="$(uname -s)"
-arch="$(uname -m)"
+version="$(awk '
+    /^\[workspace\.package\]/ { in_workspace_package = 1; next }
+    /^\[/ { in_workspace_package = 0 }
+    in_workspace_package && /^[[:space:]]*version[[:space:]]*=/ {
+        if (match($0, /"[^"]*"/)) {
+            print substr($0, RSTART + 1, RLENGTH - 2)
+            exit
+        }
+    }
+' "$root/Cargo.toml")"
+[ -n "$version" ] || {
+    echo "package.sh: could not read the workspace version from $root/Cargo.toml" >&2
+    exit 1
+}
 
 mkdir -p "$out_dir"
 
@@ -82,11 +130,6 @@ cargo run -p wa-icon --release --locked -- "$icon_dir"
 
 case "$platform" in
     Darwin)
-        require_tool iconutil
-        require_tool hdiutil
-        require_tool codesign
-        require_tool plutil
-
         app="$out_dir/Rustamp.app"
         rm -rf "$app"
         mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
@@ -152,7 +195,6 @@ EOF
         tar -czf "$tarball" -C "$staging" rustamp README.md NOTICE.md
         ;;
     MINGW*|CYGWIN*|MSYS*)
-        require_tool zip
         cp "$root/target/release/rustamp.exe" "$staging/rustamp.exe"
         cp "$root/packaging/README.md" "$root/packaging/NOTICE.md" "$staging/"
         zip_file="$out_dir/rustamp-$version-windows-$arch.zip"
