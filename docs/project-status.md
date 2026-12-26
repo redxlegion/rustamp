@@ -21,7 +21,7 @@
 | M4 — User interface | ✅ complete | fmt / clippy `-D warnings` / check / **312 tests**, including reference-image, stall and equalizer-latency regression tests |
 | M5 — Skinning | ✅ complete | fmt / clippy `-D warnings` / check / **401 tests**, including skin archive, font, mask, backdrop and GPU-core tests |
 | M6 — DSP and plugins | ✅ complete | fmt / clippy `-D warnings` / check / **471 tests**, including plugin loading, adapter, sample-plugin, replay-gain and vis-dispatch tests |
-| M7 — Advanced features | ✅ complete | fmt / clippy `-D warnings` / check / **525 tests**, including crossfade, speed, device-recovery, streaming, codec, tag-writing and localisation tests |
+| M7 — Advanced features | ✅ complete | fmt / clippy `-D warnings` / check / **529 tests**, including crossfade, speed, device-recovery, streaming, codec, tag-writing and localisation tests |
 | ADR-0017 — Opus and WavPack deferred | ✅ accepted | no mature pure-Rust decoder; FFI rejected by the dependency policy |
 | M8 — Production readiness | ⬜ not started | — |
 
