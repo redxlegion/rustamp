@@ -12,11 +12,12 @@ use symphonia::core::formats::probe::Hint;
 use symphonia::core::formats::{
     FormatOptions, FormatReader, SeekMode as SymphoniaSeekMode, SeekTo, TrackType,
 };
-use symphonia::core::io::{MediaSourceStream, MediaSourceStreamOptions};
+use symphonia::core::io::{MediaSource, MediaSourceStream, MediaSourceStreamOptions};
 use symphonia::core::meta::MetadataOptions;
 use symphonia::core::units::{Time, TimeBase, Timestamp};
 use symphonia::default::{get_codecs, get_probe};
 use wa_core::StreamFormat;
+use wa_net::HttpSource;
 
 /// Frames decoded per iteration while discarding audio after a seek.
 const DISCARD_CHUNK_FRAMES: usize = 4096;
@@ -72,21 +73,54 @@ impl SymphoniaDecoder {
             path: path.to_path_buf(),
             source,
         })?;
-        let stream = MediaSourceStream::new(Box::new(file), MediaSourceStreamOptions::default());
 
         let mut hint = Hint::new();
         if let Some(extension) = path.extension().and_then(|extension| extension.to_str()) {
             hint.with_extension(extension);
         }
 
+        Self::from_media_source(Box::new(file), path.to_path_buf(), &hint)
+    }
+
+    /// Opens an HTTP stream with the decoder that matches its content.
+    ///
+    /// The URL's file extension is used only as a hint; the container is detected from the
+    /// content.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the URL cannot be reached, holds no decodable audio track,
+    /// uses an unsupported format, or is malformed.
+    pub fn open_url(url: &str) -> Result<Self, CodecError> {
+        let source = HttpSource::open(url).map_err(|err| CodecError::Open {
+            path: PathBuf::from(url),
+            source: std::io::Error::other(err.to_string()),
+        })?;
+
+        let mut hint = Hint::new();
+        if let Some(extension) = url_extension(url) {
+            hint.with_extension(extension);
+        }
+
+        Self::from_media_source(Box::new(source), PathBuf::from(url), &hint)
+    }
+
+    /// Prepares a decoder for a media source.
+    fn from_media_source(
+        source: Box<dyn MediaSource>,
+        path: PathBuf,
+        hint: &Hint,
+    ) -> Result<Self, CodecError> {
+        let stream = MediaSourceStream::new(source, MediaSourceStreamOptions::default());
+
         let reader = get_probe()
             .probe(
-                &hint,
+                hint,
                 stream,
                 FormatOptions::default(),
                 MetadataOptions::default(),
             )
-            .map_err(|err| map_open_error(path, err))?;
+            .map_err(|err| map_open_error(&path, err))?;
 
         let track = reader
             .default_track(TrackType::Audio)
@@ -97,21 +131,17 @@ impl SymphoniaDecoder {
                     .find(|track| matches!(track.codec_params, Some(CodecParameters::Audio(_))))
             })
             .cloned()
-            .ok_or_else(|| CodecError::NoAudioTrack {
-                path: path.to_path_buf(),
-            })?;
+            .ok_or_else(|| CodecError::NoAudioTrack { path: path.clone() })?;
 
         let params = track
             .codec_params
             .as_ref()
             .and_then(CodecParameters::audio)
             .cloned()
-            .ok_or_else(|| CodecError::NoAudioTrack {
-                path: path.to_path_buf(),
-            })?;
+            .ok_or_else(|| CodecError::NoAudioTrack { path: path.clone() })?;
 
         let sample_rate = params.sample_rate.ok_or_else(|| CodecError::Unsupported {
-            path: path.to_path_buf(),
+            path: path.clone(),
             reason: "the audio track does not declare a sample rate".to_owned(),
         })?;
         let channel_count = params
@@ -119,24 +149,24 @@ impl SymphoniaDecoder {
             .as_ref()
             .map(Channels::count)
             .ok_or_else(|| CodecError::Unsupported {
-                path: path.to_path_buf(),
+                path: path.clone(),
                 reason: "the audio track does not declare a channel layout".to_owned(),
             })?;
         let channels = u16::try_from(channel_count).map_err(|_| CodecError::Unsupported {
-            path: path.to_path_buf(),
+            path: path.clone(),
             reason: format!("{channel_count} channels are not supported"),
         })?;
 
         let format =
             StreamFormat::new(sample_rate, channels).map_err(|err| CodecError::Unsupported {
-                path: path.to_path_buf(),
+                path: path.clone(),
                 reason: err.to_string(),
             })?;
 
         let decoder = get_codecs()
             .make_audio_decoder(&params, &AudioDecoderOptions::default())
             .map_err(|err| CodecError::Unsupported {
-                path: path.to_path_buf(),
+                path: path.clone(),
                 reason: err.to_string(),
             })?;
 
@@ -146,7 +176,7 @@ impl SymphoniaDecoder {
         };
 
         Ok(Self {
-            path: path.to_path_buf(),
+            path,
             reader,
             decoder,
             track_id: track.id,
@@ -357,6 +387,16 @@ impl Decoder for SymphoniaDecoder {
 
         Ok(self.frames_read)
     }
+}
+
+/// The file extension of a URL, if it has one.
+fn url_extension(url: &str) -> Option<&str> {
+    let path = url.split(['?', '#']).next()?;
+    let extension = path.rsplit_once('.')?.1;
+    if extension.is_empty() || extension.contains('/') {
+        return None;
+    }
+    Some(extension)
 }
 
 /// Maps a failure while probing a stream.

@@ -90,7 +90,45 @@ pub struct SymphoniaOpener;
 
 impl DecoderOpener for SymphoniaOpener {
     fn open(&self, path: &Path) -> Result<Box<dyn Decoder>, CodecError> {
-        wa_codec::open(path)
+        match path.to_str().and_then(stream_url) {
+            Some(url) => wa_codec::open_url(url),
+            None => wa_codec::open(path),
+        }
+    }
+}
+
+/// The HTTP URL `path` names, if it names one.
+///
+/// The player carries URLs as paths, so a track added as `http://host/file.mp3`
+/// reaches the opener as a path with that text.
+fn stream_url(path: &str) -> Option<&str> {
+    if path.starts_with("http://") || path.starts_with("https://") {
+        return Some(path);
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::stream_url;
+
+    #[test]
+    fn http_urls_are_recognised() {
+        assert_eq!(
+            stream_url("http://example.invalid/audio.mp3"),
+            Some("http://example.invalid/audio.mp3")
+        );
+        assert_eq!(
+            stream_url("https://example.invalid/audio.mp3"),
+            Some("https://example.invalid/audio.mp3")
+        );
+    }
+
+    #[test]
+    fn local_paths_are_not_urls() {
+        assert_eq!(stream_url("/home/user/audio.mp3"), None);
+        assert_eq!(stream_url("audio.mp3"), None);
+        assert_eq!(stream_url("ftp://example.invalid/audio.mp3"), None);
     }
 }
 

@@ -7,6 +7,7 @@ members = [
     "crates/wa-skin",
     "crates/wa-config",
     "crates/wa-codec",
+    "crates/wa-net",
     "crates/wa-audio",
     "crates/wa-output-cpal",
     "crates/wa-playlist",
@@ -41,6 +42,7 @@ raw-window-handle = "0.6"
 softbuffer = "0.4"
 wa-config = { path = "crates/wa-config" }
 wa-codec = { path = "crates/wa-codec" }
+wa-net = { path = "crates/wa-net" }
 wa-audio = { path = "crates/wa-audio" }
 wa-output-cpal = { path = "crates/wa-output-cpal" }
 wa-playlist = { path = "crates/wa-playlist" }
@@ -61,6 +63,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 directories = "6.0"
 clap = { version = "4.6", features = ["derive"] }
 libloading = "0.8"
+reqwest = { version = "0.12", features = ["blocking", "rustls-tls"] }
 
 # Audio (Milestone 2) — see ADRs 0004, 0005, 0012
 # Default features cover WAV/FLAC/OGG/Vorbis/PCM/ADPCM/MKV plus SIMD and metadata readers;

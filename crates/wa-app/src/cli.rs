@@ -57,7 +57,7 @@ pub enum Command {
 
     /// Play audio files.
     Play {
-        /// Files to play, in order.
+        /// Files or `http(s)` URLs to play, in order.
         #[arg(required = true)]
         paths: Vec<PathBuf>,
 

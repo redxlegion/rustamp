@@ -31,3 +31,17 @@ use std::path::Path;
 pub fn open(path: &Path) -> Result<Box<dyn Decoder>, CodecError> {
     Ok(Box::new(SymphoniaDecoder::open(path)?))
 }
+
+/// Opens the HTTP stream at `url` with the decoder that matches its content.
+///
+/// The URL's file extension is used only as a hint; the container is detected from the
+/// content. A server that serves a file with a known length can be seeked, a live stream
+/// cannot.
+///
+/// # Errors
+///
+/// Returns an error when the URL cannot be reached, holds no decodable audio track, uses
+/// an unsupported format, or is malformed.
+pub fn open_url(url: &str) -> Result<Box<dyn Decoder>, CodecError> {
+    Ok(Box::new(SymphoniaDecoder::open_url(url)?))
+}
