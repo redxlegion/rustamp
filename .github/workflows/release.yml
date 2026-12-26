@@ -56,16 +56,15 @@ jobs:
     permissions:
       contents: write
     steps:
-      # The checkout gives the gh CLI a repository to work on; GH_REPO names the
-      # repository explicitly, so the release lands in the repository the tag
-      # was pushed to and not in a fork.
-      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
+          # gh resolves the repository from GH_REPO or a git remote, not from
+          # GITHUB_REPOSITORY; naming it here is what makes the release land in
+          # the repository the tag was pushed to.
           GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
         run: |

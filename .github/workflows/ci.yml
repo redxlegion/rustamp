@@ -147,11 +147,17 @@ jobs:
             echo "cargo metadata failed; the benchmark targets are unknown." >&2
             exit 1
           }
-          mapfile -t targets < <(jq -r '.packages[] | .name as $package | .targets[] | select(.kind | index("bench")) | "\($package)\t\(.name)"' <<< "$metadata")
-          if [ ${#targets[@]} -eq 0 ]; then
+          # The result is assigned rather than piped into mapfile, so that a
+          # failing jq aborts the step instead of yielding an empty target list.
+          targets="$(jq -r '.packages[] | .name as $package | .targets[] | select(.kind | index("bench")) | "\($package)\t\(.name)"' <<< "$metadata")" || {
+            echo "jq failed while listing the benchmark targets." >&2
+            exit 1
+          }
+          if [ -z "$targets" ]; then
             echo "No benchmark targets exist yet; there is nothing to measure."
             exit 0
           fi
+          mapfile -t targets <<< "$targets"
           for target in "${targets[@]}"; do
             crate="${target%%$'\t'*}"
             name="${target##*$'\t'}"
@@ -184,6 +190,10 @@ jobs:
           set -euo pipefail
           if [ ! -s bench.log ]; then
             echo "No benchmark measurements were produced; there is nothing to compare."
+            if [ "$BASELINE_RESTORED" = "true" ]; then
+              echo "A baseline was restored but nothing was measured; the gate would not gate." >&2
+              exit 1
+            fi
             exit 0
           fi
           # criterion prints the change either on the "change:" line itself or,
@@ -191,7 +201,7 @@ jobs:
           # it. The change is the middle value of the three it prints, which
           # are the confidence interval around it.
           awk -v threshold=10 -v expect_comparison="$BASELINE_RESTORED" '
-            function collect(line,   count, rest, text) {
+            function collect(line, values,   count, rest, text) {
               count = 0
               rest = line
               while (match(rest, /[+-]?[0-9]+([.][0-9]+)? *%/)) {
@@ -202,7 +212,7 @@ jobs:
               }
               return count
             }
-            function check(count, line) {
+            function check(count, values, line) {
               comparisons++
               # Three values are the confidence interval around the change, of
               # which the middle one is the change; one value is the change.
@@ -213,20 +223,20 @@ jobs:
               }
             }
             /change:/ {
-              count = collect($0)
+              count = collect($0, vals)
               if (count == 0) {
                 # The change values are on the following "time:" line.
                 pending = 1
                 next
               }
               pending = 0
-              check(count, $0)
+              check(count, vals, $0)
               next
             }
             pending && /time:/ {
-              count = collect($0)
+              count = collect($0, vals)
               if (count > 0) {
-                check(count, $0)
+                check(count, vals, $0)
               }
               pending = 0
               next
@@ -286,8 +296,9 @@ jobs:
         with:
           components: llvm-tools-preview
       - uses: Swatinem/rust-cache@v2
-      # The fuzz targets drive the workspace parsers, whose crates reach the
-      # ALSA backend through the workspace.
+      # The fuzz crate takes path dependencies on the workspace crates, so the
+      # headers are installed for the case where the dependency set reaches
+      # wa-app's chain, which is where ALSA enters the graph.
       - name: Install audio headers (Linux)
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libasound2-dev pkg-config
