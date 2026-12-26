@@ -3,6 +3,7 @@
 use crate::decoder::{Decoder, DecoderInfo, SeekMode};
 use crate::error::CodecError;
 use std::fs::File;
+use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use symphonia::core::audio::Channels;
 use symphonia::core::codecs::CodecParameters;
@@ -18,6 +19,9 @@ use symphonia::core::units::{Time, TimeBase, Timestamp};
 use symphonia::default::{get_codecs, get_probe};
 use wa_core::StreamFormat;
 use wa_net::HttpSource;
+
+/// The path reported in errors that concern bytes rather than a file.
+const BYTES_PATH: &str = "<bytes>";
 
 /// Frames decoded per iteration while discarding audio after a seek.
 const DISCARD_CHUNK_FRAMES: usize = 4096;
@@ -103,6 +107,22 @@ impl SymphoniaDecoder {
         }
 
         Self::from_media_source(Box::new(source), PathBuf::from(url), &hint)
+    }
+
+    /// Opens an in-memory buffer with the decoder that matches its content.
+    ///
+    /// The container is detected from the content; the buffer needs no file name.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the buffer holds no decodable audio track, uses an unsupported
+    /// format, or is malformed.
+    pub fn open_bytes(bytes: &[u8]) -> Result<Self, CodecError> {
+        // The decoder owns the stream for its whole lifetime, so the bytes are copied into
+        // an owned buffer the source can hand out.
+        let source = Cursor::new(bytes.to_vec());
+
+        Self::from_media_source(Box::new(source), PathBuf::from(BYTES_PATH), &Hint::new())
     }
 
     /// Prepares a decoder for a media source.

@@ -6,12 +6,52 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+/// The origin reported in errors that concern bytes rather than a file.
+const BYTES_ORIGIN: &str = "<bytes>";
+
 /// One entry while a PLS file is being parsed.
 struct PlsEntry {
     index: u32,
     file: Option<String>,
     title: Option<String>,
     length_ms: Option<u64>,
+}
+
+/// A playlist file format.
+///
+/// The variants cover every format the player reads; the extensions that select them
+/// are listed in [`Format::from_extension`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Format {
+    /// The M3U format, also written by the M3U8 extension.
+    M3u,
+    /// The PLS format.
+    Pls,
+    /// The XSPF format.
+    Xspf,
+    /// The B4S format.
+    B4s,
+    /// The WPL format.
+    Wpl,
+    /// The ASX format.
+    Asx,
+}
+
+impl Format {
+    /// Returns the format the file extension `ext` selects.
+    ///
+    /// The extension is matched without its dot and without regard to case.
+    pub fn from_extension(ext: &str) -> Option<Format> {
+        match ext.to_ascii_lowercase().as_str() {
+            "m3u" | "m3u8" => Some(Format::M3u),
+            "pls" => Some(Format::Pls),
+            "xspf" => Some(Format::Xspf),
+            "b4s" => Some(Format::B4s),
+            "wpl" => Some(Format::Wpl),
+            "asx" => Some(Format::Asx),
+            _ => None,
+        }
+    }
 }
 
 /// Reads a playlist file, choosing the format from its extension.
@@ -32,17 +72,50 @@ pub fn load(path: &Path) -> Result<Playlist, PlaylistError> {
         reason: format!("the file is not valid UTF-8 ({err})"),
     })?;
 
-    let base = path.parent().unwrap_or_else(|| Path::new(""));
-    match extension(path).as_deref() {
-        Some("m3u" | "m3u8") => parse_m3u(&text, base, path),
-        Some("pls") => parse_pls(&text, base, path),
-        Some("xspf") => super::xml::parse_xspf(&text, base, path),
-        Some("b4s") => super::xml::parse_b4s(&text, base, path),
-        Some("wpl") => super::xml::parse_wpl(&text, base, path),
-        Some("asx") => super::xml::parse_asx(&text, base, path),
-        _ => Err(PlaylistError::UnsupportedFormat {
+    let format = Format::from_extension(extension(path).as_deref().unwrap_or_default())
+        .ok_or_else(|| PlaylistError::UnsupportedFormat {
             path: path.to_path_buf(),
-        }),
+        })?;
+
+    let base = path.parent().unwrap_or_else(|| Path::new(""));
+    parse_text(&text, format, base, path)
+}
+
+/// Parses playlist content of a known format from `bytes`.
+///
+/// The content is decoded as UTF-8 and a byte-order mark is ignored. Relative entry
+/// paths are kept as they are, because bytes carry no directory to resolve them
+/// against.
+///
+/// # Errors
+///
+/// Returns an error when the bytes are not valid UTF-8 or the content is malformed.
+pub fn parse_bytes(bytes: &[u8], format: Format) -> Result<Playlist, PlaylistError> {
+    let text = std::str::from_utf8(bytes).map_err(|err| PlaylistError::Malformed {
+        path: PathBuf::from(BYTES_ORIGIN),
+        reason: format!("the content is not valid UTF-8 ({err})"),
+    })?;
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+
+    parse_text(text, format, Path::new(""), Path::new(BYTES_ORIGIN))
+}
+
+/// Parses playlist content of a known format.
+///
+/// `base` resolves relative entry paths and `origin` names the source in errors.
+fn parse_text(
+    text: &str,
+    format: Format,
+    base: &Path,
+    origin: &Path,
+) -> Result<Playlist, PlaylistError> {
+    match format {
+        Format::M3u => parse_m3u(text, base, origin),
+        Format::Pls => parse_pls(text, base, origin),
+        Format::Xspf => super::xml::parse_xspf(text, base, origin),
+        Format::B4s => super::xml::parse_b4s(text, base, origin),
+        Format::Wpl => super::xml::parse_wpl(text, base, origin),
+        Format::Asx => super::xml::parse_asx(text, base, origin),
     }
 }
 
@@ -53,10 +126,10 @@ pub fn load(path: &Path) -> Result<Playlist, PlaylistError> {
 /// Returns an error when the extension is unsupported or the file cannot be written.
 pub fn save(path: &Path, playlist: &Playlist) -> Result<(), PlaylistError> {
     let base = path.parent().unwrap_or_else(|| Path::new(""));
-    let text = match extension(path).as_deref() {
-        Some("m3u" | "m3u8") => write_m3u(playlist, base),
-        Some("pls") => write_pls(playlist, base),
-        Some("xspf") => super::xml::write_xspf(playlist, base),
+    let text = match Format::from_extension(extension(path).as_deref().unwrap_or_default()) {
+        Some(Format::M3u) => write_m3u(playlist, base),
+        Some(Format::Pls) => write_pls(playlist, base),
+        Some(Format::Xspf) => super::xml::write_xspf(playlist, base),
         _ => {
             return Err(PlaylistError::UnsupportedFormat {
                 path: path.to_path_buf(),
