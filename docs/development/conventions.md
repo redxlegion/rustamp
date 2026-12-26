@@ -18,6 +18,7 @@ Workspace lints: `unsafe_code`, `missing_docs`, `missing_debug_implementations`,
 Dependency direction is one-way and enforced by review plus `cargo tree` checks:
 
 - `wa-core` and `wa-plugin-api` depend on `std` (and `serde` for `wa-core`) only.
+- `wa-config` depends on `tracing` to report the one-time migration of the legacy `winamp-rs` directories; it is the only library crate besides `wa-app` that logs.
 - Only `wa-output-cpal` may depend on `cpal`; only `wa-ui` on `winit`, `softbuffer`, `font8x8`, `png`, `wgpu` and `pollster`; only `wa-net` on `reqwest` (blocking, rustls-tls); only `wa-library` on `rusqlite`; only `wa-playlist` on `roxmltree`; only `wa-skin` on `zip` and `roxmltree`.
 - `wa-audio` defines `OutputSink`; backends implement it in separate crates.
 - `wa-plugin-api` is the zero-dependency C-ABI crate (five `#[repr(C)]` vtables, factory exports); `wa-plugin-host` is the only crate that loads plugin libraries (`libloading`) and adapts their tables into `Decoder`, `OutputSink`, `DspStage` and vis dispatch. Sample plugins (`wa-plugin-sample-*`) depend only on `wa-plugin-api`.

@@ -14,7 +14,7 @@ mod schema;
 mod winamp_ini;
 
 pub use io::{ConfigError, ConfigFile, ConfigSource, Loaded, load, save};
-pub use paths::{Paths, PathsError};
+pub use paths::{Migration, Paths, PathsError, legacy_paths, migrate_legacy_dirs};
 pub use schema::{
     AudioConfig, Config, LibraryConfig, LoggingConfig, PlaybackConfig, PluginsConfig, UiConfig,
 };
