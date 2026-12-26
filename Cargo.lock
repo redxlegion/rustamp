@@ -4244,6 +4244,7 @@ dependencies = [
 name = "wa-output-cpal"
 version = "0.1.0"
 dependencies = [
+ "assert_no_alloc",
  "cpal",
  "wa-audio",
  "wa-core",

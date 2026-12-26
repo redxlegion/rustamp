@@ -93,6 +93,11 @@ Approved direct dependencies (additions require justification and an ADR note):
 | Networking | `reqwest` (blocking, rustls-tls) |
 | Testing | `tempfile`, `proptest`, `insta`, `criterion`, `assert_no_alloc`, `cargo-fuzz` |
 
+`assert_no_alloc` is a dev-dependency of `wa-audio` and `wa-output-cpal`. It installs a
+global allocator that aborts the process on any allocation made while an assertion is
+active, so the real-time path is proved allocation-free over the shipped code: the
+callback body of `wa-output-cpal` and the ring pull that feeds it.
+
 Policy checks: `deny.toml` (licences, advisories, duplicate versions, unknown sources). The dependency-policy and MSRV CI jobs block the merge; neither has run on a remote yet, so the declared MSRV and the dependency policy are unverified; see `docs/project-status.md`.
 
 ## Documentation policy

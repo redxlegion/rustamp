@@ -12,5 +12,8 @@ wa-audio = { workspace = true }
 wa-core = { workspace = true }
 cpal = { workspace = true }
 
+[dev-dependencies]
+assert_no_alloc = "1.1"
+
 [lints]
 workspace = true

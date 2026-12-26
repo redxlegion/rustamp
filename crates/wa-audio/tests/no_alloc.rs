@@ -4,13 +4,36 @@
 //! [`assert_no_alloc`] is active, so this test fails loudly rather than silently measuring
 //! the wrong thing. It covers the stages that run while audio is playing: decoding into
 //! the session, resampling, channel mixing, gain, the ring buffer and the sink callback.
+//!
+//! The engine test drives the whole engine: the decode thread stretches the audio with the
+//! WSOLA and mixes two tracks into each other, while the callback pulls from the ring.
+//! Only the pull is asserted; the decode-thread work is allowed to allocate and stays
+//! outside the asserted region.
 
 #![allow(clippy::cast_possible_truncation)]
 
 use assert_no_alloc::{AllocDisabler, assert_no_alloc};
-use wa_audio::{AudioSource, ChannelMix, Gain, ResamplerStage, audio_ring};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+use wa_audio::{
+    AudioSource, ChannelMix, Engine, EngineConfig, EngineEvent, Gain, OutputError, OutputSink,
+    ResamplerStage, SinkConfig, audio_ring,
+};
 use wa_codec::{CodecError, Decoder, DecoderInfo, SeekMode};
 use wa_core::StreamFormat;
+
+/// How long the tests wait for the engine to make progress.
+const TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Level both tracks carry during the crossfade.
+const TRACK_LEVEL: f32 = 0.5;
+
+/// A frame louder than this can only come from the mixer.
+///
+/// The crossfade sums the two tracks with complementary sine and cosine gains, so two
+/// tracks at the same level mix to `level * sqrt(2)` at the middle of the fade. A track
+/// on its own never exceeds its own level: the time-stretch stage holds the level flat.
+const MIXED_LEVEL: f32 = TRACK_LEVEL * 1.2;
 
 #[global_allocator]
 static ALLOCATOR: AllocDisabler = AllocDisabler;
@@ -20,10 +43,20 @@ struct ConstantDecoder {
     position: u64,
     total: u64,
     info: DecoderInfo,
+    /// Level every decoded sample carries.
+    level: f32,
 }
 
 impl ConstantDecoder {
     fn new(sample_rate: u32, channels: u16, total: u64) -> Self {
+        Self::with_level(sample_rate, channels, total, 0.25)
+    }
+
+    /// A decoder whose samples all carry `level`.
+    ///
+    /// Two decoders at the same level make the crossfade visible in the mixed audio:
+    /// the mixer sums them louder than either track alone.
+    fn with_level(sample_rate: u32, channels: u16, total: u64, level: f32) -> Self {
         Self {
             format: StreamFormat::new(sample_rate, channels)
                 .expect("valid format")
@@ -34,6 +67,7 @@ impl ConstantDecoder {
                 container: "test",
                 codec: "pcm",
             },
+            level,
         }
     }
 }
@@ -53,7 +87,7 @@ impl Decoder for ConstantDecoder {
         let remaining = self.total.saturating_sub(self.position);
         let frames = max_frames.min(remaining as usize);
         for sample in &mut out[..frames * channels] {
-            *sample = 0.25;
+            *sample = self.level;
         }
         self.position += frames as u64;
         Ok(frames)
@@ -69,6 +103,43 @@ impl Decoder for ConstantDecoder {
 struct RingPuller {
     consumer: wa_audio::RingConsumer,
     channels: u16,
+}
+
+/// A sink that hands the engine's real-time source to the test thread.
+///
+/// The engine calls [`OutputSink::start`] on its decode thread; a device backend pulls
+/// from the source it receives there. This sink passes the source on, so the test
+/// drives the engine's own real-time path instead of a copy of it.
+struct SourceSink {
+    source: mpsc::Sender<Box<dyn AudioSource>>,
+}
+
+impl OutputSink for SourceSink {
+    fn open(&mut self, _config: SinkConfig) -> Result<(), OutputError> {
+        Ok(())
+    }
+
+    fn start(&mut self, source: Box<dyn AudioSource>) -> Result<(), OutputError> {
+        self.source
+            .send(source)
+            .map_err(|_| OutputError::Stream("the test dropped the source".to_owned()))
+    }
+
+    fn stop(&mut self) -> Result<(), OutputError> {
+        Ok(())
+    }
+
+    fn latency_frames(&self) -> u64 {
+        0
+    }
+
+    fn description(&self) -> String {
+        "test source sink".to_owned()
+    }
+
+    fn take_error(&mut self) -> Option<OutputError> {
+        None
+    }
 }
 
 impl AudioSource for RingPuller {
@@ -109,6 +180,89 @@ fn steady_state_audio_path_does_not_allocate() {
             source.fill(&mut callback_buffer);
         }
     });
+}
+
+/// The callback path must stay allocation-free while the engine's chain feeds it.
+///
+/// The time-stretch stage and the crossfade mixer run on the decode thread, where
+/// allocation is allowed; the callback only pulls from the ring. The fade window is
+/// longer than the ring holds, so the crossfade cannot finish before the callback
+/// has pulled a good part of it.
+#[test]
+fn the_callback_path_does_not_allocate_while_a_stretched_track_crossfades() {
+    let output = StreamFormat::new(48_000, 2).expect("valid format");
+    let mut config = EngineConfig::new(output);
+    // The fade window is longer than the ring holds, so the crossfade cannot finish
+    // before the callback has pulled a good part of it.
+    config.fade_frames = 16_384;
+    config.ring_frames = 8_192;
+    let (sender, receiver) = mpsc::channel();
+    let engine =
+        Engine::start(Box::new(SourceSink { source: sender }), config).expect("engine starts");
+
+    // Speed 1.25 keeps the time-stretch stage in the chain; the second track starts
+    // the crossfade into the first. Both tracks carry the same level, so the mixer
+    // sums them louder than either track alone.
+    engine
+        .open(
+            Box::new(ConstantDecoder::with_level(
+                44_100,
+                2,
+                1_000_000,
+                TRACK_LEVEL,
+            )),
+            0,
+            1.25,
+        )
+        .expect("open");
+    engine
+        .open_next(
+            Box::new(ConstantDecoder::with_level(
+                44_100,
+                2,
+                1_000_000,
+                TRACK_LEVEL,
+            )),
+            0,
+        )
+        .expect("open_next");
+
+    let mut source = receiver
+        .recv_timeout(TIMEOUT)
+        .expect("the sink never received the source");
+
+    let mut buffer = vec![0.0_f32; 1_024 * 2];
+    let mut frames = 0_usize;
+    let mut mixed = false;
+    let mut crossfaded = false;
+    let deadline = Instant::now() + TIMEOUT;
+    while !crossfaded && Instant::now() < deadline {
+        let mut pulled = 0_usize;
+        assert_no_alloc(|| {
+            for _ in 0..64 {
+                let got = source.fill(&mut buffer);
+                pulled += got;
+                // A frame louder than a single track proves the mixer summed the two.
+                if buffer[..got * 2].iter().any(|sample| *sample > MIXED_LEVEL) {
+                    mixed = true;
+                }
+            }
+        });
+        frames += pulled;
+        if pulled == 0 {
+            // The decode thread is still working; wait for it instead of spinning.
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        while let Ok(event) = engine.events().try_recv() {
+            if matches!(event, EngineEvent::SourceChanged) {
+                crossfaded = true;
+            }
+        }
+    }
+
+    assert!(mixed, "the crossfade mixer never mixed the two tracks");
+    assert!(crossfaded, "the crossfade never completed");
+    assert!(frames > 0, "the callback never received audio");
 }
 
 #[test]

@@ -15,6 +15,15 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use wa_audio::{AudioSource, OutputError, OutputSink, SinkConfig};
 
+/// Fills `samples` from `source`.
+///
+/// This is the body the cpal callback runs on the audio thread, extracted so the
+/// allocation-free property of the real-time path can be asserted over the shipped code
+/// instead of a copy of it. It must not allocate, lock, log or block.
+pub fn fill_output(source: &mut dyn AudioSource, samples: &mut [f32]) {
+    source.fill(samples);
+}
+
 /// How the sink chooses its output device.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum DeviceSelector {
@@ -264,7 +273,7 @@ impl OutputSink for CpalSink {
                 }
 
                 if let Some(samples) = data.as_slice_mut::<f32>() {
-                    source.fill(samples);
+                    fill_output(&mut *source, samples);
                 }
             },
             move |error: cpal::Error| errors.record(&error),
