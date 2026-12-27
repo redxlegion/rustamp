@@ -696,7 +696,9 @@ impl DecodeThread {
                 self.next_delay = delay;
                 self.fade_mixed_frames = 0;
                 self.fade_in_heard = 0;
-                self.fade_consumed_base = self.shared.frames_since_epoch.load(Ordering::Acquire);
+                // The base of the consumed frames is captured when the fade
+                // starts mixing; until then the fade has mixed no frame, so
+                // the incoming track has heard none either.
             }
             Err(err) => {
                 self.emit(EngineEvent::Error {
@@ -771,33 +773,40 @@ impl DecodeThread {
     /// position the device heard of it, so the track is neither dropped nor
     /// played twice.
     ///
-    /// Returns a note when the incoming session could not be resynchronised.
+    /// Returns a note when a session could not be resynchronised.
     fn resync_sessions(&mut self, position: u64) -> Option<String> {
         let heard = self.heard_incoming_frames();
         self.fade_in_heard = heard;
         let next_position = self.next_source_position(heard);
 
         let mut base = position;
+        let mut failures = Vec::new();
         if let Some(session) = self.session.as_mut() {
             // A source that cannot be seeked (a live stream) keeps playing
             // from where it is; the audio the device lost is lost either way.
-            if let Ok(seeked) = session.seek(position) {
-                base = seeked;
+            match session.seek(position) {
+                Ok(seeked) => base = seeked,
+                Err(err) => failures.push(format!(
+                    "the current track could not be resynchronised: {err}"
+                )),
             }
         }
         // The incoming session that cannot be seeked keeps playing from where
         // it is. That position is never behind the frames the device heard,
         // so the track is not played twice, but the frames the device missed
         // are gone: the recovery reports it.
-        let failure = match self.next_session.as_mut() {
-            Some(next) => next.seek(next_position).err(),
-            None => None,
-        };
+        if let Some(next) = self.next_session.as_mut()
+            && let Err(err) = next.seek(next_position)
+        {
+            failures.push(format!(
+                "the incoming track could not be resynchronised: {err}"
+            ));
+        }
         self.shared.flush(base);
         // The flush rebases the frame counter of the device, so the frames
         // heard from here on are counted from zero again.
         self.fade_consumed_base = 0;
-        failure.map(|err| format!("the incoming track could not be resynchronised: {err}"))
+        (!failures.is_empty()).then(|| failures.join("; "))
     }
 
     /// Source frames of the incoming session that follow `heard` output frames.

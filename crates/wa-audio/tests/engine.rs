@@ -1018,24 +1018,45 @@ fn device_failure_during_a_crossfade_reports_an_unseekable_incoming_track() {
 
     // The engine tried to put the incoming track back where the device left
     // it, and the track keeps playing from where it is.
+    //
+    // The track is not played twice: the engine seeks the track back to the
+    // position the device heard and never to the start of the track. The
+    // number of produced frames cannot prove that — the decoder caps its
+    // output at the length of the track — so the seeks are the evidence.
     let seeks = incoming_log.seeks();
     assert!(
         !seeks.is_empty() && seeks.iter().all(|seek| *seek > 0),
-        "the incoming track was not resynchronised: {seeks:?}"
+        "the incoming track was played from the start again: {seeks:?}"
     );
 
-    // The incoming track is not played twice: it produced no more frames
-    // than it has.
+    // The track plays on after the recovery.
     pump_until_event(
         &engine,
         &pump,
         |event| matches!(event, EngineEvent::SourceEnded),
         true,
     );
-    let produced = incoming_log.produced();
+}
+
+#[test]
+fn device_failure_reports_an_unseekable_current_track() {
+    let (engine, pump, inner) = flaky_engine(0);
+    // The current track cannot be seeked, like a live stream.
+    engine
+        .open(
+            Box::new(TestDecoder::new(48_000, 2, 60_000).failing_seek()),
+            0,
+            1.0,
+        )
+        .expect("open");
+    assert!(pump.pump_frames(4_096, 2) > 0);
+
+    inner.error_pending.store(true, Ordering::SeqCst);
+
+    let reason = pump_until_recovered(&engine, &pump);
     assert!(
-        produced <= track_frames + 8_192,
-        "the incoming track produced {produced} frames, more than its {track_frames} frames"
+        reason.contains("the current track could not be resynchronised"),
+        "the recovery must report the current track: {reason}"
     );
 }
 
