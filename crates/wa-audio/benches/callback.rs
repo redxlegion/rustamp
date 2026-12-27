@@ -9,9 +9,10 @@
 //! together, which keeps the clock overhead below half a per cent of the
 //! result.
 //!
-//! The ring of a group is a megabyte, so a pop reads samples that the refill
-//! wrote a moment ago: the copy comes out of the cache hierarchy rather than
-//! out of the store buffer, which is what a real callback sees.
+//! The ring of a group is a megabyte, while the ring of the engine holds 32 768
+//! samples (128 KiB). Both are far larger than the cache, so a pop reads
+//! samples that the refill wrote a moment ago: the copy comes out of the cache
+//! hierarchy rather than out of the store buffer.
 
 #![forbid(unsafe_code)]
 // The criterion macros generate an undocumented entry point, which the
@@ -69,14 +70,22 @@ fn callback(c: &mut Criterion) {
                 );
 
                 let start = Instant::now();
+                let mut popped = 0_usize;
                 for _ in 0..pops {
-                    let popped = consumer.pop(&mut out);
-                    assert_eq!(popped, POP_SAMPLES, "the pop must move one device period");
-                    // The samples are never read, so the buffer is handed to an
-                    // opaque consumer: without that the copy could be elided.
-                    black_box(&mut out);
+                    popped += consumer.pop(&mut out);
                 }
                 total += start.elapsed();
+
+                // The check and the hand-off of the buffer stay outside the
+                // timed region: the measurement covers the pop alone.
+                assert_eq!(
+                    popped,
+                    pops * POP_SAMPLES,
+                    "every pop must move one device period"
+                );
+                // The samples are never read, so the buffer is handed to an
+                // opaque consumer: without that the copy could be elided.
+                black_box(&mut out);
                 measured += count;
             }
 
