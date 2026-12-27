@@ -128,6 +128,19 @@ pub enum WindowKind {
     Visualization,
 }
 
+impl WindowKind {
+    /// The window's name, as it appears in messages.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Main => "main",
+            Self::Equalizer => "equalizer",
+            Self::Playlist => "playlist",
+            Self::Visualization => "visualisation",
+        }
+    }
+}
+
 /// A transport button of the main window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TransportButton {

@@ -218,9 +218,12 @@ fn activating_a_window_button_asks_the_host_to_open_the_window() {
         Some(UiAction::ToggleWindow(WindowKind::Equalizer)),
         "the window buttons are the host's to open"
     );
+    let error = app
+        .handle_action(UiAction::ActivateFocus)
+        .expect_err("the application cannot open a window");
     assert!(
-        app.handle_action(UiAction::ActivateFocus).is_err(),
-        "the application reports that it cannot open a window"
+        error.to_string().contains("equalizer"),
+        "the hand-off must name the window: {error}"
     );
 }
 

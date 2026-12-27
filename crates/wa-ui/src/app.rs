@@ -344,16 +344,12 @@ impl UiApp {
                 let Some(action) = self.focus_activation() else {
                     return Ok(());
                 };
-                if let UiAction::ToggleWindow(_) = action {
-                    return Err(UiError::Host(
-                        "the host shows and hides the windows".to_owned(),
-                    ));
+                if let UiAction::ToggleWindow(kind) = action {
+                    return Err(window_hand_off(kind));
                 }
                 self.handle_action(action)
             }
-            UiAction::ToggleWindow(_) => Err(UiError::Host(
-                "the host shows and hides the windows".to_owned(),
-            )),
+            UiAction::ToggleWindow(kind) => Err(window_hand_off(kind)),
         }
     }
 
@@ -579,6 +575,14 @@ impl Drop for UiApp {
 #[allow(clippy::needless_pass_by_value)]
 fn player_error(err: PlayerError) -> UiError {
     UiError::Player(err.to_string())
+}
+
+/// The error the application reports when it is asked to open a window.
+///
+/// Opening a window is the host's work, so the application hands the action
+/// over and says which window it is about.
+fn window_hand_off(kind: WindowKind) -> UiError {
+    UiError::HostAction(format!("the host opens the {} window", kind.name()))
 }
 
 /// Returns the file name of `path`, falling back to the full path.

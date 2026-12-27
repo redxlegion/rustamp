@@ -81,6 +81,12 @@ fn snapping_with_no_threshold_leaves_the_window_alone() {
 }
 
 #[test]
+fn the_window_kind_is_reachable_from_the_host_and_the_model() {
+    let from_host: WindowKind = wa_ui::host::WindowKind::Equalizer;
+    assert_eq!(from_host, wa_ui::WindowKind::Equalizer);
+}
+
+#[test]
 fn shading_reduces_a_window_to_its_title_bar() {
     for kind in [
         WindowKind::Main,

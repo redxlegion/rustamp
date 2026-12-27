@@ -29,7 +29,9 @@ use crate::app::{SkinLoadEvent, UiApp};
 use crate::canvas::Rect;
 use crate::error::UiError;
 use crate::gpu::{Backend, GpuCanvas, GpuContext, choose_backend};
-use crate::model::{HitTarget, UiAction, WindowKind};
+use crate::model::{HitTarget, UiAction};
+// The window vocabulary lives in the model, but the host has always owned it.
+pub use crate::model::WindowKind;
 use crate::skin::Skin;
 use crate::software::SoftwareCanvas;
 use crate::strings::{StringId, current, current_format};
@@ -216,19 +218,17 @@ const PLATFORM_HAS_REDUCE_MOTION: bool = cfg!(target_os = "macos");
 /// setting is read once at startup, so changing it needs a restart.
 #[must_use]
 pub fn reduced_motion() -> bool {
-    reduce_motion(PLATFORM_HAS_REDUCE_MOTION, platform_reduced_motion())
+    platform_reduced_motion()
 }
 
 /// The platform's "Reduce motion" setting.
+///
+/// The query is the only platform-specific part: the binding is a macOS-only
+/// dependency and cannot be compiled elsewhere. The rule that turns the query
+/// into the application's answer is ordinary code, so the fallback is compiled
+/// and asserted on every platform.
 fn platform_reduced_motion() -> bool {
-    #[cfg(target_os = "macos")]
-    {
-        objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion()
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        false
-    }
+    reduce_motion(PLATFORM_HAS_REDUCE_MOTION, query_reduce_motion())
 }
 
 /// Whether the application reduces motion.
@@ -237,6 +237,18 @@ fn platform_reduced_motion() -> bool {
 /// asks for it; a platform without the setting never reduces motion.
 fn reduce_motion(has_setting: bool, setting: bool) -> bool {
     has_setting && setting
+}
+
+/// The macOS "Reduce motion" setting.
+#[cfg(target_os = "macos")]
+fn query_reduce_motion() -> bool {
+    objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion()
+}
+
+/// The value of the setting on the platforms that have none.
+#[cfg(not(target_os = "macos"))]
+fn query_reduce_motion() -> bool {
+    reduce_motion(false, false)
 }
 
 #[cfg(test)]
@@ -870,14 +882,19 @@ impl Host {
 
     /// Activates the focused widget.
     ///
-    /// The window buttons open their window, which only the host can do; every
+    /// The application says what activating the focused widget means; the
+    /// window buttons open their window, which only the host can do, and every
     /// other widget is activated by the application.
     fn activate_focus(&mut self) {
-        if let Some(UiAction::ToggleWindow(kind)) = self.app.focus_activation() {
-            self.toggle_window_visible(kind);
+        let Some(action) = self.app.focus_activation() else {
             return;
+        };
+        match action {
+            UiAction::ToggleWindow(kind) => self.toggle_window_visible(kind),
+            action => {
+                let _ = self.app.handle_action(action);
+            }
         }
-        let _ = self.app.handle_action(UiAction::ActivateFocus);
     }
 
     /// The kind of the window with the id `window_id`, if the host has it.
