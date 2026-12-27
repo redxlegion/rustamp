@@ -7,4 +7,4 @@
 
 mod source;
 
-pub use source::{HttpError, HttpSource, StreamKind, probe};
+pub use source::{CHUNK_BYTES, HttpError, HttpSource, MAX_RECONNECT_ATTEMPTS, StreamKind, probe};

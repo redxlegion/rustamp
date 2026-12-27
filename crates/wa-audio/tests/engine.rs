@@ -6,7 +6,7 @@
 #![allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use wa_audio::{
@@ -44,6 +44,27 @@ struct TestDecoder {
     /// uncorrelated audio.
     offset: u64,
     fail_seek: bool,
+    /// Records what the decoder produced and where it was seeked.
+    log: Option<Arc<DecoderLog>>,
+}
+
+/// What a decoder produced and where it was seeked.
+#[derive(Default)]
+struct DecoderLog {
+    seeks: Mutex<Vec<u64>>,
+    produced: AtomicU64,
+}
+
+impl DecoderLog {
+    /// The positions the decoder was seeked to.
+    fn seeks(&self) -> Vec<u64> {
+        self.seeks.lock().expect("decoder log poisoned").clone()
+    }
+
+    /// The number of frames the decoder produced.
+    fn produced(&self) -> u64 {
+        self.produced.load(Ordering::SeqCst)
+    }
 }
 
 impl TestDecoder {
@@ -61,6 +82,7 @@ impl TestDecoder {
             fail_at: None,
             offset: 0,
             fail_seek: false,
+            log: None,
         }
     }
 
@@ -83,6 +105,12 @@ impl TestDecoder {
             fail_seek: true,
             ..Self::new(sample_rate, channels, total_frames)
         }
+    }
+
+    /// Records what the decoder produced and where it was seeked.
+    fn with_log(mut self, log: Arc<DecoderLog>) -> Self {
+        self.log = Some(log);
+        self
     }
 }
 
@@ -120,6 +148,9 @@ impl Decoder for TestDecoder {
             }
         }
         self.position += frames as u64;
+        if let Some(log) = &self.log {
+            log.produced.fetch_add(frames as u64, Ordering::SeqCst);
+        }
         Ok(frames)
     }
 
@@ -129,6 +160,9 @@ impl Decoder for TestDecoder {
                 path: PathBuf::from("test-decoder"),
                 reason: "injected seek failure".to_owned(),
             });
+        }
+        if let Some(log) = &self.log {
+            log.seeks.lock().expect("decoder log poisoned").push(frame);
         }
         self.position = frame.min(self.total_frames);
         Ok(self.position)
@@ -847,6 +881,14 @@ impl OutputSink for FlakySink {
 /// Starts an engine on a flaky sink and returns the engine, the pump and the
 /// shared sink state.
 fn flaky_engine(fade_frames: usize) -> (Engine, FlakyPump, Arc<FlakyInner>) {
+    flaky_engine_with_ring(fade_frames, 16_384)
+}
+
+/// Starts an engine on a flaky sink with a ring of `ring_frames` frames.
+fn flaky_engine_with_ring(
+    fade_frames: usize,
+    ring_frames: usize,
+) -> (Engine, FlakyPump, Arc<FlakyInner>) {
     let inner = Arc::new(FlakyInner::default());
     let sink = Box::new(FlakySink {
         inner: Arc::clone(&inner),
@@ -856,6 +898,7 @@ fn flaky_engine(fade_frames: usize) -> (Engine, FlakyPump, Arc<FlakyInner>) {
     };
     let mut cfg = config(48_000, 2);
     cfg.fade_frames = fade_frames;
+    cfg.ring_frames = ring_frames;
     let engine = Engine::start(sink, cfg).expect("start");
     (engine, pump, inner)
 }
@@ -920,18 +963,35 @@ fn device_failure_that_never_recovers_stops_playback() {
 }
 
 #[test]
-fn device_failure_during_a_crossfade_drops_the_incoming_track() {
-    let (engine, pump, inner) = flaky_engine(32_768);
+fn device_failure_during_a_crossfade_resyncs_the_incoming_track() {
+    let fade_frames = 32_768;
+    let track_frames = 60_000;
+    // A small ring keeps the decode thread close to the device, so the
+    // recovery happens in the middle of the fade.
+    let (engine, pump, inner) = flaky_engine_with_ring(fade_frames, 2_048);
+    let outgoing_log = Arc::new(DecoderLog::default());
+    let incoming_log = Arc::new(DecoderLog::default());
+
     engine
-        .open(Box::new(TestDecoder::new(48_000, 2, 60_000)), 0, 1.0)
+        .open(
+            Box::new(TestDecoder::new(48_000, 2, track_frames).with_log(Arc::clone(&outgoing_log))),
+            0,
+            1.0,
+        )
         .expect("open");
     engine
         .open_next(
-            Box::new(TestDecoder::with_offset(48_000, 2, 60_000, 1_000_000)),
+            Box::new(
+                TestDecoder::with_offset(48_000, 2, track_frames, 1_000_000)
+                    .with_log(Arc::clone(&incoming_log)),
+            ),
             0,
         )
         .expect("open_next");
-    assert!(pump.pump_frames(4_096, 2) > 0);
+
+    // Let the fade run for a while, so the incoming track is half way in.
+    assert!(pump.pump_frames(20_000, 2) > 0);
+    let produced_before = incoming_log.produced();
 
     inner.error_pending.store(true, Ordering::SeqCst);
 
@@ -942,27 +1002,76 @@ fn device_failure_during_a_crossfade_drops_the_incoming_track() {
         false,
     );
 
-    // The incoming track was dropped, so no source change follows the
-    // recovery and the current track plays out.
-    let mut promoted = false;
-    let mut ended = false;
-    let deadline = Instant::now() + TIMEOUT;
-    while Instant::now() < deadline && !ended {
-        while let Ok(event) = engine.events().try_recv() {
-            match event {
-                EngineEvent::SourceChanged => promoted = true,
-                EngineEvent::SourceEnded => ended = true,
-                _ => {}
-            }
-        }
-        if !ended {
-            std::thread::sleep(Duration::from_millis(2));
-            pump.pump_frames(512, 2);
-        }
-    }
+    // The incoming track was resynchronised at its own position: it
+    // continues where the device left off, not at its start.
+    let seeks = incoming_log.seeks();
+    assert_eq!(seeks.len(), 1, "the incoming track was not resynchronised");
+    let resumed = seeks[0];
     assert!(
-        !promoted,
-        "the incoming track was promoted after the recovery"
+        resumed > 0,
+        "the incoming track was played from the start again"
     );
-    assert!(ended, "the current track did not play out");
+    assert!(
+        resumed <= produced_before + 4_096,
+        "the incoming track resumed past its own position: {resumed} of {produced_before}"
+    );
+    assert!(
+        produced_before.saturating_sub(resumed) <= 8_192,
+        "the incoming track resumed too far back: {resumed} of {produced_before}"
+    );
+
+    // A second failure during the same fade must not restart the incoming
+    // track either.
+    inner.error_pending.store(true, Ordering::SeqCst);
+    pump_until_event(
+        &engine,
+        &pump,
+        |event| matches!(event, EngineEvent::DeviceRecovered { .. }),
+        false,
+    );
+    let seeks = incoming_log.seeks();
+    assert_eq!(
+        seeks.len(),
+        2,
+        "the incoming track was not resynchronised twice"
+    );
+    assert!(
+        seeks[1] > 0,
+        "the incoming track was played from the start again"
+    );
+    assert!(
+        seeks[1] >= seeks[0],
+        "the incoming track resumed before its own position: {} of {}",
+        seeks[1],
+        seeks[0]
+    );
+
+    // The fade survived the recovery, so the incoming track is promoted when
+    // the fade ends and plays to its end.
+    pump_until_event(
+        &engine,
+        &pump,
+        |event| matches!(event, EngineEvent::SourceChanged),
+        false,
+    );
+    pump_until_event(
+        &engine,
+        &pump,
+        |event| matches!(event, EngineEvent::SourceEnded),
+        true,
+    );
+
+    // The incoming track was played once, not twice.
+    let produced = incoming_log.produced();
+    assert!(
+        produced <= track_frames + 8_192,
+        "the incoming track produced {produced} frames, more than its {track_frames} frames"
+    );
+
+    // The fade was not restarted: the outgoing track stopped with it.
+    let outgoing = outgoing_log.produced();
+    assert!(
+        outgoing < u64::try_from(fade_frames).expect("the fade fits in u64") + 8_192,
+        "the crossfade restarted: the outgoing track produced {outgoing} frames"
+    );
 }

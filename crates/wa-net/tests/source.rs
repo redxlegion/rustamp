@@ -8,6 +8,8 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::thread::JoinHandle;
 
 use symphonia::core::codecs::CodecParameters;
@@ -17,7 +19,7 @@ use symphonia::core::formats::{FormatOptions, TrackType};
 use symphonia::core::io::{MediaSourceStream, MediaSourceStreamOptions};
 use symphonia::core::meta::MetadataOptions;
 use symphonia::default::get_probe;
-use wa_net::{HttpError, HttpSource, StreamKind, probe};
+use wa_net::{CHUNK_BYTES, HttpError, HttpSource, MAX_RECONNECT_ATTEMPTS, StreamKind, probe};
 
 /// How the test server answers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -167,6 +169,133 @@ fn serve(mut stream: TcpStream, body: &[u8], mode: Mode) {
     let _ = stream.flush();
 }
 
+/// The byte of the endless stream at `index`.
+///
+/// The value is a hash of the index, so a gap or a repetition in the stream
+/// cannot hide behind a repeating pattern.
+fn stream_byte(index: u64) -> u8 {
+    let mut hash = index.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    hash = (hash ^ (hash >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    hash = (hash ^ (hash >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    ((hash >> 32) as u8) ^ (hash as u8)
+}
+
+/// A server that serves an endless stream and drops the connection after a
+/// fixed number of bytes.
+///
+/// The stream is chunked and never ends: the connection is dropped without
+/// the terminating chunk, so the client sees a broken stream. A reconnect
+/// that carries a range header resumes at that offset.
+struct EndlessServer {
+    url: String,
+    /// Data requests seen; the probe is not counted.
+    requests: Arc<AtomicU32>,
+    handle: Option<JoinHandle<()>>,
+}
+
+impl EndlessServer {
+    /// Starts a server that drops the connection every `drop_after` bytes.
+    fn start(drop_after: u64) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let address = listener.local_addr().expect("address");
+        let requests = Arc::new(AtomicU32::new(0));
+        let counter = Arc::clone(&requests);
+        let handle = std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(stream) = stream else { continue };
+                let counter = Arc::clone(&counter);
+                std::thread::spawn(move || serve_endless(stream, drop_after, &counter));
+            }
+        });
+        Self {
+            url: format!("http://{address}/live.wav"),
+            requests,
+            handle: Some(handle),
+        }
+    }
+
+    /// Number of data requests the server has served.
+    fn requests(&self) -> u32 {
+        self.requests.load(Ordering::SeqCst)
+    }
+}
+
+impl Drop for EndlessServer {
+    fn drop(&mut self) {
+        drop(self.handle.take());
+    }
+}
+
+/// Serves one connection of the endless stream.
+fn serve_endless(mut stream: TcpStream, drop_after: u64, requests: &Arc<AtomicU32>) {
+    let mut reader = BufReader::new(match stream.try_clone() {
+        Ok(clone) => clone,
+        Err(_) => return,
+    });
+    let mut request_line = String::new();
+    if reader.read_line(&mut request_line).is_err() {
+        return;
+    }
+    let mut range = None;
+    loop {
+        let mut line = String::new();
+        match reader.read_line(&mut line) {
+            Ok(0) => break,
+            Ok(_) => {}
+            Err(_) => return,
+        }
+        let line = line.trim_end();
+        if line.is_empty() {
+            break;
+        }
+        if let Some((name, value)) = line.split_once(':')
+            && name.eq_ignore_ascii_case("range")
+        {
+            range = parse_range(value.trim());
+        }
+    }
+
+    if range == Some((0, Some(0))) {
+        // The probe asks for the first byte: answer like a live stream.
+        let _ = write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        );
+        let _ = stream.flush();
+        return;
+    }
+
+    requests.fetch_add(1, Ordering::SeqCst);
+    let start = range.map_or(0, |(start, _)| start);
+    if start > 0 {
+        let _ = write!(
+            stream,
+            "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {start}-\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+        );
+    } else {
+        let _ = write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+        );
+    }
+
+    let mut written = 0_u64;
+    while written < drop_after {
+        let count = 4_096_u64.min(drop_after - written);
+        let mut data = vec![0_u8; count as usize];
+        for (index, byte) in data.iter_mut().enumerate() {
+            *byte = stream_byte(start + written + index as u64);
+        }
+        let _ = write!(stream, "{count:x}\r\n");
+        let _ = stream.write_all(&data);
+        let _ = write!(stream, "\r\n");
+        written += count;
+    }
+    let _ = stream.flush();
+    // The connection closes without the terminating chunk: the stream broke.
+    drop(stream);
+}
+
 /// Parses a `bytes=start-end` range header.
 fn parse_range(value: &str) -> Option<(u64, Option<u64>)> {
     let rest = value.strip_prefix("bytes=")?;
@@ -291,6 +420,68 @@ fn a_dropped_connection_is_reconnected() {
     let source = HttpSource::open(&server.url).expect("open");
     let bytes = read_all(source);
     assert_eq!(bytes, body, "the stream was not resumed after the drop");
+}
+
+#[test]
+fn an_endless_stream_that_breaks_is_reconnected_without_losing_the_position() {
+    // The server drops the connection every 64 KiB, so the client has to
+    // reconnect several times while the stream is still running.
+    let server = EndlessServer::start(64 * 1024);
+
+    let mut source = HttpSource::open(&server.url).expect("open");
+    assert_eq!(source.kind(), StreamKind::Live);
+
+    let mut received: Vec<u8> = Vec::new();
+    let mut buffer = [0_u8; 4 * 1024];
+    while received.len() < 400 * 1024 {
+        let count = source.read(&mut buffer).expect("read");
+        assert!(
+            count > 0,
+            "the endless stream ended after {} bytes",
+            received.len()
+        );
+        for (index, byte) in buffer[..count].iter().enumerate() {
+            let position = received.len() + index;
+            assert_eq!(
+                *byte,
+                stream_byte(position as u64),
+                "byte {position} does not follow the stream"
+            );
+        }
+        received.extend_from_slice(&buffer[..count]);
+        assert!(
+            source.buffered_bytes() <= CHUNK_BYTES,
+            "the buffer holds {} bytes, more than the {CHUNK_BYTES} byte bound",
+            source.buffered_bytes()
+        );
+    }
+
+    assert!(
+        server.requests() > 1,
+        "the broken stream was not reconnected"
+    );
+    assert_eq!(
+        source.position(),
+        u64::try_from(received.len()).expect("the length fits in u64"),
+        "the position does not match the delivered bytes"
+    );
+}
+
+#[test]
+fn a_stream_that_never_delivers_gives_up_after_five_attempts() {
+    let server = EndlessServer::start(0);
+
+    let mut source = HttpSource::open(&server.url).expect("open");
+    let mut buffer = [0_u8; 64];
+    source
+        .read(&mut buffer)
+        .expect_err("a stream that never delivers must fail");
+
+    assert_eq!(
+        server.requests(),
+        MAX_RECONNECT_ATTEMPTS + 1,
+        "the reconnect budget did not hold at {MAX_RECONNECT_ATTEMPTS} attempts"
+    );
 }
 
 #[test]

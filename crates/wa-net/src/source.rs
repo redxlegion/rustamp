@@ -16,10 +16,16 @@ use symphonia::core::io::MediaSource;
 use thiserror::Error;
 
 /// Bytes fetched in one request.
-const CHUNK_BYTES: usize = 64 * 1024;
+///
+/// The buffer of a source never holds more than this: a read that finds the
+/// buffer empty fetches one chunk and hands out what it needs.
+pub const CHUNK_BYTES: usize = 64 * 1024;
 
-/// Reconnect attempts before a live stream gives up.
-const MAX_ATTEMPTS: u32 = 5;
+/// Reconnect attempts a live stream makes before it gives up.
+///
+/// The budget counts the attempts that follow a broken connection without
+/// progress: a stream that delivers bytes again starts with a fresh budget.
+pub const MAX_RECONNECT_ATTEMPTS: u32 = 5;
 
 /// The first reconnect delay; every further attempt doubles it.
 const BASE_BACKOFF: Duration = Duration::from_millis(100);
@@ -119,6 +125,16 @@ impl HttpSource {
         &self.url
     }
 
+    /// Number of bytes received from the server but not yet handed to the reader.
+    pub fn buffered_bytes(&self) -> usize {
+        self.buffer.len()
+    }
+
+    /// Number of bytes handed to the reader so far.
+    pub const fn position(&self) -> u64 {
+        self.position
+    }
+
     /// Fetches more bytes into the buffer.
     ///
     /// A dropped connection is retried with an exponential backoff. Returns
@@ -127,7 +143,7 @@ impl HttpSource {
         loop {
             match self.fetch() {
                 Ok(ended) => return Ok(!ended),
-                Err(err) if self.attempts < MAX_ATTEMPTS && is_retryable(&err) => {
+                Err(err) if self.attempts < MAX_RECONNECT_ATTEMPTS && is_retryable(&err) => {
                     self.attempts += 1;
                     self.response = None;
                     std::thread::sleep(backoff(self.attempts));
@@ -152,6 +168,9 @@ impl HttpSource {
             }
             self.received += read as u64;
             self.buffer.extend_from_slice(&chunk[..read]);
+            // The stream made progress, so the next outage starts with a
+            // fresh budget.
+            self.attempts = 0;
             return Ok(false);
         }
 
@@ -197,6 +216,7 @@ impl HttpSource {
             }
             self.received += chunk.len() as u64;
             self.buffer = chunk;
+            self.attempts = 0;
         } else {
             self.response = Some(response);
             return self.fetch();

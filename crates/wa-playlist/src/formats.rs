@@ -446,6 +446,51 @@ mod tests {
     }
 
     #[test]
+    fn an_entry_outside_the_playlist_directory_is_parsed_but_never_touched() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let base = dir.path().join("music");
+        fs::create_dir(&base).expect("create the music directory");
+        let playlist = base.join("list.m3u");
+        // The entries point outside the directory holding the playlist: one
+        // relative, one absolute.
+        fs::write(
+            &playlist,
+            "#EXTM3U\n../../escape.txt\n/music/absolute.txt\n",
+        )
+        .expect("write the playlist");
+
+        // The playlist loads: the entries are offered for playback.
+        let parsed = load(&playlist).expect("load");
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(
+            parsed.get(0).expect("entry").path,
+            base.join("../../escape.txt")
+        );
+        assert_eq!(
+            parsed.get(1).expect("entry").path,
+            PathBuf::from("/music/absolute.txt")
+        );
+
+        // The entries were not resolved against the filesystem: the paths
+        // still carry the `..` and the path is not the one the entry names.
+        assert!(
+            parsed
+                .get(0)
+                .expect("entry")
+                .path
+                .components()
+                .any(|component| component.as_os_str() == ".."),
+            "the entry was resolved against the filesystem"
+        );
+
+        // Nothing outside the playlist directory was opened or created: the
+        // files the entries name do not exist, and parsing them did not
+        // bring them into being.
+        assert!(!dir.path().join("escape.txt").exists());
+        assert!(!Path::new("/music/absolute.txt").exists());
+    }
+
+    #[test]
     fn unsupported_extensions_are_rejected() {
         let dir = tempfile::tempdir().expect("temp dir");
         let path = dir.path().join("playlist.cue");
