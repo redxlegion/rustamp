@@ -251,23 +251,6 @@ fn query_reduce_motion() -> bool {
     reduce_motion(false, false)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::reduce_motion;
-
-    #[test]
-    fn a_platform_without_the_setting_never_reduces_motion() {
-        assert!(!reduce_motion(false, true));
-        assert!(!reduce_motion(false, false));
-    }
-
-    #[test]
-    fn the_platform_setting_decides_where_the_platform_has_one() {
-        assert!(reduce_motion(true, true));
-        assert!(!reduce_motion(true, false));
-    }
-}
-
 /// The action a focus key press produces.
 ///
 /// `Tab` moves the focus to the next widget, `Shift+Tab` to the previous one
@@ -1110,5 +1093,22 @@ impl ApplicationHandler for Host {
         }
 
         event_loop.set_control_flow(ControlFlow::WaitUntil(now + Duration::from_millis(16)));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::reduce_motion;
+
+    #[test]
+    fn a_platform_without_the_setting_never_reduces_motion() {
+        assert!(!reduce_motion(false, true));
+        assert!(!reduce_motion(false, false));
+    }
+
+    #[test]
+    fn the_platform_setting_decides_where_the_platform_has_one() {
+        assert!(reduce_motion(true, true));
+        assert!(!reduce_motion(true, false));
     }
 }
