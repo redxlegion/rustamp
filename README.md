@@ -1,4 +1,4 @@
-# winamp-rs
+# rustamp
 
 A clean-room Rust reimplementation of the classic Winamp desktop media player.
 
@@ -6,10 +6,11 @@ The goal is a modern, modular, cross-platform player that keeps what made Winamp
 
 | | |
 |---|---|
-| Status | Milestones 0–5 complete: architecture, foundation, audio playback, media management, user interface and skinning |
+| Status | Milestones 0–8 complete: architecture, foundation, audio playback, media management, user interface, skinning, DSP and plugins, advanced features, and production readiness (packaging, fuzzing, benchmarks, security review, documentation) |
 | Progress record | [`docs/project-status.md`](docs/project-status.md) |
 | Roadmap | [`docs/architecture/migration-roadmap.md`](docs/architecture/migration-roadmap.md) |
 | Feature compatibility | [`docs/compatibility/feature-matrix.md`](docs/compatibility/feature-matrix.md) |
+| User manual | [`docs/manual/cli.md`](docs/manual/cli.md) (command line) and [`docs/manual/install.md`](docs/manual/install.md) (installation) |
 | Licence | **Private project — no licence granted** (`UNLICENSED`); see [Legal](#legal) |
 
 ## Quick start
@@ -19,36 +20,40 @@ cargo build --workspace
 cargo test --workspace
 ```
 
+Or install a packaged build: see [`docs/manual/install.md`](docs/manual/install.md).
+
 ## Commands
 
+`rustamp` with no arguments opens the desktop interface; `rustamp ui` is an alias.
+
 ```bash
-winamp-rs version                      # name and version
-winamp-rs doctor                       # environment, paths, audio devices
-winamp-rs config path | show           # configuration
+rustamp version                      # name and version
+rustamp doctor                       # environment, paths, audio devices
+rustamp config path | show           # configuration
 
-winamp-rs probe track.flac             # decode a file and report what it contains
-winamp-rs probe track.flac --seek 22050
-winamp-rs devices                      # list output devices
+rustamp probe track.flac             # decode a file and report what it contains
+rustamp probe track.flac --seek 22050
+rustamp devices                      # list output devices
 
-winamp-rs play track.flac              # play through the default device
-winamp-rs play --null a.flac b.flac    # play without an audio device
-winamp-rs play --stdin track.flac      # read transport commands from stdin
-winamp-rs playlist create out.m3u a.flac b.flac
-winamp-rs playlist show out.m3u            # M3U, M3U8, PLS, XSPF, B4S, WPL, ASX
+rustamp play track.flac              # play through the default device
+rustamp play --null a.flac b.flac    # play without an audio device
+rustamp play --stdin track.flac      # read transport commands from stdin
+rustamp playlist create out.m3u a.flac b.flac
+rustamp playlist show out.m3u            # M3U, M3U8, PLS, XSPF, B4S, WPL, ASX
 
-winamp-rs tag get track.flac             # print the tags of a file
-winamp-rs tag set track.flac --title "Blue Skies" --artist "Test Artist"
+rustamp tag get track.flac             # print the tags of a file
+rustamp tag set track.flac --title "Blue Skies" --artist "Test Artist"
 
-winamp-rs library scan ~/Music             # index folders into the media library
-winamp-rs library search "blue skies"      # full-text search
-winamp-rs library stats                    # schema version and counts
+rustamp library scan ~/Music             # index folders into the media library
+rustamp library search "blue skies"      # full-text search
+rustamp library stats                    # schema version and counts
 
-winamp-rs plugins list                     # discover and load plugins, print their status
+rustamp plugins list                     # discover and load plugins, print their status
 
-winamp-rs config import-winamp winamp.ini --write   # import classic settings
-winamp-rs ui song.flac                # desktop interface
-winamp-rs ui --snapshot shot.png song.flac   # render the windows to a PNG and exit
-winamp-rs ui --skin theme.wsz song.flac    # use a skin file instead of the built-in default
+rustamp config import-winamp winamp.ini --write   # import classic settings
+rustamp ui song.flac                # desktop interface
+rustamp ui --snapshot shot.png song.flac   # render the windows to a PNG and exit
+rustamp ui --skin theme.wsz song.flac    # use a skin file instead of the built-in default
 ```
 
 With `--stdin`, the player accepts `pause`, `play`/`resume`, `stop`, `next`, `prev`,

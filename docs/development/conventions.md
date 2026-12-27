@@ -36,7 +36,7 @@ See [ADR-0002](../architecture/adr/0002-workspace-and-crate-boundaries.md).
 
 ## Diagnostics
 
-- `tracing` + `tracing-subscriber` with an env filter (`WINAMP_RS_LOG`) and a `--log-level` override; logs go to stderr so stdout stays machine-readable.
+- `tracing` + `tracing-subscriber` with an env filter (`RUSTAMP_LOG`) and a `--log-level` override; logs go to stderr so stdout stays machine-readable.
 - **No logging on the real-time audio path** (output callback, decode loop). Diagnostics there are atomic counters and events.
 - Every command failure maps to a documented exit code:
 
@@ -152,7 +152,9 @@ benchmark on its own with `--save-baseline ci`, compares the run against the bas
 stored by the last successful run on `main` and fails on a change past ten per cent; a
 run without a stored baseline establishes the baseline instead of comparing against one.
 
-Policy checks: `deny.toml` (licences, advisories, duplicate versions, unknown sources). The dependency-policy and MSRV CI jobs block the merge; neither has run on a remote yet, so the declared MSRV is unverified; the dependency policy itself is checked locally with `cargo deny --locked check` for the root workspace and with `cargo deny --manifest-path fuzz/Cargo.toml --locked check` for the fuzz workspace, which is a separate workspace with its own lock file and its own policy in `fuzz/deny.toml`; see `docs/project-status.md`.
+Policy checks: `deny.toml` (licences, advisories, duplicate versions, unknown sources). The dependency-policy and MSRV CI jobs block the merge; neither has run on a remote yet (the owner has not created the remote), so the declared MSRV (1.89) is unverified — it has never actually built this dependency set — and the first CI run is what settles it. The dependency policy itself *is* verified locally: `cargo-deny` v0.22.3 is installed and `cargo deny --locked check` is green (advisories, bans, licences, sources) for the root workspace; the fuzz workspace is checked the same way with `cargo deny --manifest-path fuzz/Cargo.toml --locked check`, since it is a separate workspace with its own lock file and its own policy in `fuzz/deny.toml`; see `docs/project-status.md`.
+
+New dependencies added in M8, with their scope: `assert_no_alloc` (dev-dependency only, the allocation proof), `criterion` (dev-dependency only, the benchmarks), `objc2-app-kit` (macOS-only runtime dependency of `wa-ui`, the accessibility binding), `cargo-fuzz` (CI-only tooling; the fuzz crate adds `libfuzzer-sys`), and `cargo-deny` (CI-only tooling, not a Rust dependency of any crate).
 
 The licence policy is part of `deny.toml`. The project is private and unlicensed
 (`packaging/NOTICE.md`), so the local crates are unpublished and are exempt from the

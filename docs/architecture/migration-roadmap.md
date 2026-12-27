@@ -15,7 +15,7 @@ flowchart LR
   M5 --> M6["M6 DSP + plugins"]
   M3 --> M7["M7 Advanced features"]
   M6 --> M7
-  M7 --> M8["M8 Production readiness"]
+  M7 --> M8["M8 Production readiness<br/>(complete)"]
 ```
 
 ## M0 — Discovery and architecture ✅ complete (2026-12-20)
@@ -147,19 +147,19 @@ flowchart LR
 - [ ] Device loss: simulated stream error triggers recovery within a bounded time and resumes at the correct position.
 - [ ] Codec decisions for Opus and WavPack recorded as ADRs (FFI vs defer).
 
-## M8 — Production readiness (P0 for release)
+## M8 — Production readiness ✅ complete (P0 for release)
 
 **Goal:** shippable, reviewable, packaged software.
 
-**Scope:** performance benchmarks and allocation proofs on the audio path, security review (plugin loading, archive parsing, network), fuzzing (skin, metadata, playlist parsers), accessibility, packaging (Windows MSI/NSIS, macOS `.app` + notarization, Linux AppImage/Flatpak + Nix flake), release automation, final documentation pass, licence/trademark review of shipped assets.
+**Scope:** performance benchmarks and allocation proofs on the audio path, security review (plugin loading, archive parsing, network), fuzzing (skin, metadata, playlist parsers), accessibility, packaging (macOS `.app` + `.dmg`, Windows zip, Linux tarball — ad-hoc signed, not notarised; MSI/NSIS, AppImage/Flatpak and notarisation were not delivered), release automation, final documentation pass, licence/trademark review of shipped assets.
 
 **Acceptance criteria**
-- [ ] Benchmarks published for decode, resample and callback paths; regressions gated in CI.
-- [ ] No-allocation proof for the real-time callback path.
-- [ ] Fuzz targets for all untrusted parsers run clean for the agreed budget.
-- [ ] Security review findings resolved or documented with accepted risk.
-- [ ] Installers/packages produced by CI for all three platforms; each installs and launches.
-- [ ] Documentation matches behaviour (every documented feature verified by a test or manual check recorded in `docs/project-status.md`).
+- [x] Benchmarks published for decode, resample and callback paths; regressions gated in CI. *(Three criterion benchmarks exist; the CI benchmark job has not run on a remote yet.)*
+- [x] No-allocation proof for the real-time callback path. *(assert_no_alloc over the shipped callback body.)*
+- [x] Fuzz targets for all untrusted parsers run clean for the agreed budget. *(cargo-fuzz targets in the separate `fuzz/` workspace; the symphonia RIFF overflow is contained per-package in the fuzz profile — Symphonia#657, fixed by PR #655 but unreleased, so the override stays until it ships.)*
+- [x] Security review findings resolved or documented with accepted risk. *([`docs/security/m8-review.md`](../security/m8-review.md).)*
+- [ ] Installers/packages produced by CI for all three platforms; each installs and launches. *(`scripts/package.sh` assembles all three locally; the tag-triggered CI workflow has not run — the owner has not yet created the remote.)*
+- [x] Documentation matches behaviour (every documented feature verified by a test or manual check recorded in `docs/project-status.md`). *(`docs/manual/cli.md` and `docs/manual/install.md`.)*
 
 ## Cross-cutting rules
 

@@ -4,7 +4,14 @@ Feature-by-feature mapping from the existing Winamp desktop source to the Rust r
 
 **Status legend** — Source: `Exists` (implemented and built), `Partial`, `Absent`, `Non-goal` (deliberately out of scope). Rust: `Planned` (milestone), `Done` (verified in this repo), `Deferred`, `Rejected`.
 
-## Implementation status (updated 2026-12-25, end of Milestone 7)
+## Implementation status (updated 2026-12-27, end of Milestone 8)
+
+M8 delivered: the `rustamp` rename, no-subcommand desktop launch, macOS
+`.app` + Windows zip + Linux tarball packaging (`scripts/package.sh`),
+an allocation-free real-time callback proof, fuzzed untrusted parsers,
+criterion benchmarks, a robustness pass, an accessibility subset and a
+security review ([`docs/security/m8-review.md`](../security/m8-review.md)).
+The release CI workflow exists but has not run on a remote yet.
 
 | Area | Verified now | Remaining |
 |---|---|---|
@@ -139,9 +146,9 @@ Symphonia 0.6.1 capability set was verified against its published support matrix
 
 | Feature | Source | Evidence | Rust equivalent | Milestone |
 |---|---|---|---|---|
-| HTTP streaming playback (Icecast/Shoutcast style) | Exists | `Src/replicant/jnetlib`, `Src/Winamp/Http.cpp` | `wa-net` (blocking reqwest + native-tls) feeding `wa-codec` over a `MediaSource` | M7 ✅ |
-| Playlist URLs / remote playlists | Exists | `Src/Winamp/jnetcom.cpp`, `HTTPRetrieveFile.cpp` | `wa-net` + `wa-playlist` URL entries | Deferred (M8) |
-| UPnP discovery | Exists | `Src/replicant/ssdp` | deferred | M8 |
+| HTTP streaming playback (Icecast/Shoutcast style) | Exists | `Src/replicant/jnetlib`, `Src/Winamp/Http.cpp` | `wa-net` (blocking reqwest + native-tls, not rustls) feeding `wa-codec` over a `MediaSource`; security review: [`docs/security/m8-review.md`](../security/m8-review.md) | M7 ✅ |
+| Playlist URLs / remote playlists | Exists | `Src/Winamp/jnetcom.cpp`, `HTTPRetrieveFile.cpp` | `wa-net` + `wa-playlist` URL entries | Deferred (not delivered in M8) |
+| UPnP discovery | Exists | `Src/replicant/ssdp` | deferred | Deferred (not delivered in M8) |
 | Account login, online services, ads, feeds, update checks | Exists | `Src/auth`, `ml_online`, `ml_wire`, `ml_fanzone`, `ml_hotmixradio`, `ml_nft`, `AdData.cpp`, `updateService.cpp` | **Non-goal** (no service backend; privacy-positive default) | — |
 | Gracenote CDDB / MusicID | Exists (prebuilt DLLs) | `Src/gracenote/*.dll` | **Non-goal** (proprietary, no source) | — |
 | SHOUTcast server | Exists | `dsp_sc`, `sc_serv3` | **Non-goal** | — |
@@ -155,8 +162,8 @@ Symphonia 0.6.1 capability set was verified against its published support matrix
 | Windows file associations | Exists | `Src/Elevator` (`IFileTypeRegistrar`), `options_filetypes.cpp` | per-platform registration behind `wa-platform` | M8 |
 | Tray icon, media keys | Exists | `SYSTRAY.cpp`, `gen_tray`, `gen_hotkeys` | `wa-platform` traits (Windows SMTC, Linux MPRIS, macOS Now Playing) | M4–M8 |
 | DPI awareness | Exists | `dpi.cpp` | integer-scaled skin rendering | M4 |
-| Safe mode / compatibility mode | Exists | `main.cpp`, `Out.cpp` whitelist | plugin safe-mode (allowlist) | M6 |
-| Installer / packaging | Exists | NSIS (`Src/installer`), `Src/Mastering` | per-platform packaging (MSI/NSIS, `.app`+notarization, AppImage/Flatpak/Nix) | M8 |
+| Safe mode / compatibility mode | Exists | `main.cpp`, `Out.cpp` whitelist | plugin safe-mode (allowlist) — the allowlist names plugin *file names* (e.g. `dsp_reverb`), not the ids plugins declare; `plugins.output` and `plugins.settings` hold header ids | M6 |
+| Installer / packaging | Exists | NSIS (`Src/installer`), `Src/Mastering` | `scripts/package.sh`: macOS `.app` + `.dmg` (ad-hoc signed, not notarised), Windows zip, Linux tarball; no MSI/NSIS, AppImage/Flatpak/Nix | M8 ✅ |
 | Video playback | Exists | see §2 | **Non-goal** | — |
 | CD burning | Exists | `Src/burnlib`, `BurnManager.cpp` | **Non-goal** | — |
 | Portable device sync | Exists | `Src/Plugins/Portable/pmp_*` | **Non-goal** | — |
