@@ -21,6 +21,7 @@ thiserror = { workspace = true }
 [dev-dependencies]
 tempfile = { workspace = true }
 libloading = { workspace = true }
+wa-config = { workspace = true }
 wa-plugin-api = { workspace = true }
 wa-audio = { workspace = true }
 wa-codec = { workspace = true }

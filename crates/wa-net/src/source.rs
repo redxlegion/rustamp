@@ -27,6 +27,19 @@ pub const CHUNK_BYTES: usize = 64 * 1024;
 /// progress: a stream that delivers bytes again starts with a fresh budget.
 pub const MAX_RECONNECT_ATTEMPTS: u32 = 5;
 
+/// The time one read may take before the connection counts as dead.
+///
+/// The timeout applies to every read, so a stream that keeps delivering is
+/// never cut off, while a server that stops sending makes the source spend
+/// its reconnect budget instead of blocking forever.
+pub const READ_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// The time the connection may take to establish.
+pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The number of redirects the client follows.
+const MAX_REDIRECTS: usize = 10;
+
 /// The first reconnect delay; every further attempt doubles it.
 const BASE_BACKOFF: Duration = Duration::from_millis(100);
 
@@ -101,7 +114,21 @@ impl HttpSource {
     /// Returns an error when the URL is invalid, the request fails or the server
     /// answers with an error status.
     pub fn open(url: &str) -> Result<Self, HttpError> {
-        let client = Client::builder().build()?;
+        Self::open_with_timeout(url, READ_TIMEOUT)
+    }
+
+    /// Opens `url` with an explicit read timeout.
+    ///
+    /// The timeout applies to every read: a stream that keeps delivering is
+    /// never cut off, while a server that stops sending makes the source
+    /// spend its reconnect budget instead of blocking forever.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the URL is invalid, the request fails or the server
+    /// answers with an error status.
+    pub fn open_with_timeout(url: &str, read_timeout: Duration) -> Result<Self, HttpError> {
+        let client = build_client(read_timeout)?;
         let kind = probe_with(&client, url)?;
         Ok(Self {
             client,
@@ -195,7 +222,7 @@ impl HttpSource {
             // tell the two apart, so it takes the bytes as they come.
             request = request.header(RANGE, format!("bytes={}-", self.received));
         }
-        let mut response = request.send().map_err(|err| to_io_error(&err))?;
+        let response = request.send().map_err(|err| to_io_error(&err))?;
         let status = response.status();
         if !status.is_success() {
             return Err(io::Error::new(
@@ -213,8 +240,19 @@ impl HttpSource {
                     "the server ignored the range request",
                 ));
             }
-            let mut chunk = Vec::new();
-            response.read_to_end(&mut chunk)?;
+            // The request asked for at most one chunk. A server that sends
+            // more is not answering the request, and the body must not grow
+            // without bound.
+            let mut chunk = Vec::with_capacity(CHUNK_BYTES);
+            let read = response
+                .take(CHUNK_BYTES as u64 + 1)
+                .read_to_end(&mut chunk)?;
+            if read > CHUNK_BYTES {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "the server sent more than the requested range",
+                ));
+            }
             if chunk.is_empty() {
                 return Ok(true);
             }
@@ -288,8 +326,45 @@ impl MediaSource for HttpSource {
 /// Returns an error when the URL is invalid, the request fails or the server answers
 /// with an error status.
 pub fn probe(url: &str) -> Result<StreamKind, HttpError> {
-    let client = Client::builder().build()?;
+    let client = build_client(READ_TIMEOUT)?;
     probe_with(&client, url)
+}
+
+/// Builds the client the source uses.
+///
+/// The client verifies TLS certificates, refuses to follow a redirect from
+/// `https` to `http`, and gives every read a deadline.
+fn build_client(read_timeout: Duration) -> Result<Client, HttpError> {
+    let client = Client::builder()
+        .timeout(read_timeout)
+        .connect_timeout(CONNECT_TIMEOUT)
+        .redirect(redirect_policy())
+        .build()?;
+    Ok(client)
+}
+
+/// The redirect policy of the client.
+///
+/// Up to [`MAX_REDIRECTS`] redirects are followed, but a redirect from
+/// `https` to `http` is refused: it would take the stream off TLS.
+fn redirect_policy() -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(|attempt| {
+        if attempt.previous().len() > MAX_REDIRECTS {
+            attempt.error("too many redirects")
+        } else if downgrades_to_plain_http(attempt.previous(), attempt.url()) {
+            attempt.error("refusing to follow a redirect from https to http")
+        } else {
+            attempt.follow()
+        }
+    })
+}
+
+/// Whether a redirect from the previous URLs to `next` leaves TLS.
+///
+/// A redirect that starts on `https` and ends on `http` takes the stream off
+/// TLS, so it is refused.
+fn downgrades_to_plain_http(previous: &[reqwest::Url], next: &reqwest::Url) -> bool {
+    previous.last().is_some_and(|last| last.scheme() == "https") && next.scheme() != "https"
 }
 
 /// Probes `url` with an existing client.
@@ -375,5 +450,50 @@ mod sync_check {
     #[test]
     fn response_is_send_and_sync() {
         assert_send_sync::<Response>();
+    }
+}
+
+#[cfg(test)]
+mod redirect_tests {
+    use super::downgrades_to_plain_http;
+    use reqwest::Url;
+
+    fn url(text: &str) -> Url {
+        Url::parse(text).expect("a URL")
+    }
+
+    #[test]
+    fn a_redirect_from_https_to_http_is_refused() {
+        let previous = [url("https://example.com/audio.wav")];
+        assert!(downgrades_to_plain_http(
+            &previous,
+            &url("http://example.com/audio.wav")
+        ));
+    }
+
+    #[test]
+    fn a_redirect_that_stays_on_https_is_followed() {
+        let previous = [url("https://example.com/audio.wav")];
+        assert!(!downgrades_to_plain_http(
+            &previous,
+            &url("https://other.example/audio.wav")
+        ));
+    }
+
+    #[test]
+    fn a_redirect_that_stays_on_http_is_followed() {
+        let previous = [url("http://example.com/audio.wav")];
+        assert!(!downgrades_to_plain_http(
+            &previous,
+            &url("http://other.example/audio.wav")
+        ));
+    }
+
+    #[test]
+    fn the_first_request_is_never_a_downgrade() {
+        assert!(!downgrades_to_plain_http(
+            &[],
+            &url("http://example.com/audio.wav")
+        ));
     }
 }

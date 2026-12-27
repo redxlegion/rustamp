@@ -303,7 +303,7 @@ fn plugins_list(config: &wa_config::Config) {
         println!(
             "{} {} (skipped: {})",
             skipped.category.name(),
-            skipped.id,
+            skipped.file_stem,
             skipped.reason
         );
     }

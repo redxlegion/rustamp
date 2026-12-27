@@ -11,6 +11,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::thread::JoinHandle;
+use std::time::Duration;
 
 use symphonia::core::codecs::CodecParameters;
 use symphonia::core::codecs::audio::AudioDecoderOptions;
@@ -35,11 +36,16 @@ enum Mode {
     IgnoresRanges,
     /// Answers every request with an error status.
     Status(u16),
+    /// Answers every range request with more bytes than were asked for.
+    Oversized,
+    /// Sends the headers of a file and then stops sending.
+    Stall,
 }
 
 /// A local HTTP server for the tests.
 struct TestServer {
     url: String,
+    requests: Arc<AtomicU32>,
     handle: Option<JoinHandle<()>>,
 }
 
@@ -48,17 +54,29 @@ impl TestServer {
     fn start(body: Vec<u8>, mode: Mode) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
         let address = listener.local_addr().expect("address");
+        let requests = Arc::new(AtomicU32::new(0));
+        let counter = Arc::clone(&requests);
         let handle = std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let Ok(stream) = stream else { continue };
                 let body = body.clone();
-                std::thread::spawn(move || serve(stream, &body, mode));
+                let counter = Arc::clone(&counter);
+                std::thread::spawn(move || {
+                    counter.fetch_add(1, Ordering::SeqCst);
+                    serve(stream, &body, mode);
+                });
             }
         });
         Self {
             url: format!("http://{address}/audio.wav"),
+            requests,
             handle: Some(handle),
         }
+    }
+
+    /// Number of connections the server has served.
+    fn requests(&self) -> u32 {
+        self.requests.load(Ordering::SeqCst)
     }
 }
 
@@ -140,6 +158,8 @@ fn serve(mut stream: TcpStream, body: &[u8], mode: Mode) {
             );
             let _ = stream.write_all(body);
         }
+        Mode::Oversized => serve_oversized(&mut stream, body, total),
+        Mode::Stall => serve_stall(&mut stream),
         Mode::Drop => {
             // The probe asks for the first byte: answer like a live stream.
             if range == Some((0, Some(0))) {
@@ -167,6 +187,35 @@ fn serve(mut stream: TcpStream, body: &[u8], mode: Mode) {
         }
     }
     let _ = stream.flush();
+}
+
+/// Answers a range request with four times the file, whatever was asked for.
+fn serve_oversized(stream: &mut TcpStream, body: &[u8], total: u64) {
+    let length = total * 4;
+    let _ = write!(
+        stream,
+        "HTTP/1.1 206 Partial Content\r\nAccept-Ranges: bytes\r\nContent-Range: bytes 0-{}/{total}\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n",
+        total.saturating_sub(1)
+    );
+    let mut written = 0_u64;
+    while written < length {
+        let count = usize::try_from(total.min(length - written)).unwrap_or(0);
+        if count == 0 {
+            break;
+        }
+        let _ = stream.write_all(&body[..count]);
+        written += u64::try_from(count).unwrap_or(0);
+    }
+}
+
+/// Announces a body and never sends it.
+fn serve_stall(stream: &mut TcpStream) {
+    let _ = write!(
+        stream,
+        "HTTP/1.1 200 OK\r\nContent-Length: 1000000\r\nConnection: close\r\n\r\n"
+    );
+    let _ = stream.flush();
+    std::thread::sleep(Duration::from_secs(30));
 }
 
 /// The byte of the endless stream at `index`.
@@ -497,6 +546,52 @@ fn a_server_that_ignores_ranges_is_live() {
     assert!(!source.kind().is_seekable());
     let bytes = read_all(source);
     assert_eq!(bytes, body);
+}
+
+#[test]
+fn a_server_that_sends_more_than_the_range_does_not_fill_the_buffer() {
+    let body = fixture_bytes();
+    let server = TestServer::start(body.clone(), Mode::Oversized);
+
+    let mut source = HttpSource::open(&server.url).expect("open");
+    let mut buffer = [0_u8; 8 * 1024];
+    let error = source
+        .read(&mut buffer)
+        .expect_err("a body larger than the requested range must fail");
+    assert!(
+        error.to_string().contains("more than the requested range"),
+        "unexpected error: {error}"
+    );
+    assert!(
+        source.buffered_bytes() <= CHUNK_BYTES,
+        "the buffer holds {} bytes, more than the {CHUNK_BYTES} byte bound",
+        source.buffered_bytes()
+    );
+}
+
+#[test]
+fn a_server_that_stops_sending_does_not_hang_the_source() {
+    let server = TestServer::start(Vec::new(), Mode::Stall);
+
+    let mut source =
+        HttpSource::open_with_timeout(&server.url, Duration::from_millis(200)).expect("open");
+    let mut buffer = [0_u8; 64];
+
+    // The read runs in a thread, so a source that blocks forever fails the
+    // test instead of hanging it.
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = sender.send(source.read(&mut buffer).is_err());
+    });
+    let failed = receiver
+        .recv_timeout(Duration::from_secs(30))
+        .expect("the source hung on a server that stopped sending");
+    assert!(failed, "the read did not fail");
+
+    assert!(
+        server.requests() > 1,
+        "the stalled connection was not reconnected"
+    );
 }
 
 #[test]

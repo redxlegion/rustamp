@@ -30,7 +30,8 @@ pub struct Bitmap {
     pub pixels: Vec<Pixel>,
 }
 
-const MAX_DIMENSION: u32 = 4096;
+/// The largest width or height a bitmap may have.
+pub(crate) const MAX_DIMENSION: u32 = 4096;
 
 impl Bitmap {
     /// Build a bitmap from raw pixels; the length must be `width * height`

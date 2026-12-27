@@ -50,8 +50,11 @@ separate question, studied in
   did in upstream Winamp. Out-of-process execution is a design
   option only (safe mode), not implemented in M6.
 - **Safe-mode allowlist.** `plugins.safe_mode` (default off) gates
-  loading to `plugins.allowlist` (plugin ids); skipped plugins are
-  reported, not loaded. `plugins.output` names the output plugin to
+  loading to `plugins.allowlist` (plugin file names without the
+  extension); skipped plugins are reported, not loaded. The allowlist
+  names the file because that is the only name the host knows before
+  it opens the library: a plugin that is not listed never runs its
+  code. `plugins.output` names the output plugin to
   use instead of the built-in cpal sink.
 - **Chain composition.** One `DspChain` installed via
   `player.set_processor`, stage order `[GainStage, plugin DSP

@@ -60,7 +60,23 @@ pub(crate) enum LoadResult {
 /// Attempts to load `discovered` and register it under `config`'s
 /// safe-mode allowlist. The library is only kept when the plugin
 /// loads; on a skip or failure it is dropped.
+///
+/// The allowlist names plugins by their file name without the
+/// extension, because that is the only name the host knows before it
+/// opens the library: a plugin that is not allowed is skipped without
+/// its code ever running.
 pub(crate) fn load_discovered(discovered: &DiscoveredPlugin, config: &PluginsConfig) -> LoadResult {
+    let stem = filename_stem(&discovered.path);
+    if !allowed(&stem, config) {
+        let reason = format!("safe mode: plugin {stem:?} is not in the allowlist");
+        return LoadResult::Skipped(SkippedPlugin {
+            category: discovered.category,
+            file_stem: stem,
+            path: discovered.path.clone(),
+            reason,
+        });
+    }
+
     // SAFETY: `discovered.path` is a plugin library file found by
     // discovery; loading it is the operation this crate exists for.
     let library = match unsafe { libloading::Library::new(&discovered.path) } {
@@ -73,9 +89,8 @@ pub(crate) fn load_discovered(discovered: &DiscoveredPlugin, config: &PluginsCon
             });
         }
     };
-    match attempt(&library, discovered, config) {
+    match attempt(&library, discovered) {
         Attempt::Loaded(plugin) => LoadResult::Loaded { plugin, library },
-        Attempt::Skipped(skipped) => LoadResult::Skipped(skipped),
         Attempt::Failed(error) => LoadResult::Failed(LoadFailure {
             category: discovered.category,
             path: discovered.path.clone(),
@@ -86,15 +101,10 @@ pub(crate) fn load_discovered(discovered: &DiscoveredPlugin, config: &PluginsCon
 
 enum Attempt {
     Loaded(LoadedPlugin),
-    Skipped(SkippedPlugin),
     Failed(HostError),
 }
 
-fn attempt(
-    library: &libloading::Library,
-    discovered: &DiscoveredPlugin,
-    config: &PluginsConfig,
-) -> Attempt {
+fn attempt(library: &libloading::Library, discovered: &DiscoveredPlugin) -> Attempt {
     let loaded: Result<(TableRef, PluginHeader), HostError> = match discovered.category {
         Category::Input => load_input(library).map(|(ptr, header)| (TableRef::Input(ptr), header)),
         Category::Output => {
@@ -117,14 +127,6 @@ fn attempt(
     } else {
         header_id
     };
-    if !allowed(&id, config) {
-        return Attempt::Skipped(SkippedPlugin {
-            category: discovered.category,
-            id: id.clone(),
-            path: discovered.path.clone(),
-            reason: format!("safe mode: plugin id {id:?} is not in the allowlist"),
-        });
-    }
     let header_name = read_str(header.name);
     let name = if header_name.is_empty() {
         id.clone()

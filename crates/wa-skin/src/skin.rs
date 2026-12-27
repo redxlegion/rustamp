@@ -57,9 +57,38 @@ pub fn load(bytes: &[u8]) -> Result<Skin, SkinError> {
 }
 
 /// Load a skin from a file on disk.
+///
+/// A file larger than [`MAX_ARCHIVE_BYTES`] is refused before it is read,
+/// so a hostile skin cannot exhaust the memory of the machine.
 pub fn load_file(path: &Path) -> Result<Skin, SkinError> {
-    let bytes = std::fs::read(path).map_err(|error| SkinError::Io(error.to_string()))?;
+    let bytes = read_archive(path)?;
     load(&bytes)
+}
+
+/// The largest skin file that is read from disk, in bytes.
+pub const MAX_ARCHIVE_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Reads a skin file, refusing a file that is larger than
+/// [`MAX_ARCHIVE_BYTES`].
+fn read_archive(path: &Path) -> Result<Vec<u8>, SkinError> {
+    let size = std::fs::metadata(path)
+        .map_err(|error| SkinError::Io(error.to_string()))?
+        .len();
+    if size > MAX_ARCHIVE_BYTES {
+        return Err(SkinError::ArchiveTooLarge {
+            size,
+            limit: MAX_ARCHIVE_BYTES,
+        });
+    }
+    let bytes = std::fs::read(path).map_err(|error| SkinError::Io(error.to_string()))?;
+    // The file may have grown between the check and the read.
+    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAX_ARCHIVE_BYTES {
+        return Err(SkinError::ArchiveTooLarge {
+            size: u64::try_from(bytes.len()).unwrap_or(u64::MAX),
+            limit: MAX_ARCHIVE_BYTES,
+        });
+    }
+    Ok(bytes)
 }
 
 /// The built-in default skin, embedded from `fixtures/skins/default.wsz`

@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 
 use roxmltree::Document;
 
+use crate::bitmap::MAX_DIMENSION;
 use crate::{Archive, Bitmap, Pixel, SkinDefect, SkinError};
 
 /// A modern skin: one decoded background plus any static `<Image>` elements,
@@ -299,6 +300,15 @@ fn decode_png(bytes: &[u8]) -> Result<Bitmap, SkinError> {
     let mut reader = decoder
         .read_info()
         .map_err(|error| SkinError::Bmp(format!("PNG: {error}")))?;
+    // The dimensions come from the file. They are checked before the pixel
+    // buffer is allocated, so a header that announces a huge image cannot
+    // make the process ask for gigabytes of memory.
+    let (width, height) = (reader.info().width, reader.info().height);
+    if width > MAX_DIMENSION || height > MAX_DIMENSION {
+        return Err(SkinError::Bmp(format!(
+            "PNG: dimension {width}x{height} exceeds {MAX_DIMENSION}x{MAX_DIMENSION}"
+        )));
+    }
     let size = reader
         .output_buffer_size()
         .ok_or_else(|| SkinError::Bmp("PNG: unsupported output format".to_string()))?;

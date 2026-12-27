@@ -32,6 +32,14 @@ pub enum SkinError {
         /// Maximum allowed total size.
         limit: u64,
     },
+    /// The skin file on disk is larger than the safety limit.
+    #[error("the skin file is {size} bytes (limit {limit} bytes)")]
+    ArchiveTooLarge {
+        /// Size of the skin file.
+        size: u64,
+        /// Maximum allowed file size.
+        limit: u64,
+    },
     /// A BMP sprite could not be decoded.
     #[error("bmp error: {0}")]
     Bmp(String),

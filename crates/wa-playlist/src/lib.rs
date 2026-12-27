@@ -13,7 +13,7 @@ mod playlist;
 mod xml;
 
 pub use error::PlaylistError;
-pub use formats::{Format, load, parse_bytes, save};
+pub use formats::{Format, MAX_PLAYLIST_BYTES, load, parse_bytes, save};
 pub use playlist::{Entry, Playlist, SortKey};
 
 #[cfg(test)]

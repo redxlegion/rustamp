@@ -31,5 +31,5 @@ pub use layout::{
 };
 pub use modern::{ModernSkin, assemble_modern};
 pub use pedit::Pedit;
-pub use skin::{Skin, SkinDefect, embedded_default, load, load_file};
+pub use skin::{MAX_ARCHIVE_BYTES, Skin, SkinDefect, embedded_default, load, load_file};
 pub use viscolor::VisColor;

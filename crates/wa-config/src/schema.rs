@@ -173,7 +173,11 @@ impl Default for PlaybackConfig {
 pub struct PluginsConfig {
     /// Refuse to load plugins; built-in behaviour only.
     pub safe_mode: bool,
-    /// Plugin ids permitted to load; empty allows every discovered plugin.
+    /// Plugin file names (without the extension) permitted to load; empty
+    /// allows every discovered plugin.
+    ///
+    /// The file name is the name the host knows before it opens the library,
+    /// so a plugin that is not listed never runs its code.
     pub allowlist: Vec<String>,
     /// Id of the preferred output plugin; `None` selects the built-in output.
     pub output: Option<String>,
