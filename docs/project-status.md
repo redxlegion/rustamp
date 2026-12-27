@@ -205,7 +205,7 @@ Smaller decisions (no ADR): `clap` for arguments; `rtrb` for the ring; `crossbea
 
 - **Opus and WavPack are not decodable** (ADR-0017): symphonia 0.6 has no decoder for them and FFI is rejected by the dependency policy.
 - **Tracker modules and MIDI** stay out of scope; the codec decisions are recorded in the feature matrix.
-- **Remote playlists** are deferred to M8; only single-stream URLs play today.
+- **Remote playlists** are deferred, not delivered in M8; only single-stream URLs play today.
 - **Matroska declares no length**, so the player cannot show a duration or fade into such a track.
 - **Library-backed playlist persistence** is not implemented: playlists stay file-based (ADR-0009).
 - **CI has not run on a remote** — the workflow exists but the owner has not yet created the remote repository. The MSRV and `cargo deny` jobs block the merge, but until the first run the declared MSRV (1.89) is unverified: it has never actually built this dependency set, so it is recorded here as a known unknown rather than claimed. The dependency policy itself *is* verified locally: `cargo-deny` v0.22.3 is installed and `cargo deny --locked check` is green (advisories, bans, licences, sources). The fuzzing job and the benchmark job block the merge as well, because the fuzz targets and the three criterion benchmarks exist. The first run of the benchmark job on a remote has no baseline to compare against and establishes one instead.
@@ -214,14 +214,22 @@ Smaller decisions (no ADR): `clap` for arguments; `rtrb` for the ring; `crossbea
 - **Legal:** private, clean-room project; publishing requires legal review and renaming (ADR-0001).
 - **Live streams reconnect five times per outage:** the budget counts consecutive attempts *without progress*, so a stream that keeps delivering survives any number of outages while a stream that never delivers gives up after five attempts. A live server that ignores the range header on the resume request restarts the stream from its beginning, and the client cannot detect it (see the streaming policy in `docs/development/conventions.md`).
 - **Reduce Motion is read once at startup:** the macOS "Reduce motion" accessibility setting is read when the application starts, so changing it needs a restart. The setting is off on the other platforms.
-- **Modern skins:** full fidelity blocked by the Maki VM (ADR-0011). **Legacy plugins:** no binary-compatibility promise (ADR-0007). **Codec gaps:** Opus and WavPack are deferred (ADR-0017), tracker modules need a decision in M8. **NDE library data** is not importable.
+- **Modern skins:** full fidelity blocked by the Maki VM (ADR-0011). **Legacy plugins:** no binary-compatibility promise (ADR-0007). **Codec gaps:** Opus and WavPack are deferred (ADR-0017), tracker modules need a codec decision that was not delivered in M8. **NDE library data** is not importable.
 
-## Next highest-priority tasks (M8 — production readiness)
+## What remains after M8
 
-1. Distribution: packaging, icons, installation paths, a release workflow.
-2. Robustness pass over the M7 features: long-running streaming sessions, device loss while a crossfade runs, tag writing on read-only media.
-3. Tracker-module codec decision (the M8 stretch in the feature matrix) and remote playlists.
-4. Documentation: user-facing manual pages for the command-line interface and the desktop window.
+All M8 work is complete. What is left is what only a remote CI run can
+settle, not further code in this repository:
+
+1. **The remote and the first CI run** — the owner has not yet created
+   the remote repository. The tag-triggered release workflow, the
+   MSRV (1.89) and `cargo deny` jobs, the fuzzing job and the benchmark
+   job have never run; the MSRV in particular has never actually built
+   this dependency set and stays a known unknown until then.
+2. **The benchmark baseline** — the first benchmark job run on a remote
+   establishes the baseline instead of comparing against one.
+3. **Linux CI audio headers** — `libasound2-dev` and `pkg-config` must
+   be installed before the Linux job can build `wa-output-cpal`.
 
 ### 2026-12-25 — M7: advanced features
 

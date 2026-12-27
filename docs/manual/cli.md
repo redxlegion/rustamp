@@ -126,12 +126,15 @@ the others keep what the file holds. Repeatable fields (`--artist`,
 
 ```bash
 rustamp library scan ~/Music
+rustamp library scan --db PATH ~/Music
 rustamp library search "blue skies"
 rustamp library stats
 ```
 
 `scan` indexes audio files below the given folders into the media library
-(plain text search falls back to `LIKE` when FTS5 is unavailable).
+and accepts `--db PATH` to use a specific library database instead of
+the platform default. Plain-text search falls back to `LIKE` when FTS5
+is unavailable.
 `search` takes a query, `--limit` (default 50) and an optional `--db PATH`
 to use a specific library database instead of the platform default.
 `stats` prints the schema version and counts; it also accepts `--db`.

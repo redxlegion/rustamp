@@ -99,4 +99,5 @@ separate question, studied in
   is a service registry, not a plugin category; out of scope.
   Rejected.
 - **Binary compatibility in M6** — requires a 32-bit host process
-  and `WM_WA_IPC` emulation; studied, deferred to M8 as a stretch.
+  and `WM_WA_IPC` emulation; studied, deferred as an M8 stretch;
+  not delivered in M8.

@@ -154,9 +154,9 @@ flowchart LR
 **Scope:** performance benchmarks and allocation proofs on the audio path, security review (plugin loading, archive parsing, network), fuzzing (skin, metadata, playlist parsers), accessibility, packaging (macOS `.app` + `.dmg`, Windows zip, Linux tarball — ad-hoc signed, not notarised; MSI/NSIS, AppImage/Flatpak and notarisation were not delivered), release automation, final documentation pass, licence/trademark review of shipped assets.
 
 **Acceptance criteria**
-- [x] Benchmarks published for decode, resample and callback paths; regressions gated in CI. *(Three criterion benchmarks exist; the CI benchmark job has not run on a remote yet.)*
-- [x] No-allocation proof for the real-time callback path. *(assert_no_alloc over the shipped callback body.)*
-- [x] Fuzz targets for all untrusted parsers run clean for the agreed budget. *(cargo-fuzz targets in the separate `fuzz/` workspace; the symphonia RIFF overflow is contained per-package in the fuzz profile — Symphonia#657, fixed by PR #655 but unreleased, so the override stays until it ships.)*
+- [ ] Benchmarks published for decode, resample and callback paths; regressions gated in CI. *(Three criterion benchmarks exist and the CI benchmark job is defined, but it has not run on a remote yet — the owner has not created the remote — so the CI-gating part is unverified.)*
+- [x] No-allocation proof for the real-time callback path. *(assert_no_alloc over the shipped callback body; verified locally.)*
+- [ ] Fuzz targets for all untrusted parsers run clean for the agreed budget. *(cargo-fuzz targets exist in the separate `fuzz/` workspace, but the CI fuzzing job has not run on a remote yet. Locally, the symphonia RIFF overflow is contained per-package in the fuzz profile — Symphonia#657, fixed by PR #655 but unreleased, so the override stays until it ships.)*
 - [x] Security review findings resolved or documented with accepted risk. *([`docs/security/m8-review.md`](../security/m8-review.md).)*
 - [ ] Installers/packages produced by CI for all three platforms; each installs and launches. *(`scripts/package.sh` assembles all three locally; the tag-triggered CI workflow has not run — the owner has not yet created the remote.)*
 - [x] Documentation matches behaviour (every documented feature verified by a test or manual check recorded in `docs/project-status.md`). *(`docs/manual/cli.md` and `docs/manual/install.md`.)*
