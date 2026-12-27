@@ -115,6 +115,16 @@ global allocator that aborts the process on any allocation made while an asserti
 active, so the real-time path is proved allocation-free over the shipped code: the
 callback body of `wa-output-cpal` and the ring pull that feeds it.
 
+`criterion` is a dev-dependency of `wa-codec` and `wa-audio`; it is the harness of the
+three benchmarks (`decode/<format>`, `resample/44100_to_48000` and
+`callback/ring_pop`). Its licence is `MIT OR Apache-2.0`, which the licence allow list
+of `deny.toml` already covers, and it is a dev-dependency only, so it is not part of any
+shipped artefact. The plotting and parallelism features are left off: the benchmarks do
+not plot and are single-threaded. The benchmark job of the CI workflow runs each
+benchmark on its own with `--save-baseline ci`, compares the run against the baseline
+stored by the last successful run on `main` and fails on a change past ten per cent; a
+run without a stored baseline establishes the baseline instead of comparing against one.
+
 Policy checks: `deny.toml` (licences, advisories, duplicate versions, unknown sources). The dependency-policy and MSRV CI jobs block the merge; neither has run on a remote yet, so the declared MSRV is unverified; the dependency policy itself is checked locally with `cargo deny --locked check` for the root workspace and with `cargo deny --manifest-path fuzz/Cargo.toml --locked check` for the fuzz workspace, which is a separate workspace with its own lock file and its own policy in `fuzz/deny.toml`; see `docs/project-status.md`.
 
 The licence policy is part of `deny.toml`. The project is private and unlicensed

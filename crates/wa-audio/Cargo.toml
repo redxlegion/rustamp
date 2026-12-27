@@ -20,6 +20,16 @@ thiserror = { workspace = true }
 rtrb = { workspace = true }
 assert_no_alloc = "1.1"
 tempfile = { workspace = true }
+criterion = { workspace = true }
+
+# The benchmarks drive criterion's own harness, not libtest.
+[[bench]]
+name = "resample"
+harness = false
+
+[[bench]]
+name = "callback"
+harness = false
 
 [lints]
 workspace = true

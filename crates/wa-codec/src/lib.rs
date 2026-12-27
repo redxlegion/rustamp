@@ -83,6 +83,28 @@ mod tests {
         assert!(read > 0, "the buffer must decode to samples");
     }
 
+    /// The benchmark fixtures must decode to exactly one second of audio, so the
+    /// decode benchmark measures the decoder and not a truncated stream.
+    #[test]
+    fn the_committed_fixtures_decode_to_one_second_of_audio() {
+        for name in ["chirp_44100_stereo.flac", "chirp_44100_stereo.mp3"] {
+            let bytes = std::fs::read(fixture(name)).expect("read fixture");
+
+            let mut decoder = open_bytes(&bytes).expect("open");
+            let mut buffer = vec![0.0_f32; 4_096 * 2];
+            let mut frames = 0;
+            loop {
+                match decoder.read(&mut buffer) {
+                    Ok(0) => break,
+                    Ok(read) => frames += read,
+                    Err(err) => panic!("{name} must decode to the end: {err}"),
+                }
+            }
+
+            assert_eq!(frames, 44_100, "{name} must decode to one second");
+        }
+    }
+
     #[test]
     fn open_bytes_rejects_bytes_that_carry_no_audio() {
         let Err(err) = open_bytes(b"this is not audio, just a line of text") else {

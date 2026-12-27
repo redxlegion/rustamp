@@ -82,10 +82,10 @@ jobs:
   bench:
     name: Benchmarks
     runs-on: ubuntu-latest
-    # The benchmarks do not exist until Task 10, so this job only reports until
-    # then. Task 10 removes this line to make a regression past the threshold a
-    # failure.
-    continue-on-error: true
+    # The benchmarks exist, so a regression past the threshold is a failure.
+    # A run without a stored baseline establishes the baseline instead of
+    # comparing against one; the gate below only requires a comparison when a
+    # baseline was restored.
     permissions:
       contents: read
       # The stored baseline comes from the last successful run on main.

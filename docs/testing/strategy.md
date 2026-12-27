@@ -56,11 +56,11 @@ Tests exist to catch consumer-visible defects, not to mirror implementation. A t
 | fmt / clippy / check / test | Linux, macOS, Windows | yes |
 | MSRV (1.89) | Linux | yes — unproven until the first run on the remote |
 | Dependency policy (`cargo deny`) | Linux | yes — unproven until the first run on the remote |
-| Benchmarks (criterion) | Linux | advisory until the benchmarks exist (M8 Task 10) |
+| Benchmarks (criterion) | Linux | yes — the first run on the remote has no baseline and establishes one |
 | Fuzz (nightly) | Linux | advisory until the targets exist (M8 Task 9) |
 | Release (`v*` tag) | Linux, macOS, Windows | publishes the three artifacts to the GitHub release |
 
-The MSRV and dependency-policy jobs block, but neither has run on a remote yet: the declared MSRV (1.89) and the dependency policy are unverified until the first run. The benchmark and fuzzing jobs report rather than block until their targets exist.
+The MSRV and dependency-policy jobs block, but neither has run on a remote yet: the declared MSRV (1.89) and the dependency policy are unverified until the first run. The fuzzing job reports rather than blocks until its targets exist; the benchmark job blocks, because its three criterion benchmarks exist. Its first run on a remote finds no stored baseline and establishes one instead of comparing against one.
 
 ## Manual verification
 

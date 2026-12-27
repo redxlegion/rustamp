@@ -90,6 +90,10 @@ pollster = "1.0"
 
 # Dev-only
 tempfile = "3"
+# The benchmark harness. The plotting and parallelism features are not used by
+# the benchmarks, so they stay off; the criterion baseline flags the CI gate
+# relies on are part of the harness itself.
+criterion = { version = "0.5", default-features = false, features = ["cargo_bench_support"] }
 
 [workspace.lints.rust]
 unsafe_code = "warn"

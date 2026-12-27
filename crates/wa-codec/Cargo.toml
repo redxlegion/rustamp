@@ -13,5 +13,13 @@ wa-net = { workspace = true }
 symphonia = { workspace = true }
 thiserror = { workspace = true }
 
+[dev-dependencies]
+criterion = { workspace = true }
+
+# The benchmark drives criterion's own harness, not libtest.
+[[bench]]
+name = "decode"
+harness = false
+
 [lints]
 workspace = true
