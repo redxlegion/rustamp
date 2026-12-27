@@ -538,6 +538,8 @@ struct DecodeThread {
     next_start_frame: u64,
     /// Source frames per output frame of the incoming session.
     next_scale: f64,
+    /// Warm-up delay of the incoming session, in output frames.
+    next_delay: u64,
     /// Output frames the crossfade mixed.
     fade_mixed_frames: u64,
     /// Output frames of the incoming track the device has heard.
@@ -686,10 +688,12 @@ impl DecodeThread {
                 let scale = f64::from(next.source_format().sample_rate())
                     / f64::from(self.config.output.sample_rate())
                     * f64::from(self.speed);
+                let delay = next.delay_frames();
                 self.next_session = Some(next);
                 self.fade_progress = 0;
                 self.next_start_frame = start_frame;
                 self.next_scale = scale;
+                self.next_delay = delay;
                 self.fade_mixed_frames = 0;
                 self.fade_in_heard = 0;
                 self.fade_consumed_base = self.shared.frames_since_epoch.load(Ordering::Acquire);
@@ -742,7 +746,10 @@ impl DecodeThread {
             let backoff = Duration::from_millis(100_u64 << attempt).min(Duration::from_secs(2));
             std::thread::sleep(backoff);
             if self.start_sink().is_ok() {
-                self.resync_sessions(position);
+                let reason = match self.resync_sessions(position) {
+                    Some(note) => format!("{reason}; {note}"),
+                    None => reason,
+                };
                 self.emit(EngineEvent::DeviceRecovered { reason });
                 return;
             }
@@ -763,7 +770,9 @@ impl DecodeThread {
     /// A crossfade in flight survives: the incoming session resumes at the
     /// position the device heard of it, so the track is neither dropped nor
     /// played twice.
-    fn resync_sessions(&mut self, position: u64) {
+    ///
+    /// Returns a note when the incoming session could not be resynchronised.
+    fn resync_sessions(&mut self, position: u64) -> Option<String> {
         let heard = self.heard_incoming_frames();
         self.fade_in_heard = heard;
         let next_position = self.next_source_position(heard);
@@ -776,19 +785,29 @@ impl DecodeThread {
                 base = seeked;
             }
         }
-        if let Some(next) = self.next_session.as_mut() {
-            let _ = next.seek(next_position);
-        }
+        // The incoming session that cannot be seeked keeps playing from where
+        // it is. That position is never behind the frames the device heard,
+        // so the track is not played twice, but the frames the device missed
+        // are gone: the recovery reports it.
+        let failure = match self.next_session.as_mut() {
+            Some(next) => next.seek(next_position).err(),
+            None => None,
+        };
         self.shared.flush(base);
         // The flush rebases the frame counter of the device, so the frames
         // heard from here on are counted from zero again.
         self.fade_consumed_base = 0;
+        failure.map(|err| format!("the incoming track could not be resynchronised: {err}"))
     }
 
     /// Source frames of the incoming session that follow `heard` output frames.
+    ///
+    /// The warm-up delay of the resampler is not audible audio, so it does not
+    /// count towards the position, exactly as in [`Shared::position_frames`].
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     fn next_source_position(&self, heard: u64) -> u64 {
-        self.next_start_frame + (heard as f64 * self.next_scale) as u64
+        let advanced = heard.saturating_sub(self.next_delay);
+        self.next_start_frame + (advanced as f64 * self.next_scale) as u64
     }
 
     /// Output frames of the incoming session the device heard during the fade.
@@ -810,6 +829,7 @@ impl DecodeThread {
     fn reset_fade_state(&mut self) {
         self.next_start_frame = 0;
         self.next_scale = 1.0;
+        self.next_delay = 0;
         self.fade_mixed_frames = 0;
         self.fade_in_heard = 0;
         self.fade_consumed_base = 0;
@@ -944,6 +964,15 @@ impl DecodeThread {
                         self.chunk[index] =
                             self.chunk[index] * out_gain + self.next_chunk[index] * in_gain;
                     }
+                }
+                if self.fade_mixed_frames == 0 {
+                    // The fade starts here: the frames the device consumed
+                    // so far belong to the outgoing track. The frames that
+                    // were still queued when the fade started are counted
+                    // with the fade, which costs at most the length of the
+                    // ring.
+                    self.fade_consumed_base =
+                        self.shared.frames_since_epoch.load(Ordering::Acquire);
                 }
                 self.fade_progress += mixed;
                 self.fade_mixed_frames += mixed as u64;
@@ -1084,6 +1113,7 @@ fn decode_loop(init: DecodeThreadInit) {
         fade_progress: 0,
         next_start_frame: 0,
         next_scale: 1.0,
+        next_delay: 0,
         fade_mixed_frames: 0,
         fade_in_heard: 0,
         fade_consumed_base: 0,

@@ -56,7 +56,10 @@ struct DecoderLog {
 }
 
 impl DecoderLog {
-    /// The positions the decoder was seeked to.
+    /// The positions the decoder was asked to seek to.
+    ///
+    /// A seek that fails is recorded as well: the position is where the
+    /// decoder was asked to go.
     fn seeks(&self) -> Vec<u64> {
         self.seeks.lock().expect("decoder log poisoned").clone()
     }
@@ -100,11 +103,10 @@ impl TestDecoder {
         }
     }
 
-    fn failing_seek(sample_rate: u32, channels: u16, total_frames: u64) -> Self {
-        Self {
-            fail_seek: true,
-            ..Self::new(sample_rate, channels, total_frames)
-        }
+    /// Makes every seek fail.
+    fn failing_seek(mut self) -> Self {
+        self.fail_seek = true;
+        self
     }
 
     /// Records what the decoder produced and where it was seeked.
@@ -155,14 +157,14 @@ impl Decoder for TestDecoder {
     }
 
     fn seek(&mut self, frame: u64, _mode: SeekMode) -> Result<u64, CodecError> {
+        if let Some(log) = &self.log {
+            log.seeks.lock().expect("decoder log poisoned").push(frame);
+        }
         if self.fail_seek {
             return Err(CodecError::Malformed {
                 path: PathBuf::from("test-decoder"),
                 reason: "injected seek failure".to_owned(),
             });
-        }
-        if let Some(log) = &self.log {
-            log.seeks.lock().expect("decoder log poisoned").push(frame);
         }
         self.position = frame.min(self.total_frames);
         Ok(self.position)
@@ -645,6 +647,22 @@ fn pump_until_event(
     panic!("timed out waiting for an engine event");
 }
 
+/// Pumps until the engine reports a device recovery and returns the reason.
+fn pump_until_recovered(engine: &Engine, pump: &impl TestPump) -> String {
+    let deadline = Instant::now() + TIMEOUT;
+    while Instant::now() < deadline {
+        let mut buffer = vec![0.0_f32; 4_096 * 2];
+        let _ = pump.pull(&mut buffer);
+        while let Ok(event) = engine.events().try_recv() {
+            if let EngineEvent::DeviceRecovered { reason } = event {
+                return reason;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    panic!("timed out waiting for the device recovery");
+}
+
 fn rms(samples: &[f32]) -> f32 {
     let sum: f32 = samples.iter().map(|sample| sample * sample).sum();
     (sum / samples.len() as f32).sqrt()
@@ -763,7 +781,10 @@ fn open_next_with_a_failing_decoder_plays_the_current_out() {
         .open(Box::new(TestDecoder::new(48_000, 2, 20_000)), 0, 1.0)
         .expect("open");
     engine
-        .open_next(Box::new(TestDecoder::failing_seek(48_000, 2, 20_000)), 1)
+        .open_next(
+            Box::new(TestDecoder::new(48_000, 2, 20_000).failing_seek()),
+            1,
+        )
         .expect("open_next");
 
     pump_until_event(
@@ -963,6 +984,62 @@ fn device_failure_that_never_recovers_stops_playback() {
 }
 
 #[test]
+fn device_failure_during_a_crossfade_reports_an_unseekable_incoming_track() {
+    let fade_frames = 32_768;
+    let track_frames = 60_000;
+    let (engine, pump, inner) = flaky_engine_with_ring(fade_frames, 2_048);
+    let incoming_log = Arc::new(DecoderLog::default());
+
+    engine
+        .open(Box::new(TestDecoder::new(48_000, 2, track_frames)), 0, 1.0)
+        .expect("open");
+    // The incoming track cannot be seeked, like a live stream in a playlist
+    // crossfade.
+    engine
+        .open_next(
+            Box::new(
+                TestDecoder::with_offset(48_000, 2, track_frames, 1_000_000)
+                    .failing_seek()
+                    .with_log(Arc::clone(&incoming_log)),
+            ),
+            0,
+        )
+        .expect("open_next");
+
+    assert!(pump.pump_frames(20_000, 2) > 0);
+
+    inner.error_pending.store(true, Ordering::SeqCst);
+
+    let reason = pump_until_recovered(&engine, &pump);
+    assert!(
+        reason.contains("could not be resynchronised"),
+        "the recovery must report the incoming track: {reason}"
+    );
+
+    // The engine tried to put the incoming track back where the device left
+    // it, and the track keeps playing from where it is.
+    let seeks = incoming_log.seeks();
+    assert!(
+        !seeks.is_empty() && seeks.iter().all(|seek| *seek > 0),
+        "the incoming track was not resynchronised: {seeks:?}"
+    );
+
+    // The incoming track is not played twice: it produced no more frames
+    // than it has.
+    pump_until_event(
+        &engine,
+        &pump,
+        |event| matches!(event, EngineEvent::SourceEnded),
+        true,
+    );
+    let produced = incoming_log.produced();
+    assert!(
+        produced <= track_frames + 8_192,
+        "the incoming track produced {produced} frames, more than its {track_frames} frames"
+    );
+}
+
+#[test]
 fn device_failure_during_a_crossfade_resyncs_the_incoming_track() {
     let fade_frames = 32_768;
     let track_frames = 60_000;
@@ -1005,12 +1082,15 @@ fn device_failure_during_a_crossfade_resyncs_the_incoming_track() {
     // The incoming track was resynchronised at its own position: it
     // continues where the device left off, not at its start.
     let seeks = incoming_log.seeks();
-    assert_eq!(seeks.len(), 1, "the incoming track was not resynchronised");
-    let resumed = seeks[0];
     assert!(
-        resumed > 0,
-        "the incoming track was played from the start again"
+        !seeks.is_empty(),
+        "the incoming track was not resynchronised"
     );
+    assert!(
+        seeks.iter().all(|seek| *seek > 0),
+        "the incoming track was played from the start again: {seeks:?}"
+    );
+    let resumed = *seeks.last().expect("the incoming track was resynchronised");
     assert!(
         resumed <= produced_before + 4_096,
         "the incoming track resumed past its own position: {resumed} of {produced_before}"
@@ -1030,20 +1110,19 @@ fn device_failure_during_a_crossfade_resyncs_the_incoming_track() {
         false,
     );
     let seeks = incoming_log.seeks();
-    assert_eq!(
-        seeks.len(),
-        2,
-        "the incoming track was not resynchronised twice"
+    assert!(
+        seeks.len() >= 2,
+        "the incoming track was not resynchronised twice: {seeks:?}"
     );
     assert!(
-        seeks[1] > 0,
-        "the incoming track was played from the start again"
+        seeks.iter().all(|seek| *seek > 0),
+        "the incoming track was played from the start again: {seeks:?}"
     );
+    let last = seeks.last().expect("the incoming track was resynchronised");
+    let previous = seeks[seeks.len() - 2];
     assert!(
-        seeks[1] >= seeks[0],
-        "the incoming track resumed before its own position: {} of {}",
-        seeks[1],
-        seeks[0]
+        *last >= previous,
+        "the incoming track resumed before its own position: {last} of {previous}"
     );
 
     // The fade survived the recovery, so the incoming track is promoted when

@@ -188,7 +188,11 @@ impl HttpSource {
                 .saturating_sub(1);
             request = request.header(RANGE, format!("bytes={}-{end}", self.position));
         } else if self.received > 0 {
-            // Resume a dropped live stream where it stopped.
+            // Resume a dropped live stream where it stopped. A server that
+            // honours the range continues the stream; a server that ignores
+            // it answers with the whole stream from its beginning, which
+            // repeats the audio the client already has. The client cannot
+            // tell the two apart, so it takes the bytes as they come.
             request = request.header(RANGE, format!("bytes={}-", self.received));
         }
         let mut response = request.send().map_err(|err| to_io_error(&err))?;

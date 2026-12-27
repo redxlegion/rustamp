@@ -64,6 +64,12 @@ See [ADR-0002](../architecture/adr/0002-workspace-and-crate-boundaries.md).
 4. Seek is a coordinated protocol (generation counter → decoder seek → resampler flush → ring flush → counter reset).
 5. Underruns insert silence, increment a counter and emit an event; they never panic or block.
 
+## Streaming policy
+
+- `wa-net` reads a live stream over HTTP and reconnects when the connection breaks. The reconnect budget is **five consecutive attempts without progress**: an attempt that delivers bytes clears the budget, so a stream that keeps delivering survives an endless series of outages, while a stream that never delivers gives up after five attempts. The delay between the attempts starts at 100 ms and doubles to two seconds.
+- The resume request asks for the bytes the source has received so far (`Range: bytes=<received>-`). A server that honours the range continues the stream; a server that ignores it restarts the stream from its beginning, which repeats the audio the client already holds. The client cannot tell the two apart, so it takes the bytes as they come.
+- The buffer of a source holds at most one chunk (`CHUNK_BYTES`): a read fetches only when the buffer is empty.
+
 ## `unsafe` policy
 
 - Leaf crates use `#![forbid(unsafe_code)]`.

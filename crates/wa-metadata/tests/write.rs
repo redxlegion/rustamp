@@ -222,6 +222,11 @@ fn writing_every_field_lands_in_a_vorbis_comment() {
 
 #[test]
 fn writing_to_read_only_media_fails_and_leaves_the_file_unchanged() {
+    if running_as_root() {
+        // Root may write to a file with mode `0444`, so the write would
+        // succeed and the test would prove nothing.
+        return;
+    }
     let directory = tempfile::tempdir().expect("temp dir");
     let path = untagged_wav(directory.path());
     let before = fs::read(&path).expect("read the file");
@@ -251,6 +256,24 @@ fn writing_to_read_only_media_fails_and_leaves_the_file_unchanged() {
     // The file must be writable again, so the temporary directory can be
     // cleaned up on every platform.
     restore_write_access(&path);
+}
+
+/// Whether the test runs with the privileges of root.
+#[cfg(unix)]
+fn running_as_root() -> bool {
+    use std::os::unix::fs::MetadataExt;
+
+    // A file the test creates belongs to the effective user of the process.
+    let directory = tempfile::tempdir().expect("temp dir");
+    let path = directory.path().join("owner");
+    fs::write(&path, b"x").expect("write the file");
+    fs::metadata(&path).expect("metadata").uid() == 0
+}
+
+/// Whether the test runs with the privileges of root.
+#[cfg(not(unix))]
+fn running_as_root() -> bool {
+    false
 }
 
 /// Makes `path` writable again.

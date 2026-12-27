@@ -451,11 +451,16 @@ mod tests {
         let base = dir.path().join("music");
         fs::create_dir(&base).expect("create the music directory");
         let playlist = base.join("list.m3u");
-        // The entries point outside the directory holding the playlist: one
-        // relative, one absolute.
+        // The relative entry leaves the directory holding the playlist: it
+        // names a file in the parent of the temporary directory.
+        let escape = dir.path().parent().expect("parent").join("escape.txt");
+        let escape_existed = escape.exists();
+        // The absolute entry names a file outside the playlist directory as
+        // well.
+        let absolute = dir.path().join("absolute.txt");
         fs::write(
             &playlist,
-            "#EXTM3U\n../../escape.txt\n/music/absolute.txt\n",
+            format!("#EXTM3U\n../../escape.txt\n{}\n", absolute.display()),
         )
         .expect("write the playlist");
 
@@ -466,10 +471,7 @@ mod tests {
             parsed.get(0).expect("entry").path,
             base.join("../../escape.txt")
         );
-        assert_eq!(
-            parsed.get(1).expect("entry").path,
-            PathBuf::from("/music/absolute.txt")
-        );
+        assert_eq!(parsed.get(1).expect("entry").path, absolute);
 
         // The entries were not resolved against the filesystem: the paths
         // still carry the `..` and the path is not the one the entry names.
@@ -484,10 +486,14 @@ mod tests {
         );
 
         // Nothing outside the playlist directory was opened or created: the
-        // files the entries name do not exist, and parsing them did not
-        // bring them into being.
-        assert!(!dir.path().join("escape.txt").exists());
-        assert!(!Path::new("/music/absolute.txt").exists());
+        // file the relative entry names was not brought into being, and the
+        // file the absolute entry names does not exist at all.
+        assert_eq!(
+            escape.exists(),
+            escape_existed,
+            "the parser created a file outside the playlist directory"
+        );
+        assert!(!absolute.exists());
     }
 
     #[test]
