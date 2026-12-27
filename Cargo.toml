@@ -24,6 +24,10 @@ members = [
     "crates/wa-app",
     "crates/wa-icon",
 ]
+# The fuzz crate is a separate workspace: it needs a nightly compiler and the
+# libFuzzer runtime, neither of which the stable toolchain the repository pins
+# can build.
+exclude = ["fuzz"]
 
 [workspace.package]
 version = "0.1.0"

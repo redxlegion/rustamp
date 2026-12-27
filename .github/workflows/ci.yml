@@ -285,9 +285,8 @@ jobs:
   fuzz:
     name: Fuzzing
     runs-on: ubuntu-latest
-    # The fuzz targets do not exist until Task 9, so this job only reports until
-    # then. Task 9 removes this line to make a crash a failure.
-    continue-on-error: true
+    # A crash in any fuzz target is a failure: the targets exist, so the job
+    # blocks the merge.
     steps:
       - uses: actions/checkout@v4
       # cargo-fuzz needs a nightly compiler; the +nightly in the fuzz command
