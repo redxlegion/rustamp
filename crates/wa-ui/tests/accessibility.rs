@@ -24,6 +24,26 @@ fn enter_activates_the_focused_widget() {
 }
 
 #[test]
+fn a_key_with_a_command_or_option_modifier_is_not_a_focus_key() {
+    for modifiers in [
+        ModifiersState::CONTROL,
+        ModifiersState::ALT,
+        ModifiersState::SUPER,
+    ] {
+        assert_eq!(
+            focus_key_action(&Key::Named(NamedKey::Tab), modifiers),
+            None,
+            "{modifiers:?} must not move the focus"
+        );
+        assert_eq!(
+            focus_key_action(&Key::Named(NamedKey::Enter), modifiers),
+            None,
+            "{modifiers:?} must not activate the focus"
+        );
+    }
+}
+
+#[test]
 fn the_other_keys_are_not_focus_keys() {
     assert_eq!(
         focus_key_action(&Key::Named(NamedKey::Space), ModifiersState::empty()),

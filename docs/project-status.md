@@ -197,6 +197,7 @@ Smaller decisions (no ADR): `clap` for arguments; `rtrb` for the ring; `crossbea
 - **Linux CI needs audio headers** (`libasound2-dev`, `pkg-config`) for cpal's ALSA backend; the workflow must install them before the Linux job can build `wa-output-cpal`.
 - **Legal:** private, clean-room project; publishing requires legal review and renaming (ADR-0001).
 - **Live streams reconnect five times per outage:** the budget counts consecutive attempts *without progress*, so a stream that keeps delivering survives any number of outages while a stream that never delivers gives up after five attempts. A live server that ignores the range header on the resume request restarts the stream from its beginning, and the client cannot detect it (see the streaming policy in `docs/development/conventions.md`).
+- **Reduce Motion is read once at startup:** the macOS "Reduce motion" accessibility setting is read when the application starts, so changing it needs a restart. The setting is off on the other platforms.
 - **Modern skins:** full fidelity blocked by the Maki VM (ADR-0011). **Legacy plugins:** no binary-compatibility promise (ADR-0007). **Codec gaps:** Opus and WavPack are deferred (ADR-0017), tracker modules need a decision in M8. **NDE library data** is not importable.
 
 ## Next highest-priority tasks (M8 — production readiness)

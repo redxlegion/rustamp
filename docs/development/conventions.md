@@ -103,10 +103,13 @@ Approved direct dependencies (additions require justification and an ADR note):
 `objc2-app-kit` is a macOS-only dependency of `wa-ui`: it reads the "Reduce
 motion" accessibility setting through `NSWorkspace`, so the title marquee and
 the visualiser stay still when the system asks for reduced motion. It is
-declared behind `[target.'cfg(target_os = "macos")'.dependencies]`, so the
-Windows and Linux builds do not carry it. Its licence is `Zlib OR Apache-2.0 OR
-MIT`, all of which the allow list of `deny.toml` already covers, and the
-binding itself needs no `unsafe` in this crate.
+declared behind `[target.'cfg(target_os = "macos")'.dependencies]` with the
+`NSWorkspace` and `NSAccessibility` features only — the accessor lives in the
+`NSAccessibility` module of the crate — so the Windows and Linux builds do not
+carry it and the macOS build pulls no other AppKit bindings. Its licence is
+`Zlib OR Apache-2.0 OR MIT`, all of which the allow list of `deny.toml` already
+covers, and the binding itself needs no `unsafe` in this crate. The setting is
+read once at startup, so changing it needs a restart.
 
 The fuzz targets live in `fuzz/`, a separate workspace that the root manifest
 excludes. The crate takes path dependencies on the workspace crates and needs

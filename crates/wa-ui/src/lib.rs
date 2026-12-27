@@ -33,11 +33,11 @@ pub use error::UiError;
 pub use gpu::{Backend, GpuCanvas, GpuContext, choose_backend};
 pub use host::reduced_motion;
 pub use host::{
-    HostOptions, SkinSource, WindowKind, WindowLayout, docked_layout, focus_key_action, run,
-    shade_height, skins_in_dir, snap_position,
+    HostOptions, SkinSource, WindowLayout, docked_layout, focus_key_action, run, shade_height,
+    skins_in_dir, snap_position,
 };
 pub use model::{
-    FocusTarget, HitTarget, PlaylistRow, TimeMode, TransportButton, UiAction, UiModel,
+    FocusTarget, HitTarget, PlaylistRow, TimeMode, TransportButton, UiAction, UiModel, WindowKind,
 };
 pub use scale::ScaledCanvas;
 pub use skin::Skin;

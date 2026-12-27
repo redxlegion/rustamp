@@ -15,7 +15,7 @@ use wa_dsp::{EqualizerHandle, GainStageHandle, SpectrumFrame};
 use wa_player::{Player, ReplayGainSettings, SymphoniaOpener};
 use wa_plugin_api::{ABI_VERSION, HostServices, PluginHeader, Str, VisPlugin};
 use wa_plugin_host::PluginVis;
-use wa_ui::{FocusTarget, SkinLoadEvent, UiAction, UiApp, UiSettings};
+use wa_ui::{FocusTarget, SkinLoadEvent, UiAction, UiApp, UiSettings, WindowKind};
 
 const TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -198,6 +198,30 @@ fn activating_the_shuffle_toggle_toggles_shuffle() {
     app.handle_action(UiAction::ActivateFocus)
         .expect("activate");
     wait_until("shuffle to turn on", || app.player_status().shuffle);
+}
+
+#[test]
+fn activating_a_window_button_asks_the_host_to_open_the_window() {
+    let mut app = app();
+
+    let equalizer = FocusTarget::ALL
+        .iter()
+        .position(|target| *target == FocusTarget::Equalizer)
+        .expect("the equalizer button is focusable");
+    for _ in 0..=equalizer {
+        app.handle_action(UiAction::FocusNext).expect("focus next");
+    }
+    assert_eq!(app.model().focus, Some(FocusTarget::Equalizer));
+
+    assert_eq!(
+        app.focus_activation(),
+        Some(UiAction::ToggleWindow(WindowKind::Equalizer)),
+        "the window buttons are the host's to open"
+    );
+    assert!(
+        app.handle_action(UiAction::ActivateFocus).is_err(),
+        "the application reports that it cannot open a window"
+    );
 }
 
 #[test]

@@ -115,6 +115,19 @@ impl UiModel {
     }
 }
 
+/// One of the four classic windows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum WindowKind {
+    /// Main player window.
+    Main,
+    /// Equalizer window.
+    Equalizer,
+    /// Playlist window.
+    Playlist,
+    /// Visualisation window.
+    Visualization,
+}
+
 /// A transport button of the main window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TransportButton {
@@ -216,6 +229,11 @@ pub enum UiAction {
     FocusPrevious,
     /// Activate the focused widget.
     ActivateFocus,
+    /// Show or hide a window of the application.
+    ///
+    /// The host owns the windows, so the application reports the intent and
+    /// the host carries it out.
+    ToggleWindow(WindowKind),
 }
 
 /// A focusable widget of the main window.
