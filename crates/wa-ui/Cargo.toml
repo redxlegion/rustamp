@@ -25,6 +25,13 @@ softbuffer = { workspace = true }
 wgpu = { workspace = true }
 pollster = { workspace = true }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+# The "Reduce motion" accessibility setting, read through the AppKit bindings.
+objc2-app-kit = { version = "0.3", default-features = false, features = [
+    "NSAccessibility",
+    "NSWorkspace",
+] }
+
 [dev-dependencies]
 wa-codec = { workspace = true }
 wa-plugin-api = { workspace = true }

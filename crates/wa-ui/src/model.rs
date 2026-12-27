@@ -51,6 +51,8 @@ pub struct UiModel {
     /// The latest 576-bin spectrum and waveform frame from the
     /// analyser, for vis plugins.
     pub spectrum: SpectrumFrame,
+    /// The focused widget of the main window, when one has the focus.
+    pub focus: Option<FocusTarget>,
 }
 
 impl UiModel {
@@ -70,6 +72,7 @@ impl UiModel {
                 waveform: [[0.0; 576]; 2],
             },
             bands: Vec::new(),
+            focus: None,
         }
     }
 
@@ -207,4 +210,110 @@ pub enum UiAction {
     AddPaths(Vec<PathBuf>),
     /// Scroll the playlist by a number of rows.
     Scroll(i32),
+    /// Move the focus to the next focusable widget.
+    FocusNext,
+    /// Move the focus to the previous focusable widget.
+    FocusPrevious,
+    /// Activate the focused widget.
+    ActivateFocus,
+}
+
+/// A focusable widget of the main window.
+///
+/// The variants are in the classic layout order: the transport buttons, the
+/// position bar, the volume and balance sliders, the shuffle and repeat
+/// toggles and the two window buttons.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FocusTarget {
+    /// The previous-track button.
+    Previous,
+    /// The play button.
+    Play,
+    /// The pause button.
+    Pause,
+    /// The stop button.
+    Stop,
+    /// The next-track button.
+    Next,
+    /// The playback position bar.
+    PositionBar,
+    /// The volume slider.
+    Volume,
+    /// The balance slider.
+    Balance,
+    /// The shuffle toggle.
+    Shuffle,
+    /// The repeat toggle.
+    Repeat,
+    /// The button that opens the equalizer window.
+    Equalizer,
+    /// The button that opens the playlist window.
+    Playlist,
+}
+
+impl FocusTarget {
+    /// Every focusable widget, in the classic layout order.
+    pub const ALL: &'static [Self] = &[
+        Self::Previous,
+        Self::Play,
+        Self::Pause,
+        Self::Stop,
+        Self::Next,
+        Self::PositionBar,
+        Self::Volume,
+        Self::Balance,
+        Self::Shuffle,
+        Self::Repeat,
+        Self::Equalizer,
+        Self::Playlist,
+    ];
+
+    /// Returns the widget after this one, wrapping around at the end.
+    #[must_use]
+    pub fn next(self) -> Self {
+        Self::ALL[(self.index() + 1) % Self::ALL.len()]
+    }
+
+    /// Returns the widget before this one, wrapping around at the start.
+    #[must_use]
+    pub fn previous(self) -> Self {
+        Self::ALL[(self.index() + Self::ALL.len() - 1) % Self::ALL.len()]
+    }
+
+    /// The part of the main window this widget is.
+    #[must_use]
+    pub fn hit_target(self) -> HitTarget {
+        match self {
+            Self::Previous => HitTarget::Button(TransportButton::Previous),
+            Self::Play => HitTarget::Button(TransportButton::Play),
+            Self::Pause => HitTarget::Button(TransportButton::Pause),
+            Self::Stop => HitTarget::Button(TransportButton::Stop),
+            Self::Next => HitTarget::Button(TransportButton::Next),
+            Self::PositionBar => HitTarget::PositionBar,
+            Self::Volume => HitTarget::VolumeSlider,
+            Self::Balance => HitTarget::PanSlider,
+            Self::Shuffle => HitTarget::ShuffleToggle,
+            Self::Repeat => HitTarget::RepeatToggle,
+            Self::Equalizer => HitTarget::EqualizerToggle,
+            Self::Playlist => HitTarget::PlaylistToggle,
+        }
+    }
+
+    /// The position of this widget in the focus order.
+    fn index(self) -> usize {
+        match self {
+            Self::Previous => 0,
+            Self::Play => 1,
+            Self::Pause => 2,
+            Self::Stop => 3,
+            Self::Next => 4,
+            Self::PositionBar => 5,
+            Self::Volume => 6,
+            Self::Balance => 7,
+            Self::Shuffle => 8,
+            Self::Repeat => 9,
+            Self::Equalizer => 10,
+            Self::Playlist => 11,
+        }
+    }
 }

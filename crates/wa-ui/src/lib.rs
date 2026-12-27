@@ -31,11 +31,14 @@ pub use app::{SkinLoadEvent, UiApp, UiSettings};
 pub use canvas::{Canvas, Color, Rect, Shape, Sprite};
 pub use error::UiError;
 pub use gpu::{Backend, GpuCanvas, GpuContext, choose_backend};
+pub use host::reduced_motion;
 pub use host::{
-    HostOptions, SkinSource, WindowKind, WindowLayout, docked_layout, run, shade_height,
-    skins_in_dir, snap_position,
+    HostOptions, SkinSource, WindowKind, WindowLayout, docked_layout, focus_key_action, run,
+    shade_height, skins_in_dir, snap_position,
 };
-pub use model::{HitTarget, PlaylistRow, TimeMode, TransportButton, UiAction, UiModel};
+pub use model::{
+    FocusTarget, HitTarget, PlaylistRow, TimeMode, TransportButton, UiAction, UiModel,
+};
 pub use scale::ScaledCanvas;
 pub use skin::Skin;
 pub use snapshot::{encode_png, render_snapshot};
@@ -48,7 +51,7 @@ pub use windows::equalizer::{
     render_equalizer,
 };
 pub use windows::main::{
-    MAIN_WINDOW_SIZE, MainLayout, main_action, main_hit_test, main_layout, render_main,
+    MAIN_WINDOW_SIZE, MainLayout, focus_rect, main_action, main_hit_test, main_layout, render_main,
 };
 pub use windows::playlist::{
     PLAYLIST_ROW_HEIGHT, PLAYLIST_WINDOW_SIZE, PlaylistLayout, playlist_action, playlist_hit_test,

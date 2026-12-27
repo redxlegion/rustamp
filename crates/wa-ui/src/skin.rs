@@ -39,6 +39,8 @@ pub struct Skin {
     pub toggle_on: Color,
     /// Visualisation bar colour.
     pub visualizer_bar: Color,
+    /// The colour of the focus ring around the focused widget.
+    pub focus: Color,
     /// Height of the title bar in logical pixels.
     pub title_bar_height: i32,
 }
@@ -60,6 +62,7 @@ pub const BUILTIN: Skin = Skin {
     toggle_off: Color::rgb(0x34, 0x34, 0x48),
     toggle_on: Color::rgb(0x3a, 0xa0, 0x50),
     visualizer_bar: Color::rgb(0x58, 0xc8, 0xe8),
+    focus: Color::rgb(0xff, 0xd0, 0x50),
     title_bar_height: 14,
 };
 
@@ -99,6 +102,7 @@ impl Skin {
             ("toggle_off", self.toggle_off),
             ("toggle_on", self.toggle_on),
             ("visualizer_bar", self.visualizer_bar),
+            ("focus", self.focus),
         ];
 
         for (name, colour) in colours {

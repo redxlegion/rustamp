@@ -21,7 +21,8 @@ use wa_plugin_host::{PluginVis, VisBuffer};
 
 use crate::active::ActiveSkin;
 use crate::error::UiError;
-use crate::model::{PlaylistRow, TimeMode, UiAction, UiModel};
+use crate::model::{FocusTarget, PlaylistRow, TimeMode, UiAction, UiModel};
+use crate::windows::main::{focus_rect, main_action, main_layout};
 
 /// The outcome of an asynchronous skin load requested with
 /// [`UiApp::request_skin_load`].
@@ -65,6 +66,9 @@ pub struct UiSettings {
     pub always_on_top: bool,
     /// Equalizer settings applied on startup.
     pub eq: EqualizerSettings,
+    /// Whether the system asks for reduced motion: the title marquee does not
+    /// scroll and the visualiser bands stay still.
+    pub reduced_motion: bool,
 }
 
 impl Default for UiSettings {
@@ -74,6 +78,7 @@ impl Default for UiSettings {
             skin: "default".to_owned(),
             always_on_top: false,
             eq: EqualizerSettings::default(),
+            reduced_motion: crate::reduced_motion(),
         }
     }
 }
@@ -100,6 +105,8 @@ pub struct UiApp {
     analyser: SpectrumAnalyser,
     tap: Option<VisualizationTap>,
     title_scroll_accum: f32,
+    /// Whether the system asks for reduced motion.
+    reduced_motion: bool,
     /// The skin currently drawn by the windows.
     active_skin: Arc<ActiveSkin>,
     /// Skins loaded on worker threads, for `poll_skin_loads`. A queue, so
@@ -120,6 +127,7 @@ impl UiApp {
         let mut model = UiModel::new(player.status());
         model.bands = vec![0.0; BAND_COUNT];
         model.eq = settings.eq.clamped();
+        let reduced_motion = settings.reduced_motion;
 
         let mut analyser = SpectrumAnalyser::new(FFT_SIZE, BAND_COUNT);
         analyser.set_sample_rate(model.status.output.sample_rate());
@@ -136,6 +144,7 @@ impl UiApp {
             analyser,
             tap,
             title_scroll_accum: 0.0,
+            reduced_motion,
             active_skin: Arc::new(ActiveSkin::builtin()),
             pending_skin: Arc::new(Mutex::new(Vec::new())),
         }
@@ -251,6 +260,11 @@ impl UiApp {
         if total == 0 {
             return;
         }
+        if self.reduced_motion {
+            // The tap is drained, but the analyser keeps the bands and the
+            // spectrum where they are.
+            return;
+        }
 
         self.analyser
             .set_sample_rate(self.player.status().output.sample_rate());
@@ -274,7 +288,7 @@ impl UiApp {
     /// Advances the marquee and refreshes the model.
     pub fn tick(&mut self, dt: Duration) {
         self.sync_from_player();
-        if self.model.status.state != PlaybackState::Playing {
+        if self.reduced_motion || self.model.status.state != PlaybackState::Playing {
             return;
         }
 
@@ -317,7 +331,40 @@ impl UiApp {
                 };
                 Ok(())
             }
+            UiAction::FocusNext => {
+                self.model.focus = Some(match self.model.focus {
+                    Some(target) => target.next(),
+                    None => FocusTarget::ALL[0],
+                });
+                Ok(())
+            }
+            UiAction::FocusPrevious => {
+                self.model.focus = Some(match self.model.focus {
+                    Some(target) => target.previous(),
+                    None => FocusTarget::ALL[FocusTarget::ALL.len() - 1],
+                });
+                Ok(())
+            }
+            UiAction::ActivateFocus => {
+                let Some(target) = self.model.focus else {
+                    return Ok(());
+                };
+                let Some(action) = self.focus_activation(target) else {
+                    return Ok(());
+                };
+                self.handle_action(action)
+            }
         }
+    }
+
+    /// Returns the action activating `target` produces: the action a click at
+    /// the centre of the widget produces.
+    fn focus_activation(&self, target: FocusTarget) -> Option<UiAction> {
+        let skin = self.active_skin.palette;
+        let layout = main_layout(skin);
+        let rect = focus_rect(target, &layout)?;
+        let x = rect.x + rect.width / 2;
+        main_action(target.hit_target(), x, skin)
     }
 
     #[allow(clippy::needless_pass_by_value)]

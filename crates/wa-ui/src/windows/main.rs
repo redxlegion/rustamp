@@ -12,13 +12,13 @@ use wa_skin::{MAIN_WINDOW_WIDTH, TITLEBAR_HEIGHT};
 use super::draw_backdrop;
 use crate::active::ActiveSkin;
 use crate::canvas::{Canvas, Rect};
-use crate::model::{HitTarget, TransportButton, UiAction, UiModel};
+use crate::model::{FocusTarget, HitTarget, TransportButton, UiAction, UiModel};
 use crate::scale::ScaledCanvas;
 use crate::skin::Skin;
 use crate::strings::{StringId, current, current_format};
 use crate::widgets::{
-    draw_button, draw_centred_text, draw_marquee, draw_slider, draw_toggle, draw_visualizer_bands,
-    fraction_at, text_width,
+    draw_button, draw_centred_text, draw_focus_ring, draw_marquee, draw_slider, draw_toggle,
+    draw_visualizer_bands, fraction_at, text_width,
 };
 
 /// Size of the main window in logical pixels.
@@ -79,6 +79,26 @@ pub fn main_layout(skin: &Skin) -> MainLayout {
             (TransportButton::Eject, Rect::new(158, 84, 26, 16)),
         ],
         position_bar: Rect::new(8, 104, 176, 8),
+    }
+}
+
+/// Returns the rectangle of the focused widget, if it has one.
+#[must_use]
+pub fn focus_rect(target: FocusTarget, layout: &MainLayout) -> Option<Rect> {
+    match target.hit_target() {
+        HitTarget::Button(button) => layout
+            .buttons
+            .iter()
+            .find(|(candidate, _)| *candidate == button)
+            .map(|(_, rect)| *rect),
+        HitTarget::PositionBar => Some(layout.position_bar),
+        HitTarget::VolumeSlider => Some(layout.volume),
+        HitTarget::PanSlider => Some(layout.pan),
+        HitTarget::ShuffleToggle => Some(layout.shuffle),
+        HitTarget::RepeatToggle => Some(layout.repeat),
+        HitTarget::EqualizerToggle => Some(layout.equalizer_toggle),
+        HitTarget::PlaylistToggle => Some(layout.playlist_toggle),
+        _ => None,
     }
 }
 
@@ -271,6 +291,12 @@ fn draw_main(canvas: &mut impl Canvas, model: &UiModel, skin: &ActiveSkin) {
     draw_visualizer_bands(canvas, layout.visualizer, &model.bands, skin.palette);
 
     draw_main_controls(canvas, model, skin, &layout);
+
+    if let Some(focus) = model.focus
+        && let Some(rect) = focus_rect(focus, &layout)
+    {
+        draw_focus_ring(canvas, rect, skin.palette.focus);
+    }
 
     if let Some(shape) = skin.mask("main") {
         canvas.apply_shape(&shape);

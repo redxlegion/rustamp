@@ -19,7 +19,7 @@ use softbuffer::{Context, Surface};
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
-use winit::keyboard::{Key, NamedKey};
+use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::{Window, WindowId, WindowLevel};
 
 use std::path::PathBuf;
@@ -29,7 +29,7 @@ use crate::app::{SkinLoadEvent, UiApp};
 use crate::canvas::Rect;
 use crate::error::UiError;
 use crate::gpu::{Backend, GpuCanvas, GpuContext, choose_backend};
-use crate::model::{HitTarget, UiAction};
+use crate::model::{FocusTarget, HitTarget, UiAction};
 use crate::skin::Skin;
 use crate::software::SoftwareCanvas;
 use crate::strings::{StringId, current, current_format};
@@ -215,6 +215,37 @@ pub fn snap_position(moving: Rect, others: &[Rect], threshold: i32) -> (i32, i32
 #[must_use]
 pub fn shade_height(_window: WindowKind) -> u32 {
     u32::try_from(Skin::builtin().title_bar_height).unwrap_or(14)
+}
+
+/// Whether the system asks for reduced motion.
+///
+/// On macOS this reads the "Reduce motion" accessibility setting; on the other
+/// platforms the setting does not exist and motion is never reduced.
+#[must_use]
+pub fn reduced_motion() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        false
+    }
+}
+
+/// The action a focus key press produces.
+///
+/// `Tab` moves the focus to the next widget, `Shift+Tab` to the previous one
+/// and `Enter` activates the focused widget. Every other key is not a focus
+/// key.
+#[must_use]
+pub fn focus_key_action(key: &Key, modifiers: ModifiersState) -> Option<UiAction> {
+    match key {
+        Key::Named(NamedKey::Tab) if modifiers.shift_key() => Some(UiAction::FocusPrevious),
+        Key::Named(NamedKey::Tab) => Some(UiAction::FocusNext),
+        Key::Named(NamedKey::Enter) => Some(UiAction::ActivateFocus),
+        _ => None,
+    }
 }
 
 /// Where the initial skin comes from.
@@ -763,6 +794,15 @@ impl Host {
             return;
         }
 
+        if let Some(action) = focus_key_action(&event.logical_key, self.modifiers) {
+            if action == UiAction::ActivateFocus {
+                self.activate_focus();
+            } else {
+                let _ = self.app.handle_action(action);
+            }
+            return;
+        }
+
         match event.logical_key.clone() {
             Key::Named(NamedKey::Space) => {
                 let action = match self.app.player_status().state {
@@ -791,6 +831,20 @@ impl Host {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// Activates the focused widget.
+    ///
+    /// The equalizer and playlist buttons open their window, which only the
+    /// host can do; every other widget is activated by the application.
+    fn activate_focus(&mut self) {
+        match self.app.model().focus {
+            Some(FocusTarget::Equalizer) => self.toggle_window_visible(WindowKind::Equalizer),
+            Some(FocusTarget::Playlist) => self.toggle_window_visible(WindowKind::Playlist),
+            _ => {
+                let _ = self.app.handle_action(UiAction::ActivateFocus);
+            }
         }
     }
 

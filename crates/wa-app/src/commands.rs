@@ -522,6 +522,7 @@ fn ui(
         skin: config.ui.skin.clone(),
         always_on_top: config.ui.always_on_top,
         eq: EqualizerSettings::default(),
+        reduced_motion: wa_ui::reduced_motion(),
     };
     let eq_handle = EqualizerHandle::new(settings.eq.clamped());
     let mut stages: Vec<Box<dyn DspStage>> =

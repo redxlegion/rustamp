@@ -6,8 +6,8 @@ use std::time::Duration;
 use wa_core::{Pan, PlaybackState, StreamFormat, Volume};
 use wa_player::{PlayerStatus, RepeatMode};
 use wa_ui::{
-    ActiveSkin, Color, HitTarget, MAIN_WINDOW_SIZE, Rect, Skin, SoftwareCanvas, TransportButton,
-    UiAction, UiModel, main_action, main_hit_test, main_layout, render_main,
+    ActiveSkin, Color, FocusTarget, HitTarget, MAIN_WINDOW_SIZE, Rect, Skin, SoftwareCanvas,
+    TransportButton, UiAction, UiModel, main_action, main_hit_test, main_layout, render_main,
 };
 
 fn status(position: Duration, duration: Option<Duration>) -> PlayerStatus {
@@ -287,6 +287,41 @@ fn no_two_widgets_overlap() {
             );
         }
     }
+}
+
+#[test]
+fn the_focus_ring_is_drawn_around_the_focused_widget() {
+    let skin = Skin::builtin();
+    let layout = main_layout(skin);
+
+    let mut focused = model(Duration::ZERO, Some(Duration::from_secs(100)));
+    focused.focus = Some(FocusTarget::Play);
+    let canvas = rendered(&focused);
+
+    let (_, play) = layout.buttons[1];
+    let ring = Rect::new(play.x - 1, play.y - 1, play.width + 2, play.height + 2);
+    for (x, y) in [
+        (ring.x, ring.y),
+        (ring.right() - 1, ring.y),
+        (ring.x, ring.bottom() - 1),
+        (ring.right() - 1, ring.bottom() - 1),
+    ] {
+        assert_eq!(
+            canvas.pixel(u32::try_from(x).expect("x"), u32::try_from(y).expect("y")),
+            Some(skin.focus),
+            "the focus ring must be drawn at ({x}, {y})"
+        );
+    }
+
+    let plain = rendered(&model(Duration::ZERO, Some(Duration::from_secs(100))));
+    assert_ne!(
+        plain.pixel(
+            u32::try_from(ring.x).expect("x"),
+            u32::try_from(ring.y).expect("y")
+        ),
+        Some(skin.focus),
+        "without a focus there is no ring"
+    );
 }
 
 #[test]
