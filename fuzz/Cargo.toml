@@ -7,16 +7,19 @@ publish = false
 [package.metadata]
 cargo-fuzz = true
 
-# cargo-fuzz builds the targets with debug assertions. That turns on the
-# integer overflow checks, and symphonia 0.6.1 has an arithmetic overflow in
-# its RIFF `fmt ` chunk reader (pdeljanov/Symphonia#657, fixed upstream in
-# commit b63403a3 but not yet released): a `fmt ` chunk that declares a huge
-# channel count overflows the block-alignment product and panics. The value
-# only feeds an informational log message, and the file is refused a moment
-# later by the channel-count check, so a release build — which is what the
-# application ships — never sees the panic. The overflow checks therefore stay
-# on for every crate under test and are turned off for that one dependency
-# only. Remove the override once symphonia ships the fix.
+# The integer overflow checks are on because this profile sets them on
+# explicitly. cargo-fuzz passes only -Cdebug-assertions, and that alone does
+# not turn the overflow checks on: cargo's release profile would otherwise
+# pass -C overflow-checks=off for every crate in the build. symphonia 0.6.1
+# has an arithmetic overflow in its RIFF `fmt ` chunk reader
+# (pdeljanov/Symphonia#657, fixed upstream in commit b63403a3 but not yet
+# released): a `fmt ` chunk that declares a huge channel count overflows the
+# block-alignment product and panics. The value only feeds an informational
+# log message, and the file is refused a moment later by the channel-count
+# check, so a release build — which is what the application ships — never
+# sees the panic. The overflow checks therefore stay on for every crate under
+# test and are turned off for that one dependency only. Remove the override
+# once symphonia ships the fix.
 [profile.release]
 debug-assertions = true
 overflow-checks = true

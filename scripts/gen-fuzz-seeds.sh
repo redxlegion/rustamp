@@ -96,22 +96,37 @@ for path in sys.argv[1:]:
 PYTHON
 
 # The playlist target picks its format from the first byte, so every seed
-# starts with the byte that selects the format it holds.
+# starts with the byte that selects the format it holds. The selector is
+# written as a literal octal escape in a literal format string: a variable in
+# the format position would let a stray `%` in it be read as a directive
+# (shellcheck SC2059), and `printf '%b'` is not an alternative because dash
+# does not expand the escapes in its argument the way it does in a format
+# string.
 playlist_seed() {
-    selector=$1
-    name=$2
-    shift 2
-    printf "$selector" > "$corpus/playlist/seed_playlist_$name"
+    name=$1
+    shift
+    case $name in
+        m3u) printf '\000' > "$corpus/playlist/seed_playlist_$name" ;;
+        pls) printf '\001' > "$corpus/playlist/seed_playlist_$name" ;;
+        xspf) printf '\002' > "$corpus/playlist/seed_playlist_$name" ;;
+        b4s) printf '\003' > "$corpus/playlist/seed_playlist_$name" ;;
+        wpl) printf '\004' > "$corpus/playlist/seed_playlist_$name" ;;
+        asx) printf '\005' > "$corpus/playlist/seed_playlist_$name" ;;
+        *)
+            echo "unknown playlist format: $name" >&2
+            exit 1
+            ;;
+    esac
     cat >> "$corpus/playlist/seed_playlist_$name"
 }
 
-playlist_seed '\000' m3u <<'EOF'
+playlist_seed m3u <<'EOF'
 #EXTM3U
 #EXTINF:123,Title
 ../outside/track.mp3
 EOF
 
-playlist_seed '\001' pls <<'EOF'
+playlist_seed pls <<'EOF'
 [playlist]
 File1=../outside/track.mp3
 Title1=Title
@@ -120,7 +135,7 @@ NumberOfEntries=1
 Version=2
 EOF
 
-playlist_seed '\002' xspf <<'EOF'
+playlist_seed xspf <<'EOF'
 <?xml version="1.0" encoding="UTF-8"?>
 <playlist version="1" xmlns="http://xspf.org/ns/0/">
   <trackList>
@@ -133,7 +148,7 @@ playlist_seed '\002' xspf <<'EOF'
 </playlist>
 EOF
 
-playlist_seed '\003' b4s <<'EOF'
+playlist_seed b4s <<'EOF'
 <?xml version="1.0" encoding="UTF-8"?>
 <WinampXML>
   <playlist num_entries="1" label="Playlist">
@@ -142,7 +157,7 @@ playlist_seed '\003' b4s <<'EOF'
 </WinampXML>
 EOF
 
-playlist_seed '\004' wpl <<'EOF'
+playlist_seed wpl <<'EOF'
 <?xml version="1.0" encoding="UTF-8"?>
 <smil>
   <body>
@@ -153,7 +168,7 @@ playlist_seed '\004' wpl <<'EOF'
 </smil>
 EOF
 
-playlist_seed '\005' asx <<'EOF'
+playlist_seed asx <<'EOF'
 <asx version="3.0">
   <entry>
     <ref href="../outside/track.mp3" />
