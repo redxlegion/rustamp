@@ -19,7 +19,7 @@ use softbuffer::{Context, Surface};
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
-use winit::keyboard::{Key, NamedKey};
+use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::{Window, WindowId, WindowLevel};
 
 use std::path::PathBuf;
@@ -30,6 +30,8 @@ use crate::canvas::Rect;
 use crate::error::UiError;
 use crate::gpu::{Backend, GpuCanvas, GpuContext, choose_backend};
 use crate::model::{HitTarget, UiAction};
+// The window vocabulary lives in the model, but the host has always owned it.
+pub use crate::model::WindowKind;
 use crate::skin::Skin;
 use crate::software::SoftwareCanvas;
 use crate::strings::{StringId, current, current_format};
@@ -79,19 +81,6 @@ fn signum<T: PartialOrd + Default + Copy>(value: T) -> i32 {
     } else {
         0
     }
-}
-
-/// One of the four classic windows.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum WindowKind {
-    /// Main player window.
-    Main,
-    /// Equalizer window.
-    Equalizer,
-    /// Playlist window.
-    Playlist,
-    /// Visualisation window.
-    Visualization,
 }
 
 impl WindowKind {
@@ -217,6 +206,87 @@ pub fn shade_height(_window: WindowKind) -> u32 {
     u32::try_from(Skin::builtin().title_bar_height).unwrap_or(14)
 }
 
+/// Whether the platform has a "Reduce motion" setting.
+///
+/// Only macOS has one; the other platforms never reduce motion.
+const PLATFORM_HAS_REDUCE_MOTION: bool = cfg!(target_os = "macos");
+
+/// Whether the system asks for reduced motion.
+///
+/// On macOS this reads the "Reduce motion" accessibility setting; on the other
+/// platforms the setting does not exist and motion is never reduced. The
+/// setting is read once at startup, so changing it needs a restart.
+#[must_use]
+pub fn reduced_motion() -> bool {
+    platform_reduced_motion()
+}
+
+/// The platform's "Reduce motion" setting.
+///
+/// The query is the only platform-specific part: the binding is a macOS-only
+/// dependency and cannot be compiled elsewhere. The rule that turns the query
+/// into the application's answer is ordinary code, so the fallback is compiled
+/// and asserted on every platform.
+fn platform_reduced_motion() -> bool {
+    reduce_motion(PLATFORM_HAS_REDUCE_MOTION, query_reduce_motion())
+}
+
+/// Whether the application reduces motion.
+///
+/// Motion is reduced only where the platform has the setting and the setting
+/// asks for it; a platform without the setting never reduces motion.
+fn reduce_motion(has_setting: bool, setting: bool) -> bool {
+    has_setting && setting
+}
+
+/// The macOS "Reduce motion" setting.
+#[cfg(target_os = "macos")]
+fn query_reduce_motion() -> bool {
+    objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion()
+}
+
+/// The value of the setting on the platforms that have none.
+#[cfg(not(target_os = "macos"))]
+fn query_reduce_motion() -> bool {
+    reduce_motion(false, false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::reduce_motion;
+
+    #[test]
+    fn a_platform_without_the_setting_never_reduces_motion() {
+        assert!(!reduce_motion(false, true));
+        assert!(!reduce_motion(false, false));
+    }
+
+    #[test]
+    fn the_platform_setting_decides_where_the_platform_has_one() {
+        assert!(reduce_motion(true, true));
+        assert!(!reduce_motion(true, false));
+    }
+}
+
+/// The action a focus key press produces.
+///
+/// `Tab` moves the focus to the next widget, `Shift+Tab` to the previous one
+/// and `Enter` activates the focused widget. Every other key is not a focus
+/// key, and a key pressed with Ctrl, Alt or Super is not a focus key either:
+/// those combinations belong to the application and the window manager.
+#[must_use]
+pub fn focus_key_action(key: &Key, modifiers: ModifiersState) -> Option<UiAction> {
+    if modifiers.control_key() || modifiers.alt_key() || modifiers.super_key() {
+        return None;
+    }
+    match key {
+        Key::Named(NamedKey::Tab) if modifiers.shift_key() => Some(UiAction::FocusPrevious),
+        Key::Named(NamedKey::Tab) => Some(UiAction::FocusNext),
+        Key::Named(NamedKey::Enter) => Some(UiAction::ActivateFocus),
+        _ => None,
+    }
+}
+
 /// Where the initial skin comes from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SkinSource {
@@ -331,7 +401,8 @@ struct Host {
     hidden: std::collections::HashSet<WindowId>,
     cursor: HashMap<WindowId, (f32, f32)>,
     last_tick: Option<Instant>,
-    modifiers: winit::keyboard::ModifiersState,
+    /// The last modifier state the window manager reported.
+    modifiers: ModifiersState,
     gpu_context: Option<GpuContext>,
     backend: Backend,
     current_skin_path: Option<PathBuf>,
@@ -349,7 +420,7 @@ impl Host {
             hidden: std::collections::HashSet::new(),
             cursor: HashMap::new(),
             last_tick: None,
-            modifiers: winit::keyboard::ModifiersState::empty(),
+            modifiers: ModifiersState::empty(),
             gpu_context: None,
             backend: Backend::Software,
             current_skin_path: None,
@@ -469,7 +540,7 @@ impl Host {
         }
         if self.backend == Backend::Gpu {
             self.backend = Backend::Software;
-            eprintln!("winamp-rs: GPU rendering failed; falling back to software");
+            eprintln!("rustamp: GPU rendering failed; falling back to software");
         }
 
         let mut canvas = SoftwareCanvas::new(width.get(), height.get());
@@ -526,7 +597,7 @@ impl Host {
         let mut canvas = match GpuCanvas::new(&state.window, context, (width.get(), height.get())) {
             Ok(canvas) => canvas,
             Err(err) => {
-                eprintln!("winamp-rs: cannot create GPU canvas: {err}");
+                eprintln!("rustamp: cannot create GPU canvas: {err}");
                 return false;
             }
         };
@@ -750,15 +821,30 @@ impl Host {
         let _ = self.app.handle_action(UiAction::Scroll(lines));
     }
 
-    fn handle_keyboard(&mut self, event: &KeyEvent) {
+    fn handle_keyboard(&mut self, window_id: WindowId, event: &KeyEvent) {
         if event.state != ElementState::Pressed || event.repeat {
             return;
         }
+        // winit 0.30 reports the modifier state in its own event and the key
+        // event carries none, so the host keeps the last state it was told.
         if self.modifiers.shift_key() && self.modifiers.control_key() {
             if let Key::Character(c) = &event.logical_key
                 && c.eq_ignore_ascii_case("s")
             {
                 self.cycle_skins();
+            }
+            return;
+        }
+
+        // The focus ring covers the main window only, so the focus keys are
+        // the main window's keys.
+        if self.window_kind(window_id) == Some(WindowKind::Main)
+            && let Some(action) = focus_key_action(&event.logical_key, self.modifiers)
+        {
+            if action == UiAction::ActivateFocus {
+                self.activate_focus();
+            } else {
+                let _ = self.app.handle_action(action);
             }
             return;
         }
@@ -792,6 +878,31 @@ impl Host {
             }
             _ => {}
         }
+    }
+
+    /// Activates the focused widget.
+    ///
+    /// The application says what activating the focused widget means; the
+    /// window buttons open their window, which only the host can do, and every
+    /// other widget is activated by the application.
+    fn activate_focus(&mut self) {
+        let Some(action) = self.app.focus_activation() else {
+            return;
+        };
+        match action {
+            UiAction::ToggleWindow(kind) => self.toggle_window_visible(kind),
+            action => {
+                let _ = self.app.handle_action(action);
+            }
+        }
+    }
+
+    /// The kind of the window with the id `window_id`, if the host has it.
+    fn window_kind(&self, window_id: WindowId) -> Option<WindowKind> {
+        self.windows
+            .iter()
+            .find(|state| state.window.id() == window_id)
+            .map(|state| state.kind)
     }
 
     fn seek_relative(&mut self, seconds: f32) {
@@ -899,7 +1010,7 @@ impl Host {
 impl ApplicationHandler for Host {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if let Err(err) = self.create_windows(event_loop) {
-            eprintln!("winamp-rs: {err}");
+            eprintln!("rustamp: {err}");
             event_loop.exit();
         }
     }
@@ -937,7 +1048,7 @@ impl ApplicationHandler for Host {
                 device_id: _,
                 phase: _,
             } => self.handle_mouse_wheel(window_id, delta),
-            WindowEvent::KeyboardInput { event, .. } => self.handle_keyboard(&event),
+            WindowEvent::KeyboardInput { event, .. } => self.handle_keyboard(window_id, &event),
             WindowEvent::ModifiersChanged(modifiers) => {
                 self.modifiers = modifiers.state();
             }

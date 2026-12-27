@@ -6,6 +6,11 @@
 //!
 //! Device errors are recorded as atomic codes on the callback thread and turned into
 //! messages when the engine polls them, so the real-time path never allocates or locks.
+//!
+//! The body of the output callback is split into [`fill_output`], which pulls the audio,
+//! and [`update_latency`], which publishes the backend's latency estimate. Both are
+//! public so the allocation-free property of the real-time path is asserted over the
+//! shipped code; what that proof covers is stated on each of them.
 
 #![forbid(unsafe_code)]
 
@@ -14,6 +19,44 @@ use cpal::{Data, Device, DeviceId, Host, SampleFormat, Stream, StreamConfig};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use wa_audio::{AudioSource, OutputError, OutputSink, SinkConfig};
+
+/// Fills `samples` from `source`.
+///
+/// This is the audio half of the cpal output callback, which runs on the audio thread.
+/// It is extracted so the allocation-free property of the real-time path can be asserted
+/// over the shipped code instead of a copy of it. It must not allocate, lock, log or
+/// block.
+///
+/// The proof covers this function only: that the pull from the source allocates nothing.
+/// What the source does while it is pulled is the source's own business, and the engine's
+/// ring source is proved allocation-free by `wa-audio`'s own test.
+pub fn fill_output(source: &mut dyn AudioSource, samples: &mut [f32]) {
+    source.fill(samples);
+}
+
+/// Publishes the latency the backend reports for the buffer it is handing over.
+///
+/// The backend predicts when the buffer reaches the device; the delta from the callback
+/// instant is the latency the position clock must discount. This is the timing half of
+/// the cpal output callback, extracted for the same reason as [`fill_output`]: it must
+/// not allocate, lock, log or block either.
+///
+/// The proof covers this function only: that the timestamp arithmetic and the atomic
+/// store allocate nothing. Reading the timestamp itself is cpal's own accessor.
+pub fn update_latency(
+    latency_frames: &AtomicU64,
+    sample_rate: f64,
+    timestamp: cpal::OutputStreamTimestamp,
+) {
+    if let Some(delay) = timestamp
+        .playback
+        .checked_duration_since(timestamp.callback)
+    {
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let frames = (delay.as_secs_f64() * sample_rate).round() as u64;
+        latency_frames.store(frames, Ordering::Relaxed);
+    }
+}
 
 /// How the sink chooses its output device.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -251,20 +294,9 @@ impl OutputSink for CpalSink {
             stream_config,
             SampleFormat::F32,
             move |data: &mut Data, info: &cpal::OutputCallbackInfo| {
-                // The backend predicts when this buffer reaches the device; the delta from
-                // the callback instant is the latency the position clock must discount.
-                let timestamp = info.timestamp();
-                if let Some(delay) = timestamp
-                    .playback
-                    .checked_duration_since(timestamp.callback)
-                {
-                    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                    let frames = (delay.as_secs_f64() * sample_rate).round() as u64;
-                    latency.store(frames, Ordering::Relaxed);
-                }
-
+                update_latency(&latency, sample_rate, info.timestamp());
                 if let Some(samples) = data.as_slice_mut::<f32>() {
-                    source.fill(samples);
+                    fill_output(&mut *source, samples);
                 }
             },
             move |error: cpal::Error| errors.record(&error),

@@ -1,0 +1,22 @@
+[package]
+name = "wa-icon"
+description = "Generates the rustamp application icon: a macOS iconset and a Windows ico"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "wa-icon"
+path = "src/main.rs"
+
+[dependencies]
+png = { workspace = true }
+
+[dev-dependencies]
+png = { workspace = true }
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

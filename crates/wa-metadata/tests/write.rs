@@ -221,6 +221,78 @@ fn writing_every_field_lands_in_a_vorbis_comment() {
 }
 
 #[test]
+fn writing_to_read_only_media_fails_and_leaves_the_file_unchanged() {
+    if running_as_root() {
+        // Root may write to a file with mode `0444`, so the write would
+        // succeed and the test would prove nothing.
+        return;
+    }
+    let directory = tempfile::tempdir().expect("temp dir");
+    let path = untagged_wav(directory.path());
+    let before = fs::read(&path).expect("read the file");
+
+    // The permission bits are what make the write fail: the file itself is
+    // read-only for the owner as well.
+    let mut permissions = fs::metadata(&path).expect("metadata").permissions();
+    permissions.set_readonly(true);
+    fs::set_permissions(&path, permissions).expect("make the file read-only");
+
+    let written = Tags {
+        title: Some("Patched Title".to_owned()),
+        ..Tags::default()
+    };
+    let error = write_tags(&path, &written).expect_err("a read-only file must fail");
+    assert!(
+        matches!(error, MetadataError::Io { .. }),
+        "the failure must be an I/O error, got {error}"
+    );
+
+    assert_eq!(
+        fs::read(&path).expect("read the file"),
+        before,
+        "the read-only file was changed"
+    );
+
+    // The file must be writable again, so the temporary directory can be
+    // cleaned up on every platform.
+    restore_write_access(&path);
+}
+
+/// Whether the test runs with the privileges of root.
+#[cfg(unix)]
+fn running_as_root() -> bool {
+    use std::os::unix::fs::MetadataExt;
+
+    // A file the test creates belongs to the effective user of the process.
+    let directory = tempfile::tempdir().expect("temp dir");
+    let path = directory.path().join("owner");
+    fs::write(&path, b"x").expect("write the file");
+    fs::metadata(&path).expect("metadata").uid() == 0
+}
+
+/// Whether the test runs with the privileges of root.
+#[cfg(not(unix))]
+fn running_as_root() -> bool {
+    false
+}
+
+/// Makes `path` writable again.
+#[cfg(unix)]
+fn restore_write_access(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+
+    fs::set_permissions(path, fs::Permissions::from_mode(0o644)).expect("make the file writable");
+}
+
+/// Makes `path` writable again.
+#[cfg(not(unix))]
+fn restore_write_access(path: &Path) {
+    let mut permissions = fs::metadata(path).expect("metadata").permissions();
+    permissions.set_readonly(false);
+    fs::set_permissions(path, permissions).expect("make the file writable");
+}
+
+#[test]
 fn writing_to_a_missing_file_fails() {
     let written = Tags {
         title: Some("Nothing".to_owned()),

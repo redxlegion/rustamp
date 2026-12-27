@@ -22,7 +22,12 @@ members = [
     "crates/wa-plugin-sample-general",
     "crates/wa-plugin-host",
     "crates/wa-app",
+    "crates/wa-icon",
 ]
+# The fuzz crate is a separate workspace: it needs a nightly compiler and the
+# libFuzzer runtime, neither of which the stable toolchain the repository pins
+# can build.
+exclude = ["fuzz"]
 
 [workspace.package]
 version = "0.1.0"
@@ -63,7 +68,11 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 directories = "6.0"
 clap = { version = "4.6", features = ["derive"] }
 libloading = "0.8"
-reqwest = { version = "0.12", features = ["blocking", "rustls-tls"] }
+# The default TLS backend is native-tls, the platform's own TLS stack: on
+# macOS it verifies against the Keychain, on Linux against the system CA
+# bundle. Naming "rustls-tls" as well would only add a second, unused TLS
+# stack to the binary.
+reqwest = { version = "0.12", features = ["blocking"] }
 
 # Audio (Milestone 2) — see ADRs 0004, 0005, 0012
 # Default features cover WAV/FLAC/OGG/Vorbis/PCM/ADPCM/MKV plus SIMD and metadata readers;
@@ -85,6 +94,11 @@ pollster = "1.0"
 
 # Dev-only
 tempfile = "3"
+# The benchmark harness. The plotting and parallelism features are not used by
+# the benchmarks, so they stay off. The criterion baseline flags that the CI
+# gate relies on come from criterion itself, so they stay available with the
+# reduced feature set.
+criterion = { version = "0.5", default-features = false, features = ["cargo_bench_support"] }
 
 [workspace.lints.rust]
 unsafe_code = "warn"

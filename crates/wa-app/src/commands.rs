@@ -56,8 +56,9 @@ pub fn run(cli: &Cli) -> anyhow::Result<()> {
     }
 
     match &cli.command {
-        Command::Version => print_version(),
-        Command::Config { action } => match action {
+        None => ui(&[], false, None, None, None, config)?,
+        Some(Command::Version) => print_version(),
+        Some(Command::Config { action }) => match action {
             ConfigAction::Path => println!("{}", config_path.display()),
             ConfigAction::Show => {
                 let text = loaded
@@ -70,17 +71,17 @@ pub fn run(cli: &Cli) -> anyhow::Result<()> {
                 import_winamp(&config_path, &loaded, path, *write)?;
             }
         },
-        Command::Doctor => doctor(&paths, &config_path, &loaded),
-        Command::Probe { path, seek } => probe(path, *seek)?,
-        Command::Devices => devices(config)?,
-        Command::Play {
+        Some(Command::Doctor) => doctor(&paths, &config_path, &loaded),
+        Some(Command::Probe { path, seek }) => probe(path, *seek)?,
+        Some(Command::Devices) => devices(config)?,
+        Some(Command::Play {
             paths,
             null,
             device,
             volume,
             max_seconds,
             stdin,
-        } => play(
+        }) => play(
             PlayArgs {
                 paths: paths.clone(),
                 null: *null,
@@ -91,11 +92,11 @@ pub fn run(cli: &Cli) -> anyhow::Result<()> {
             },
             config,
         )?,
-        Command::Playlist { action } => match action {
+        Some(Command::Playlist { action }) => match action {
             PlaylistAction::Show { path } => playlist_show(path)?,
             PlaylistAction::Create { output, paths } => playlist_create(output, paths)?,
         },
-        Command::Tag { action } => match action {
+        Some(Command::Tag { action }) => match action {
             TagAction::Get { path } => tag_get(path)?,
             TagAction::Set {
                 path,
@@ -132,25 +133,25 @@ pub fn run(cli: &Cli) -> anyhow::Result<()> {
                 },
             )?,
         },
-        Command::Plugins { action } => match action {
+        Some(Command::Plugins { action }) => match action {
             PluginsAction::List => {
                 plugins_list(config);
             }
         },
-        Command::Library { action } => match action {
+        Some(Command::Library { action }) => match action {
             LibraryAction::Scan { folders, db } => library_scan(&paths, folders, db.as_deref())?,
             LibraryAction::Search { query, db, limit } => {
                 library_search(&paths, query, db.as_deref(), *limit)?;
             }
             LibraryAction::Stats { db } => library_stats(&paths, db.as_deref())?,
         },
-        Command::Ui {
+        Some(Command::Ui {
             paths,
             null,
             scale,
             snapshot,
             skin,
-        } => ui(
+        }) => ui(
             paths,
             *null,
             *scale,
@@ -165,7 +166,7 @@ pub fn run(cli: &Cli) -> anyhow::Result<()> {
 
 /// Prints the application name and version.
 fn print_version() {
-    println!("winamp-rs {}", env!("CARGO_PKG_VERSION"));
+    println!("rustamp {}", env!("CARGO_PKG_VERSION"));
 }
 
 /// Prints environment, configuration and runtime status.
@@ -178,7 +179,7 @@ fn doctor(paths: &wa_config::Paths, config_path: &Path, loaded: &wa_config::Load
     let config = loaded.file.config();
     let unknown = loaded.file.unknown_keys();
 
-    println!("winamp-rs {}", env!("CARGO_PKG_VERSION"));
+    println!("rustamp {}", env!("CARGO_PKG_VERSION"));
     println!("config file: {} ({source})", config_path.display());
     println!("config warnings: {}", loaded.warnings.len());
     println!("unknown config keys: {}", unknown.len());
@@ -302,7 +303,7 @@ fn plugins_list(config: &wa_config::Config) {
         println!(
             "{} {} (skipped: {})",
             skipped.category.name(),
-            skipped.id,
+            skipped.file_stem,
             skipped.reason
         );
     }
@@ -521,6 +522,7 @@ fn ui(
         skin: config.ui.skin.clone(),
         always_on_top: config.ui.always_on_top,
         eq: EqualizerSettings::default(),
+        reduced_motion: wa_ui::reduced_motion(),
     };
     let eq_handle = EqualizerHandle::new(settings.eq.clamped());
     let mut stages: Vec<Box<dyn DspStage>> =
@@ -568,7 +570,7 @@ fn ui(
             Ok(skin) => app.set_active_skin(wa_ui::ActiveSkin::from_skin(skin)),
             Err(err) => {
                 eprintln!(
-                    "winamp-rs: embedded default skin failed to load ({err}); using the built-in skin"
+                    "rustamp: embedded default skin failed to load ({err}); using the built-in skin"
                 );
             }
         }
@@ -640,7 +642,7 @@ fn render_snapshot_from_files(
             Ok(skin) => wa_ui::ActiveSkin::from_skin(skin),
             Err(err) => {
                 eprintln!(
-                    "winamp-rs: cannot load skin {} ({err}); rendering with the built-in skin",
+                    "rustamp: cannot load skin {} ({err}); rendering with the built-in skin",
                     path.display()
                 );
                 wa_ui::ActiveSkin::builtin()

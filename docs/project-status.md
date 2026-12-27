@@ -4,11 +4,11 @@
 
 | Field | Value |
 |---|---|
-| Project | `winamp-rs` — clean-room Rust reimplementation of the Winamp desktop player |
+| Project | `rustamp` — clean-room Rust reimplementation of the Winamp desktop player |
 | Upstream reference | `alexfreud/winamp` `community` @ `0954e03b3acbc11b6c90298598db6b6469568d72` (read-only) |
 | Rewrite root | `/Users/redlegion/Documents/rustrewrite/winamp-rs` (separate git repository) |
-| Last update | 2026-12-25 |
-| Current milestone | **M8 — Production readiness** (next) |
+| Last update | 2026-12-27 |
+| Current milestone | **M8 — Production readiness** ✅ complete (release CI not yet run on a remote; see Known limitations) |
 
 ## Milestone status
 
@@ -23,7 +23,7 @@
 | M6 — DSP and plugins | ✅ complete | fmt / clippy `-D warnings` / check / **471 tests**, including plugin loading, adapter, sample-plugin, replay-gain and vis-dispatch tests |
 | M7 — Advanced features | ✅ complete | fmt / clippy `-D warnings` / check / **529 tests**, including crossfade, speed, device-recovery, streaming, codec, tag-writing and localisation tests |
 | ADR-0017 — Opus and WavPack deferred | ✅ accepted | no mature pure-Rust decoder; FFI rejected by the dependency policy |
-| M8 — Production readiness | ⬜ not started | — |
+| M8 — Production readiness | ✅ complete | fmt / clippy `-D warnings` / **594 tests**, `cargo deny --locked check` green locally, manual checks recorded below |
 
 ## Completed work
 
@@ -161,6 +161,22 @@ cargo test --workspace                                  → 401 passed, 0 failed
 git -C <upstream> status --porcelain                    → empty (upstream untouched)
 ```
 
+### 2026-12-27 — M8: production readiness
+
+- **Rename** — the application is `rustamp` in every user-visible string: binary, CLI program name, bundle executable, log prefix (`rustamp:`), `RUSTAMP_LOG`, window title, and the `RUSTAMP_CONFIG_DIR` / `RUSTAMP_DATA_DIR` / `RUSTAMP_CACHE_DIR` overrides. Crate names stay `wa-*`; `config import-winamp` and `winamp.ini` keep their names because they name the upstream file. On first run, legacy `winamp-rs` directories are moved once to the new locations (existing new directories always win).
+- **No-subcommand launch** — `rustamp` with no arguments opens the desktop interface; `rustamp ui` is an alias.
+- **Packaging** — `scripts/package.sh` assembles a macOS `.app` + `.dmg` (ad-hoc signed, not notarised), a Windows zip and a Linux tarball from the same release binary, with an icon generated for the bundle. A tag-triggered CI workflow drives the same script on the owner's remote (not yet run).
+- **Assurance** — the cpal callback body is extracted so the shipped code is asserted allocation-free (`assert_no_alloc`); bytes-level parser entry points let the untrusted parsers be fuzzed (`cargo-fuzz`, separate fuzz workspace); three criterion benchmarks (decode, resample, ring pop) gate regressions in CI; a robustness pass pins the M7 streaming, device-loss and tag-write behaviours; the accessibility subset (Reduce Motion on macOS, focus ring, `UiAction::ToggleWindow(WindowKind)` / `UiError::HostAction(String)`) landed in `wa-ui`; and the security review is recorded in `docs/security/m8-review.md`.
+- **Documentation** — user manual (`docs/manual/cli.md`, `docs/manual/install.md`) written from the actual CLI surface and verified against the built binary; this status file, the feature matrix and the roadmap carry the M8 row.
+- **Verification (macOS 27.2.1, rustc/cargo 1.100.1):**
+  ```
+  cargo fmt --all -- --check                              → clean
+  cargo clippy --workspace --all-targets -- -D warnings   → clean
+  cargo test --workspace                                  → 594 passed, 0 failed
+  cargo deny --locked check                               → green (advisories, bans, licences, sources)
+  ```
+  Manual checks: every command in `docs/manual/cli.md` was run against the built binary and its `--help` output compared with the manual; the bundle was built with `scripts/package.sh` and verified with `codesign --verify --deep --strict`.
+
 ## Decisions log
 
 | ADR | Decision | Status |
@@ -189,20 +205,31 @@ Smaller decisions (no ADR): `clap` for arguments; `rtrb` for the ring; `crossbea
 
 - **Opus and WavPack are not decodable** (ADR-0017): symphonia 0.6 has no decoder for them and FFI is rejected by the dependency policy.
 - **Tracker modules and MIDI** stay out of scope; the codec decisions are recorded in the feature matrix.
-- **Remote playlists** are deferred to M8; only single-stream URLs play today.
+- **Remote playlists** are deferred, not delivered in M8; only single-stream URLs play today.
 - **Matroska declares no length**, so the player cannot show a duration or fade into such a track.
 - **Library-backed playlist persistence** is not implemented: playlists stay file-based (ADR-0009).
-- **CI has not run on a remote** — the workflow exists but no remote repository is configured. The MSRV and `cargo deny` jobs remain non-blocking until proven.
+- **CI has not run on a remote** — the workflow exists but the owner has not yet created the remote repository. The MSRV and `cargo deny` jobs block the merge, but until the first run the declared MSRV (1.89) is unverified: it has never actually built this dependency set, so it is recorded here as a known unknown rather than claimed. The dependency policy itself *is* verified locally: `cargo-deny` v0.22.3 is installed and `cargo deny --locked check` is green (advisories, bans, licences, sources). The fuzzing job and the benchmark job block the merge as well, because the fuzz targets and the three criterion benchmarks exist. The first run of the benchmark job on a remote has no baseline to compare against and establishes one instead.
+- **Symphonia 0.6.1 panics on a malformed RIFF header** under the integer overflow checks (pdeljanov/Symphonia#657): the block-alignment product in the `fmt ` chunk reader overflows. A release build, which is what the application ships, refuses the file cleanly, so the fuzz build turns the overflow checks off for that one dependency and keeps them on for every crate under test. The override in `fuzz/Cargo.toml` should be removed once symphonia ships the fix.
 - **Linux CI needs audio headers** (`libasound2-dev`, `pkg-config`) for cpal's ALSA backend; the workflow must install them before the Linux job can build `wa-output-cpal`.
 - **Legal:** private, clean-room project; publishing requires legal review and renaming (ADR-0001).
-- **Modern skins:** full fidelity blocked by the Maki VM (ADR-0011). **Legacy plugins:** no binary-compatibility promise (ADR-0007). **Codec gaps:** Opus and WavPack are deferred (ADR-0017), tracker modules need a decision in M8. **NDE library data** is not importable.
+- **Live streams reconnect five times per outage:** the budget counts consecutive attempts *without progress*, so a stream that keeps delivering survives any number of outages while a stream that never delivers gives up after five attempts. A live server that ignores the range header on the resume request restarts the stream from its beginning, and the client cannot detect it (see the streaming policy in `docs/development/conventions.md`).
+- **Reduce Motion is read once at startup:** the macOS "Reduce motion" accessibility setting is read when the application starts, so changing it needs a restart. The setting is off on the other platforms.
+- **Modern skins:** full fidelity blocked by the Maki VM (ADR-0011). **Legacy plugins:** no binary-compatibility promise (ADR-0007). **Codec gaps:** Opus and WavPack are deferred (ADR-0017), tracker modules need a codec decision that was not delivered in M8. **NDE library data** is not importable.
 
-## Next highest-priority tasks (M8 — production readiness)
+## What remains after M8
 
-1. Distribution: packaging, icons, installation paths, a release workflow.
-2. Robustness pass over the M7 features: long-running streaming sessions, device loss while a crossfade runs, tag writing on read-only media.
-3. Tracker-module codec decision (the M8 stretch in the feature matrix) and remote playlists.
-4. Documentation: user-facing manual pages for the command-line interface and the desktop window.
+All M8 work is complete. What is left is what only a remote CI run can
+settle, not further code in this repository:
+
+1. **The remote and the first CI run** — the owner has not yet created
+   the remote repository. The tag-triggered release workflow, the
+   MSRV (1.89) and `cargo deny` jobs, the fuzzing job and the benchmark
+   job have never run; the MSRV in particular has never actually built
+   this dependency set and stays a known unknown until then.
+2. **The benchmark baseline** — the first benchmark job run on a remote
+   establishes the baseline instead of comparing against one.
+3. **Linux CI audio headers** — `libasound2-dev` and `pkg-config` must
+   be installed before the Linux job can build `wa-output-cpal`.
 
 ### 2026-12-25 — M7: advanced features
 

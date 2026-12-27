@@ -3,8 +3,8 @@
 use crate::active::ActiveSkin;
 use crate::canvas::{Canvas, Rect, Sprite};
 use crate::error::UiError;
-use crate::host::{WindowKind, docked_layout};
-use crate::model::UiModel;
+use crate::host::docked_layout;
+use crate::model::{UiModel, WindowKind};
 use crate::software::SoftwareCanvas;
 use crate::windows::{render_equalizer, render_main, render_playlist, render_visualization};
 

@@ -15,7 +15,7 @@ use wa_dsp::{EqualizerHandle, GainStageHandle, SpectrumFrame};
 use wa_player::{Player, ReplayGainSettings, SymphoniaOpener};
 use wa_plugin_api::{ABI_VERSION, HostServices, PluginHeader, Str, VisPlugin};
 use wa_plugin_host::PluginVis;
-use wa_ui::{SkinLoadEvent, UiAction, UiApp, UiSettings};
+use wa_ui::{FocusTarget, SkinLoadEvent, UiAction, UiApp, UiSettings, WindowKind};
 
 const TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -26,6 +26,11 @@ fn fixture(name: &str) -> PathBuf {
 }
 
 fn app() -> UiApp {
+    app_with(UiSettings::default())
+}
+
+/// Builds an application with `settings`.
+fn app_with(settings: UiSettings) -> UiApp {
     let output = StreamFormat::new(48_000, 2).expect("valid format");
     let player = Player::start(
         Box::new(NullSink::realtime()),
@@ -41,9 +46,16 @@ fn app() -> UiApp {
         0,
     )
     .expect("start player");
-    let settings = UiSettings::default();
     let eq_handle = EqualizerHandle::new(settings.eq.clamped());
     UiApp::new(player, settings, eq_handle)
+}
+
+/// The settings of an application that may or may not reduce motion.
+fn motion_settings(reduced_motion: bool) -> UiSettings {
+    UiSettings {
+        reduced_motion,
+        ..UiSettings::default()
+    }
 }
 
 /// Builds a minimal classic skin zip with a red `main.bmp` and returns its
@@ -104,6 +116,159 @@ fn wait_until(what: &str, mut condition: impl FnMut() -> bool) {
         std::thread::sleep(Duration::from_millis(10));
     }
     panic!("timed out waiting for {what}");
+}
+
+#[test]
+fn focus_next_walks_the_widgets_in_layout_order_and_wraps() {
+    let mut app = app();
+    assert_eq!(app.model().focus, None, "the focus starts nowhere");
+
+    app.handle_action(UiAction::FocusNext).expect("focus next");
+    assert_eq!(app.model().focus, Some(FocusTarget::ALL[0]));
+
+    for target in FocusTarget::ALL.iter().skip(1) {
+        app.handle_action(UiAction::FocusNext).expect("focus next");
+        assert_eq!(app.model().focus, Some(*target));
+    }
+
+    app.handle_action(UiAction::FocusNext).expect("focus next");
+    assert_eq!(
+        app.model().focus,
+        Some(FocusTarget::ALL[0]),
+        "the focus wraps around to the first widget"
+    );
+}
+
+#[test]
+fn focus_previous_walks_the_widgets_backwards() {
+    let mut app = app();
+
+    // From nowhere, the focus wraps around to the last widget.
+    app.handle_action(UiAction::FocusPrevious)
+        .expect("focus previous");
+    assert_eq!(
+        app.model().focus,
+        Some(*FocusTarget::ALL.last().expect("at least one widget")),
+        "the focus wraps around to the last widget"
+    );
+
+    // Forward from the last widget wraps around to the first one.
+    app.handle_action(UiAction::FocusNext).expect("focus next");
+    assert_eq!(app.model().focus, Some(FocusTarget::ALL[0]));
+
+    // Back from the first widget wraps around to the last one.
+    app.handle_action(UiAction::FocusPrevious)
+        .expect("focus previous");
+    assert_eq!(
+        app.model().focus,
+        Some(*FocusTarget::ALL.last().expect("widgets"))
+    );
+}
+
+#[test]
+fn activating_the_play_button_plays_the_track() {
+    let mut app = app();
+    app.handle_action(UiAction::AddPaths(vec![fixture("chirp_44100_stereo.wav")]))
+        .expect("add");
+
+    app.handle_action(UiAction::FocusNext).expect("focus next");
+    app.handle_action(UiAction::FocusNext).expect("focus next");
+    assert_eq!(app.model().focus, Some(FocusTarget::Play));
+
+    app.handle_action(UiAction::ActivateFocus)
+        .expect("activate");
+    wait_until("playback to start", || {
+        app.player_status().state == PlaybackState::Playing
+    });
+}
+
+#[test]
+fn activating_the_shuffle_toggle_toggles_shuffle() {
+    let mut app = app();
+
+    let shuffle = FocusTarget::ALL
+        .iter()
+        .position(|target| *target == FocusTarget::Shuffle)
+        .expect("the shuffle toggle is focusable");
+    for _ in 0..=shuffle {
+        app.handle_action(UiAction::FocusNext).expect("focus next");
+    }
+    assert_eq!(app.model().focus, Some(FocusTarget::Shuffle));
+
+    app.handle_action(UiAction::ActivateFocus)
+        .expect("activate");
+    wait_until("shuffle to turn on", || app.player_status().shuffle);
+}
+
+#[test]
+fn activating_a_window_button_asks_the_host_to_open_the_window() {
+    let mut app = app();
+
+    let equalizer = FocusTarget::ALL
+        .iter()
+        .position(|target| *target == FocusTarget::Equalizer)
+        .expect("the equalizer button is focusable");
+    for _ in 0..=equalizer {
+        app.handle_action(UiAction::FocusNext).expect("focus next");
+    }
+    assert_eq!(app.model().focus, Some(FocusTarget::Equalizer));
+
+    assert_eq!(
+        app.focus_activation(),
+        Some(UiAction::ToggleWindow(WindowKind::Equalizer)),
+        "the window buttons are the host's to open"
+    );
+    let error = app
+        .handle_action(UiAction::ActivateFocus)
+        .expect_err("the application cannot open a window");
+    assert!(
+        error.to_string().contains("equalizer"),
+        "the hand-off must name the window: {error}"
+    );
+}
+
+#[test]
+fn the_marquee_scrolls_while_motion_is_allowed() {
+    let mut app = app_with(motion_settings(false));
+    app.handle_action(UiAction::AddPaths(vec![fixture("chirp_44100_stereo.wav")]))
+        .expect("add");
+    app.handle_action(UiAction::Play).expect("play");
+    wait_until("playback to start", || {
+        app.player_status().state == PlaybackState::Playing
+    });
+
+    app.tick(Duration::from_millis(500));
+    assert!(
+        app.model().title_scroll > 0,
+        "the marquee advances while the track plays"
+    );
+
+    wait_until("the bands to move", || {
+        app.poll_visualization();
+        app.model().bands.iter().any(|level| *level > 0.0)
+    });
+}
+
+#[test]
+fn reduced_motion_freezes_the_marquee_and_the_bands() {
+    let mut app = app_with(motion_settings(true));
+    app.handle_action(UiAction::AddPaths(vec![fixture("chirp_44100_stereo.wav")]))
+        .expect("add");
+    app.handle_action(UiAction::Play).expect("play");
+    wait_until("playback to start", || {
+        app.player_status().state == PlaybackState::Playing
+    });
+
+    app.tick(Duration::from_millis(500));
+    assert_eq!(app.model().title_scroll, 0, "the marquee does not scroll");
+
+    for _ in 0..10 {
+        app.poll_visualization();
+    }
+    assert!(
+        app.model().bands.iter().all(|level| *level == 0.0),
+        "the visualiser bands stay still"
+    );
 }
 
 #[test]

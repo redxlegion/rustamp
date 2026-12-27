@@ -1,6 +1,6 @@
 [package]
 name = "wa-config"
-description = "Configuration schema, TOML persistence and platform paths for winamp-rs"
+description = "Configuration schema, TOML persistence and platform paths for rustamp"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -13,6 +13,7 @@ serde = { workspace = true }
 toml = { workspace = true }
 thiserror = { workspace = true }
 directories = { workspace = true }
+tracing = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }

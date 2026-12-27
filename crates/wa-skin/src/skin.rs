@@ -4,6 +4,7 @@
 //! [`SkinDefect`] and skipped rather than failing the whole skin. A skin
 //! with no usable assets at all is a hard error.
 
+use std::io::Read;
 use std::path::Path;
 
 use crate::{Archive, ClassicSkin, ModernSkin, SkinError, assemble_classic, assemble_modern};
@@ -57,9 +58,45 @@ pub fn load(bytes: &[u8]) -> Result<Skin, SkinError> {
 }
 
 /// Load a skin from a file on disk.
+///
+/// A file larger than [`MAX_ARCHIVE_BYTES`] is refused before it is read,
+/// so a hostile skin cannot exhaust the memory of the machine.
 pub fn load_file(path: &Path) -> Result<Skin, SkinError> {
-    let bytes = std::fs::read(path).map_err(|error| SkinError::Io(error.to_string()))?;
+    let bytes = read_archive(path)?;
     load(&bytes)
+}
+
+/// The largest skin file that is read from disk, in bytes.
+pub const MAX_ARCHIVE_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Reads a skin file, refusing a file that is larger than
+/// [`MAX_ARCHIVE_BYTES`].
+fn read_archive(path: &Path) -> Result<Vec<u8>, SkinError> {
+    let size = std::fs::metadata(path)
+        .map_err(|error| SkinError::Io(error.to_string()))?
+        .len();
+    if size > MAX_ARCHIVE_BYTES {
+        return Err(SkinError::ArchiveTooLarge {
+            size,
+            limit: MAX_ARCHIVE_BYTES,
+        });
+    }
+    // The read itself is limited, so a file that grows while it is read
+    // cannot fill the memory either.
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .map_err(|error| SkinError::Io(error.to_string()))?
+        .take(MAX_ARCHIVE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| SkinError::Io(error.to_string()))?;
+    let read = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+    if read > MAX_ARCHIVE_BYTES {
+        return Err(SkinError::ArchiveTooLarge {
+            size: read,
+            limit: MAX_ARCHIVE_BYTES,
+        });
+    }
+    Ok(bytes)
 }
 
 /// The built-in default skin, embedded from `fixtures/skins/default.wsz`

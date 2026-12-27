@@ -30,7 +30,61 @@ pub struct Bitmap {
     pub pixels: Vec<Pixel>,
 }
 
-const MAX_DIMENSION: u32 = 4096;
+/// The largest width or height a bitmap may have.
+pub(crate) const MAX_DIMENSION: u32 = 4096;
+
+/// The largest number of pixels the images of one skin may decode to.
+///
+/// The archive caps the *compressed* content of a skin at 64 MiB, but the
+/// images of a skin are kept in memory as decoded pixels for as long as the
+/// skin is loaded, so they need a budget of their own: a handful of large
+/// images decode into far more than the archive ever held. The budget is
+/// 48 MiB of pixels (four bytes each), which is enough for a 4K background
+/// and a handful of images.
+pub const MAX_SKIN_PIXELS: u64 = 12 * 1024 * 1024;
+
+/// The budget for the decoded pixels of one skin.
+///
+/// An image is measured against the budget before its pixels are allocated
+/// and charged against it once it has been decoded, so a skin that asks for
+/// more than the budget allows is refused instead of filling the memory of
+/// the machine.
+#[derive(Debug, Clone)]
+pub(crate) struct PixelBudget {
+    remaining: u64,
+    limit: u64,
+}
+
+impl PixelBudget {
+    /// A budget of `limit` pixels.
+    pub(crate) fn new(limit: u64) -> Self {
+        Self {
+            remaining: limit,
+            limit,
+        }
+    }
+
+    /// Whether `pixels` more pixels fit in the budget.
+    pub(crate) fn allows(&self, pixels: u64) -> bool {
+        pixels <= self.remaining
+    }
+
+    /// Charges `pixels` against the budget.
+    ///
+    /// The budget was checked with [`PixelBudget::allows`] before the pixels
+    /// were allocated, so the charge always fits.
+    pub(crate) fn charge(&mut self, pixels: u64) {
+        self.remaining = self.remaining.saturating_sub(pixels);
+    }
+
+    /// The error for an image that does not fit into the budget.
+    pub(crate) fn too_many(&self, pixels: u64) -> SkinError {
+        SkinError::TooManyPixels {
+            pixels,
+            limit: self.limit,
+        }
+    }
+}
 
 impl Bitmap {
     /// Build a bitmap from raw pixels; the length must be `width * height`
@@ -97,6 +151,15 @@ impl Bitmap {
             height,
             pixels,
         })
+    }
+
+    /// The number of pixels a BMP in `bytes` decodes to.
+    ///
+    /// The header is parsed, so the answer is known before the pixels are
+    /// allocated.
+    pub(crate) fn bmp_pixel_count(bytes: &[u8]) -> Result<u64, SkinError> {
+        let header = parse_header(bytes)?;
+        Ok(u64::from(header.width) * u64::from(header.height))
     }
 
     /// Decode an uncompressed BMP.

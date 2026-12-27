@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<WinampXML>
+  <playlist num_entries="1" label="Playlist">
+    <entry Playstring="file:../outside/track.mp3" Title="Title" Length="123" />
+  </playlist>
+</WinampXML>

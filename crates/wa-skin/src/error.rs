@@ -32,9 +32,25 @@ pub enum SkinError {
         /// Maximum allowed total size.
         limit: u64,
     },
+    /// The skin file on disk is larger than the safety limit.
+    #[error("the skin file is {size} bytes (limit {limit} bytes)")]
+    ArchiveTooLarge {
+        /// Size of the skin file.
+        size: u64,
+        /// Maximum allowed file size.
+        limit: u64,
+    },
     /// A BMP sprite could not be decoded.
     #[error("bmp error: {0}")]
     Bmp(String),
+    /// The images of the skin need more pixels than the budget allows.
+    #[error("the skin needs {pixels} pixels (limit {limit})")]
+    TooManyPixels {
+        /// The number of pixels the skin asked for.
+        pixels: u64,
+        /// The largest number of pixels a skin may decode to.
+        limit: u64,
+    },
     /// A modern skin XML file could not be parsed.
     #[error("xml error: {0}")]
     Xml(String),

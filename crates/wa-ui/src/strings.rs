@@ -294,7 +294,7 @@ fn parse_locale_file(text: &str, path: &Path) -> BTreeMap<StringId, String> {
             .collect(),
         Err(err) => {
             eprintln!(
-                "winamp-rs: the locale file {} is malformed: {err}",
+                "rustamp: the locale file {} is malformed: {err}",
                 path.display()
             );
             BTreeMap::new()

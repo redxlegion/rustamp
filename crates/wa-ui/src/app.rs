@@ -21,7 +21,8 @@ use wa_plugin_host::{PluginVis, VisBuffer};
 
 use crate::active::ActiveSkin;
 use crate::error::UiError;
-use crate::model::{PlaylistRow, TimeMode, UiAction, UiModel};
+use crate::model::{FocusTarget, PlaylistRow, TimeMode, UiAction, UiModel, WindowKind};
+use crate::windows::main::{focus_rect, main_action, main_layout};
 
 /// The outcome of an asynchronous skin load requested with
 /// [`UiApp::request_skin_load`].
@@ -65,6 +66,9 @@ pub struct UiSettings {
     pub always_on_top: bool,
     /// Equalizer settings applied on startup.
     pub eq: EqualizerSettings,
+    /// Whether the system asks for reduced motion: the title marquee does not
+    /// scroll and the visualiser bands stay still.
+    pub reduced_motion: bool,
 }
 
 impl Default for UiSettings {
@@ -74,6 +78,7 @@ impl Default for UiSettings {
             skin: "default".to_owned(),
             always_on_top: false,
             eq: EqualizerSettings::default(),
+            reduced_motion: crate::reduced_motion(),
         }
     }
 }
@@ -120,7 +125,6 @@ impl UiApp {
         let mut model = UiModel::new(player.status());
         model.bands = vec![0.0; BAND_COUNT];
         model.eq = settings.eq.clamped();
-
         let mut analyser = SpectrumAnalyser::new(FFT_SIZE, BAND_COUNT);
         analyser.set_sample_rate(model.status.output.sample_rate());
 
@@ -251,6 +255,11 @@ impl UiApp {
         if total == 0 {
             return;
         }
+        if self.settings.reduced_motion {
+            // The tap is drained, but the analyser keeps the bands and the
+            // spectrum where they are.
+            return;
+        }
 
         self.analyser
             .set_sample_rate(self.player.status().output.sample_rate());
@@ -274,7 +283,7 @@ impl UiApp {
     /// Advances the marquee and refreshes the model.
     pub fn tick(&mut self, dt: Duration) {
         self.sync_from_player();
-        if self.model.status.state != PlaybackState::Playing {
+        if self.settings.reduced_motion || self.model.status.state != PlaybackState::Playing {
             return;
         }
 
@@ -316,6 +325,58 @@ impl UiApp {
                     TimeMode::Remaining => TimeMode::Elapsed,
                 };
                 Ok(())
+            }
+            UiAction::FocusNext => {
+                self.model.focus = Some(match self.model.focus {
+                    Some(target) => target.next(),
+                    None => FocusTarget::ALL[0],
+                });
+                Ok(())
+            }
+            UiAction::FocusPrevious => {
+                self.model.focus = Some(match self.model.focus {
+                    Some(target) => target.previous(),
+                    None => FocusTarget::ALL[FocusTarget::ALL.len() - 1],
+                });
+                Ok(())
+            }
+            UiAction::ActivateFocus => {
+                let Some(action) = self.focus_activation() else {
+                    return Ok(());
+                };
+                if let UiAction::ToggleWindow(kind) = action {
+                    return Err(window_hand_off(kind));
+                }
+                self.handle_action(action)
+            }
+            UiAction::ToggleWindow(kind) => Err(window_hand_off(kind)),
+        }
+    }
+
+    /// Returns the action activating the focused widget produces, if the widget
+    /// has one.
+    ///
+    /// The activation is the action a mouse click on the widget produces. A
+    /// click on a slider takes the value at the centre of the control, so the
+    /// activation of the position bar seeks to the middle of the track, the
+    /// activation of the volume slider sets the volume to half and the
+    /// activation of the balance slider centres the balance. The arrow keys
+    /// remain the fine-grained control.
+    ///
+    /// The window buttons open their window, which the host owns; the
+    /// application reports that intent as [`UiAction::ToggleWindow`].
+    #[must_use]
+    pub fn focus_activation(&self) -> Option<UiAction> {
+        let target = self.model.focus?;
+        match target {
+            FocusTarget::Equalizer => Some(UiAction::ToggleWindow(WindowKind::Equalizer)),
+            FocusTarget::Playlist => Some(UiAction::ToggleWindow(WindowKind::Playlist)),
+            _ => {
+                let skin = self.active_skin.palette;
+                let layout = main_layout(skin);
+                let rect = focus_rect(target, &layout)?;
+                let x = rect.x + rect.width / 2;
+                main_action(target.hit_target(), x, skin)
             }
         }
     }
@@ -514,6 +575,14 @@ impl Drop for UiApp {
 #[allow(clippy::needless_pass_by_value)]
 fn player_error(err: PlayerError) -> UiError {
     UiError::Player(err.to_string())
+}
+
+/// The error the application reports when it is asked to open a window.
+///
+/// Opening a window is the host's work, so the application hands the action
+/// over and says which window it is about.
+fn window_hand_off(kind: WindowKind) -> UiError {
+    UiError::HostAction(format!("the host opens the {} window", kind.name()))
 }
 
 /// Returns the file name of `path`, falling back to the full path.

@@ -18,4 +18,8 @@ pub enum UiError {
     /// Window hosting failed.
     #[error("window hosting failed: {0}")]
     Host(String),
+
+    /// An action the host carries out rather than the application.
+    #[error("{0}")]
+    HostAction(String),
 }

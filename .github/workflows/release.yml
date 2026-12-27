@@ -1,0 +1,82 @@
+name: Release
+
+# A `v*` tag builds the three release artifacts and attaches them to the
+# GitHub release for that tag.
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    name: Package (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            target: macos
+            artifact: 'dist/*.dmg'
+          - os: windows-latest
+            target: windows
+            artifact: 'dist/*.zip'
+          - os: ubuntu-latest
+            target: linux
+            artifact: 'dist/*.tar.gz'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install audio headers (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev pkg-config
+      # package.sh builds the Windows zip with the zip tool, which the Windows
+      # image does not carry.
+      - name: Install zip (Windows)
+        if: runner.os == 'Windows'
+        run: choco install zip --no-progress --yes
+      - name: Package
+        shell: bash
+        run: bash scripts/package.sh --out-dir dist
+      - name: Upload the artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: rustamp-${{ matrix.target }}
+          path: ${{ matrix.artifact }}
+          if-no-files-found: error
+
+  release:
+    name: Attach the artifacts to the release
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # gh resolves the repository from GH_REPO or a git remote, not from
+          # GITHUB_REPOSITORY; naming it here is what makes the release land in
+          # the repository the tag was pushed to.
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          tag="$TAG"
+          mapfile -t assets < <(find artifacts -type f | sort)
+          if [ "${#assets[@]}" -eq 0 ]; then
+            echo "No artifacts were built; nothing to publish." >&2
+            exit 1
+          fi
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" "${assets[@]}" --clobber
+          else
+            gh release create "$tag" "${assets[@]}" --title "rustamp $tag" --generate-notes
+          fi

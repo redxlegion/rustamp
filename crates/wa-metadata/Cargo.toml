@@ -1,6 +1,6 @@
 [package]
 name = "wa-metadata"
-description = "Tag and artwork reading for winamp-rs"
+description = "Tag and artwork reading for rustamp"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

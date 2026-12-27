@@ -1,6 +1,5 @@
 # cargo-deny policy. Run with: cargo deny check
-# The CI job for this policy is non-blocking until the dependency set stabilises
-# (see docs/project-status.md).
+# The CI job for this policy blocks the merge (see docs/project-status.md).
 
 [graph]
 all-features = false
@@ -13,12 +12,22 @@ ignore = []
 [licenses]
 version = 2
 confidence-threshold = 0.93
+# The project is private and unlicensed (see packaging/NOTICE.md), so the local
+# crates are unpublished and carry no licence to check.
+private = { ignore = true }
 allow = [
     "MIT",
     "Apache-2.0",
     "Apache-2.0 WITH LLVM-exception",
+    # assert_no_alloc is BSD-1-Clause. Dev-dependencies are not in cargo-deny's
+    # default graph, so this entry is unused until that changes.
+    "BSD-1-Clause",
     "BSD-2-Clause",
     "BSD-3-Clause",
+    # The Mozilla CDLA, used by webpki-roots.
+    "CDLA-Permissive-2.0",
+    # The bzip2 licence, used by libbz2-rs-sys. It is not an SPDX identifier.
+    "bzip2-1.0.6",
     "ISC",
     "Unicode-3.0",
     "Zlib",

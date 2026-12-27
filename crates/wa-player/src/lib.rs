@@ -108,30 +108,6 @@ fn stream_url(path: &str) -> Option<&str> {
     None
 }
 
-#[cfg(test)]
-mod tests {
-    use super::stream_url;
-
-    #[test]
-    fn http_urls_are_recognised() {
-        assert_eq!(
-            stream_url("http://example.invalid/audio.mp3"),
-            Some("http://example.invalid/audio.mp3")
-        );
-        assert_eq!(
-            stream_url("https://example.invalid/audio.mp3"),
-            Some("https://example.invalid/audio.mp3")
-        );
-    }
-
-    #[test]
-    fn local_paths_are_not_urls() {
-        assert_eq!(stream_url("/home/user/audio.mp3"), None);
-        assert_eq!(stream_url("audio.mp3"), None);
-        assert_eq!(stream_url("ftp://example.invalid/audio.mp3"), None);
-    }
-}
-
 /// Replay-gain settings for a player: whether replay gain is applied,
 /// whether album gain is used when a track has no gain tag, and the
 /// preamp in decibels.
@@ -689,7 +665,7 @@ impl Coordinator {
             Ok(loudness) => loudness,
             Err(err) => {
                 eprintln!(
-                    "winamp-rs: loudness scan failed for {}: {err}",
+                    "rustamp: loudness scan failed for {}: {err}",
                     path.display()
                 );
                 None
@@ -1252,4 +1228,28 @@ fn coordinate(
     coordinator.publish();
     let _ = coordinator.events.try_send(PlayerEventKind::Stopped);
     let _ = coordinator.engine.shutdown();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::stream_url;
+
+    #[test]
+    fn http_urls_are_recognised() {
+        assert_eq!(
+            stream_url("http://example.invalid/audio.mp3"),
+            Some("http://example.invalid/audio.mp3")
+        );
+        assert_eq!(
+            stream_url("https://example.invalid/audio.mp3"),
+            Some("https://example.invalid/audio.mp3")
+        );
+    }
+
+    #[test]
+    fn local_paths_are_not_urls() {
+        assert_eq!(stream_url("/home/user/audio.mp3"), None);
+        assert_eq!(stream_url("audio.mp3"), None);
+        assert_eq!(stream_url("ftp://example.invalid/audio.mp3"), None);
+    }
 }

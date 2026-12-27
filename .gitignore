@@ -3,3 +3,13 @@
 .DS_Store
 /dist
 *.profraw
+
+# The fuzz crate is a separate workspace, so its build output lives beside it.
+/fuzz/target/
+/fuzz/artifacts/
+/fuzz/coverage/
+
+# The fuzzers write their new inputs into fuzz/corpus/<target>/; only the
+# committed seeds are tracked.
+/fuzz/corpus/*/*
+!/fuzz/corpus/*/seed_*

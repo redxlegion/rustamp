@@ -49,8 +49,8 @@ pub struct LoadedPlugin {
 pub struct SkippedPlugin {
     /// The category of the directory the plugin was found in.
     pub category: Category,
-    /// The effective plugin id (header id, or filename stem).
-    pub id: String,
+    /// The file name of the plugin without its extension.
+    pub file_stem: String,
     /// Path to the library file.
     pub path: PathBuf,
     /// Why the plugin was skipped.
@@ -161,10 +161,13 @@ impl PluginHost {
     }
 }
 
-/// Whether a plugin id may load under `config`: everything when safe
-/// mode is off, only allowlisted ids when it is on.
-pub fn allowed(id: &str, config: &PluginsConfig) -> bool {
-    !config.safe_mode || config.allowlist.iter().any(|allowed_id| allowed_id == id)
+/// Whether a plugin may load under `config`: everything when safe mode
+/// is off, only allowlisted names when it is on.
+///
+/// The name is the plugin's file name without its extension, which the
+/// host knows before it opens the library.
+pub fn allowed(name: &str, config: &PluginsConfig) -> bool {
+    !config.safe_mode || config.allowlist.iter().any(|allowed| allowed == name)
 }
 
 #[cfg(test)]

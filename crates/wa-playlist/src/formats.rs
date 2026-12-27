@@ -4,7 +4,11 @@ use crate::error::PlaylistError;
 use crate::playlist::Playlist;
 use std::fmt::Write as _;
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
+
+/// The origin reported in errors that concern bytes rather than a file.
+const BYTES_ORIGIN: &str = "<bytes>";
 
 /// One entry while a PLS file is being parsed.
 struct PlsEntry {
@@ -14,35 +18,149 @@ struct PlsEntry {
     length_ms: Option<u64>,
 }
 
+/// A playlist file format.
+///
+/// The variants cover every format the player reads; the extensions that select them
+/// are listed in [`Format::from_extension`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Format {
+    /// The M3U format, also written by the M3U8 extension.
+    M3u,
+    /// The PLS format.
+    Pls,
+    /// The XSPF format.
+    Xspf,
+    /// The B4S format.
+    B4s,
+    /// The WPL format.
+    Wpl,
+    /// The ASX format.
+    Asx,
+}
+
+impl Format {
+    /// Returns the format the file extension `ext` selects.
+    ///
+    /// The extension is matched without its dot and without regard to case.
+    pub fn from_extension(ext: &str) -> Option<Format> {
+        match ext.to_ascii_lowercase().as_str() {
+            "m3u" | "m3u8" => Some(Format::M3u),
+            "pls" => Some(Format::Pls),
+            "xspf" => Some(Format::Xspf),
+            "b4s" => Some(Format::B4s),
+            "wpl" => Some(Format::Wpl),
+            "asx" => Some(Format::Asx),
+            _ => None,
+        }
+    }
+}
+
+/// The largest playlist file that is read from disk, in bytes.
+pub const MAX_PLAYLIST_BYTES: u64 = 32 * 1024 * 1024;
+
 /// Reads a playlist file, choosing the format from its extension.
 ///
 /// Relative entry paths are resolved against the directory holding the playlist.
+///
+/// A file larger than [`MAX_PLAYLIST_BYTES`] is refused before it is read, so
+/// a hostile playlist cannot exhaust the memory of the machine.
 ///
 /// # Errors
 ///
 /// Returns an error when the file cannot be read, uses an unsupported extension, or is
 /// malformed.
 pub fn load(path: &Path) -> Result<Playlist, PlaylistError> {
-    let bytes = fs::read(path).map_err(|source| PlaylistError::Io {
-        path: path.to_path_buf(),
-        source,
-    })?;
+    let bytes = read_playlist(path)?;
     let text = String::from_utf8(bytes).map_err(|err| PlaylistError::Malformed {
         path: path.to_path_buf(),
         reason: format!("the file is not valid UTF-8 ({err})"),
     })?;
 
-    let base = path.parent().unwrap_or_else(|| Path::new(""));
-    match extension(path).as_deref() {
-        Some("m3u" | "m3u8") => parse_m3u(&text, base, path),
-        Some("pls") => parse_pls(&text, base, path),
-        Some("xspf") => super::xml::parse_xspf(&text, base, path),
-        Some("b4s") => super::xml::parse_b4s(&text, base, path),
-        Some("wpl") => super::xml::parse_wpl(&text, base, path),
-        Some("asx") => super::xml::parse_asx(&text, base, path),
-        _ => Err(PlaylistError::UnsupportedFormat {
+    let format = Format::from_extension(extension(path).as_deref().unwrap_or_default())
+        .ok_or_else(|| PlaylistError::UnsupportedFormat {
             path: path.to_path_buf(),
-        }),
+        })?;
+
+    let base = path.parent().unwrap_or_else(|| Path::new(""));
+    parse_text(&text, format, base, path)
+}
+
+/// Reads a playlist file, refusing a file that is larger than
+/// [`MAX_PLAYLIST_BYTES`].
+fn read_playlist(path: &Path) -> Result<Vec<u8>, PlaylistError> {
+    let size = fs::metadata(path)
+        .map_err(|source| PlaylistError::Io {
+            path: path.to_path_buf(),
+            source,
+        })?
+        .len();
+    if size > MAX_PLAYLIST_BYTES {
+        return Err(PlaylistError::TooLarge {
+            path: path.to_path_buf(),
+            size,
+            limit: MAX_PLAYLIST_BYTES,
+        });
+    }
+    // The read itself is limited, so a file that grows while it is read
+    // cannot fill the memory either.
+    let mut bytes = Vec::new();
+    fs::File::open(path)
+        .map_err(|source| PlaylistError::Io {
+            path: path.to_path_buf(),
+            source,
+        })?
+        .take(MAX_PLAYLIST_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|source| PlaylistError::Io {
+            path: path.to_path_buf(),
+            source,
+        })?;
+    let read = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+    if read > MAX_PLAYLIST_BYTES {
+        return Err(PlaylistError::TooLarge {
+            path: path.to_path_buf(),
+            size: read,
+            limit: MAX_PLAYLIST_BYTES,
+        });
+    }
+    Ok(bytes)
+}
+
+/// Parses playlist content of a known format from `bytes`.
+///
+/// The content is decoded as UTF-8 and a byte-order mark is ignored. Relative entry
+/// paths are kept as they are, because bytes carry no directory to resolve them
+/// against.
+///
+/// # Errors
+///
+/// Returns an error when the bytes are not valid UTF-8 or the content is malformed.
+pub fn parse_bytes(bytes: &[u8], format: Format) -> Result<Playlist, PlaylistError> {
+    let text = std::str::from_utf8(bytes).map_err(|err| PlaylistError::Malformed {
+        path: PathBuf::from(BYTES_ORIGIN),
+        reason: format!("the content is not valid UTF-8 ({err})"),
+    })?;
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+
+    parse_text(text, format, Path::new(""), Path::new(BYTES_ORIGIN))
+}
+
+/// Parses playlist content of a known format.
+///
+/// `base` resolves relative entry paths and `origin` names the source in errors.
+fn parse_text(
+    text: &str,
+    format: Format,
+    base: &Path,
+    origin: &Path,
+) -> Result<Playlist, PlaylistError> {
+    match format {
+        Format::M3u => parse_m3u(text, base, origin),
+        Format::Pls => parse_pls(text, base, origin),
+        Format::Xspf => super::xml::parse_xspf(text, base, origin),
+        Format::B4s => super::xml::parse_b4s(text, base, origin),
+        Format::Wpl => super::xml::parse_wpl(text, base, origin),
+        Format::Asx => super::xml::parse_asx(text, base, origin),
     }
 }
 
@@ -53,10 +171,10 @@ pub fn load(path: &Path) -> Result<Playlist, PlaylistError> {
 /// Returns an error when the extension is unsupported or the file cannot be written.
 pub fn save(path: &Path, playlist: &Playlist) -> Result<(), PlaylistError> {
     let base = path.parent().unwrap_or_else(|| Path::new(""));
-    let text = match extension(path).as_deref() {
-        Some("m3u" | "m3u8") => write_m3u(playlist, base),
-        Some("pls") => write_pls(playlist, base),
-        Some("xspf") => super::xml::write_xspf(playlist, base),
+    let text = match Format::from_extension(extension(path).as_deref().unwrap_or_default()) {
+        Some(Format::M3u) => write_m3u(playlist, base),
+        Some(Format::Pls) => write_pls(playlist, base),
+        Some(Format::Xspf) => super::xml::write_xspf(playlist, base),
         _ => {
             return Err(PlaylistError::UnsupportedFormat {
                 path: path.to_path_buf(),
@@ -252,11 +370,29 @@ fn resolve(base: &Path, entry: &str) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
-    use super::{load, parse_m3u, parse_pls, save, write_m3u, write_pls};
+    use super::{MAX_PLAYLIST_BYTES, load, parse_m3u, parse_pls, save, write_m3u, write_pls};
     use crate::error::PlaylistError;
     use std::fs;
     use std::path::Path as _Path;
     use std::path::{Path, PathBuf};
+
+    #[test]
+    fn a_playlist_file_that_is_too_large_is_refused_before_it_is_read() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("huge.m3u");
+        // A sparse file: it has the size of a huge playlist without taking
+        // the disk space.
+        let file = fs::File::create(&path).expect("create the playlist");
+        file.set_len(MAX_PLAYLIST_BYTES + 1)
+            .expect("size the playlist");
+        drop(file);
+
+        let error = load(&path).expect_err("a huge playlist must be refused");
+        assert!(
+            matches!(error, PlaylistError::TooLarge { size, .. } if size == MAX_PLAYLIST_BYTES + 1),
+            "unexpected error: {error}"
+        );
+    }
 
     #[test]
     fn m3u_round_trips_titles_and_lengths() {
@@ -370,6 +506,57 @@ mod tests {
             dir.path().join("a.flac")
         );
         assert_eq!(loaded.get(0).expect("entry").title.as_deref(), Some("A"));
+    }
+
+    #[test]
+    fn an_entry_outside_the_playlist_directory_is_parsed_but_never_touched() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let base = dir.path().join("music");
+        fs::create_dir(&base).expect("create the music directory");
+        let playlist = base.join("list.m3u");
+        // The relative entry leaves the directory holding the playlist: it
+        // names a file in the parent of the temporary directory.
+        let escape = dir.path().parent().expect("parent").join("escape.txt");
+        let escape_existed = escape.exists();
+        // The absolute entry names a file outside the playlist directory as
+        // well.
+        let absolute = dir.path().join("absolute.txt");
+        fs::write(
+            &playlist,
+            format!("#EXTM3U\n../../escape.txt\n{}\n", absolute.display()),
+        )
+        .expect("write the playlist");
+
+        // The playlist loads: the entries are offered for playback.
+        let parsed = load(&playlist).expect("load");
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(
+            parsed.get(0).expect("entry").path,
+            base.join("../../escape.txt")
+        );
+        assert_eq!(parsed.get(1).expect("entry").path, absolute);
+
+        // The entries were not resolved against the filesystem: the paths
+        // still carry the `..` and the path is not the one the entry names.
+        assert!(
+            parsed
+                .get(0)
+                .expect("entry")
+                .path
+                .components()
+                .any(|component| component.as_os_str() == ".."),
+            "the entry was resolved against the filesystem"
+        );
+
+        // Nothing outside the playlist directory was opened or created: the
+        // file the relative entry names was not brought into being, and the
+        // file the absolute entry names does not exist at all.
+        assert_eq!(
+            escape.exists(),
+            escape_existed,
+            "the parser created a file outside the playlist directory"
+        );
+        assert!(!absolute.exists());
     }
 
     #[test]

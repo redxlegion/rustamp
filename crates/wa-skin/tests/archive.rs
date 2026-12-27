@@ -1,9 +1,11 @@
 #![allow(missing_docs)]
 
+use std::fs::File;
 use std::io::Cursor;
 use std::io::Write;
+use std::path::Path;
 
-use wa_skin::{Archive, MAX_ENTRY_BYTES, MAX_TOTAL_BYTES, SkinError};
+use wa_skin::{Archive, MAX_ARCHIVE_BYTES, MAX_ENTRY_BYTES, MAX_TOTAL_BYTES, SkinError, load_file};
 
 fn make_zip(entries: &[(String, Vec<u8>)]) -> Vec<u8> {
     let mut buffer = Cursor::new(Vec::new());
@@ -111,4 +113,22 @@ fn non_zip_bytes_are_an_error() {
         Archive::open(b"not a zip"),
         Err(SkinError::Zip(_))
     ));
+}
+
+#[test]
+fn a_skin_file_that_is_too_large_is_refused_before_it_is_read() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = dir.path().join("huge.wsz");
+    // A sparse file: it has the size of a huge skin without taking the disk
+    // space.
+    let file = File::create(&path).expect("create the skin file");
+    file.set_len(MAX_ARCHIVE_BYTES + 1)
+        .expect("size the skin file");
+    drop(file);
+
+    let error = load_file(Path::new(&path)).expect_err("a huge skin file must be refused");
+    assert!(
+        matches!(error, SkinError::ArchiveTooLarge { size, .. } if size == MAX_ARCHIVE_BYTES + 1),
+        "unexpected error: {error}"
+    );
 }

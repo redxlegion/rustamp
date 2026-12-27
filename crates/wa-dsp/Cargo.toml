@@ -1,6 +1,6 @@
 [package]
 name = "wa-dsp"
-description = "Audio processing for winamp-rs: graphic equalizer and analysis"
+description = "Audio processing for rustamp: graphic equalizer and analysis"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

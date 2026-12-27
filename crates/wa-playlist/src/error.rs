@@ -34,6 +34,17 @@ pub enum PlaylistError {
         reason: String,
     },
 
+    /// The playlist file is larger than the safety limit.
+    #[error("{path} is {size} bytes (limit {limit} bytes)")]
+    TooLarge {
+        /// Path that could not be parsed.
+        path: PathBuf,
+        /// Size of the playlist file.
+        size: u64,
+        /// Maximum allowed file size.
+        limit: u64,
+    },
+
     /// An index was outside the playlist.
     #[error("playlist index {index} is out of range (length {length})")]
     IndexOutOfRange {

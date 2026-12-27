@@ -30,6 +30,21 @@ pub fn draw_button(canvas: &mut impl Canvas, rect: Rect, label: &str, active: bo
     draw_centred_text(canvas, rect, label, skin.button_text);
 }
 
+/// Draws a one-pixel frame just outside `rect`.
+pub fn draw_focus_ring(canvas: &mut impl Canvas, rect: Rect, color: Color) {
+    let outer = Rect::new(rect.x - 1, rect.y - 1, rect.width + 2, rect.height + 2);
+    canvas.fill_rect(Rect::new(outer.x, outer.y, outer.width, 1), color);
+    canvas.fill_rect(
+        Rect::new(outer.x, outer.bottom() - 1, outer.width, 1),
+        color,
+    );
+    canvas.fill_rect(Rect::new(outer.x, outer.y, 1, outer.height), color);
+    canvas.fill_rect(
+        Rect::new(outer.right() - 1, outer.y, 1, outer.height),
+        color,
+    );
+}
+
 /// Draws a vertical slider with its knob at `fraction`, `1.0` at the top.
 pub fn draw_vertical_slider(canvas: &mut impl Canvas, rect: Rect, fraction: f32, skin: &Skin) {
     canvas.fill_rect(rect, skin.slider_track);

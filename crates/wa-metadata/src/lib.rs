@@ -16,9 +16,12 @@ use lofty::picture::PictureType;
 use lofty::tag::{ItemKey, ItemValue, Tag};
 use std::collections::BTreeMap;
 use std::fs::File;
-use std::io::BufReader;
+use std::io::{BufReader, Cursor, Read, Seek};
 use std::path::{Path, PathBuf};
 use thiserror::Error;
+
+/// The path reported in errors that concern bytes rather than a file.
+const BYTES_PATH: &str = "<bytes>";
 
 /// Failure to read metadata from a file.
 #[derive(Debug, Error)]
@@ -173,7 +176,26 @@ pub fn read(path: &Path) -> Result<FileMetadata, MetadataError> {
         source,
     })?;
 
-    let tagged = lofty::probe::Probe::new(BufReader::new(file))
+    read_from(BufReader::new(file), path)
+}
+
+/// Reads tags, artwork and audio properties from `bytes` in one pass.
+///
+/// The container is detected from the content, so the bytes need no file name.
+///
+/// # Errors
+///
+/// Returns an error when the bytes carry no readable metadata.
+pub fn read_bytes(bytes: &[u8]) -> Result<FileMetadata, MetadataError> {
+    read_from(BufReader::new(Cursor::new(bytes)), Path::new(BYTES_PATH))
+}
+
+/// Probes a reader and extracts everything the metadata layer reports.
+///
+/// `path` names the source in errors; it is the file path for `read` and
+/// [`BYTES_PATH`] for [`read_bytes`].
+fn read_from<R: Read + Seek>(reader: R, path: &Path) -> Result<FileMetadata, MetadataError> {
+    let tagged = lofty::probe::Probe::new(reader)
         .guess_file_type()
         .map_err(|err| MetadataError::Parse {
             path: path.to_path_buf(),
@@ -545,8 +567,15 @@ fn sniff_mime(data: &[u8]) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::{ReplayGain, Tags, extract_tags, sniff_mime};
+    use super::{MetadataError, ReplayGain, Tags, extract_tags, read, read_bytes, sniff_mime};
     use lofty::tag::{ItemKey, Tag, TagType};
+    use std::path::{Path, PathBuf};
+
+    fn fixture(name: &str) -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/audio")
+            .join(name)
+    }
 
     fn tag_with(items: &[(ItemKey, &str)]) -> Tag {
         let mut tag = Tag::new(TagType::Id3v2);
@@ -624,5 +653,25 @@ mod tests {
             ..Tags::default()
         };
         assert!(!tags.is_empty());
+    }
+
+    #[test]
+    fn read_bytes_returns_the_same_tags_as_reading_the_file() {
+        let path = fixture("tagged_44100_stereo.wav");
+        let bytes = std::fs::read(&path).expect("read fixture");
+
+        let from_bytes = read_bytes(&bytes).expect("read bytes");
+        let from_file = read(&path).expect("read file");
+
+        assert_eq!(from_bytes.tags.title, from_file.tags.title);
+        assert_eq!(from_bytes.tags.title.as_deref(), Some("Blue Skies"));
+        assert_eq!(from_bytes.properties.sample_rate, Some(44_100));
+    }
+
+    #[test]
+    fn read_bytes_rejects_bytes_that_carry_no_metadata() {
+        let err = read_bytes(b"this is not audio, just a line of text").expect_err("must fail");
+
+        assert!(matches!(err, MetadataError::Parse { .. }), "{err}");
     }
 }

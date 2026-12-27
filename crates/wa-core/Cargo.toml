@@ -1,6 +1,6 @@
 [package]
 name = "wa-core"
-description = "Core types shared across the winamp-rs workspace"
+description = "Core types shared across the rustamp workspace"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

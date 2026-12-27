@@ -6,14 +6,14 @@ use std::fmt;
 use tracing_subscriber::EnvFilter;
 
 /// Environment variable that overrides the configured log level.
-pub const ENV_LOG: &str = "WINAMP_RS_LOG";
+pub const ENV_LOG: &str = "RUSTAMP_LOG";
 
 /// Where the effective log directive came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LogOrigin {
     /// The `--log-level` command-line flag.
     Flag,
-    /// The `WINAMP_RS_LOG` environment variable.
+    /// The `RUSTAMP_LOG` environment variable.
     Environment,
     /// The `logging.level` configuration value.
     Config,
@@ -31,7 +31,7 @@ impl fmt::Display for LogOrigin {
 
 /// Installs the global tracing subscriber.
 ///
-/// Precedence: explicit `--log-level`, then `WINAMP_RS_LOG`, then the configured level.
+/// Precedence: explicit `--log-level`, then `RUSTAMP_LOG`, then the configured level.
 /// Logs go to stderr so command output on stdout stays machine-readable.
 pub fn init(level_override: Option<&str>, config_level: &str, json: bool) -> anyhow::Result<()> {
     let (directive, origin) =
@@ -123,7 +123,7 @@ mod tests {
         assert_eq!(LogOrigin::Flag.to_string(), "the --log-level flag");
         assert_eq!(
             LogOrigin::Environment.to_string(),
-            "the WINAMP_RS_LOG environment variable"
+            "the RUSTAMP_LOG environment variable"
         );
         assert_eq!(
             LogOrigin::Config.to_string(),

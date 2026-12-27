@@ -21,15 +21,15 @@ mod skin;
 mod viscolor;
 
 pub use archive::{Archive, MAX_ENTRIES, MAX_ENTRY_BYTES, MAX_TOTAL_BYTES};
-pub use bitmap::{Bitmap, Pixel};
-pub use classic::{ClassicSkin, assemble_classic};
+pub use bitmap::{Bitmap, MAX_SKIN_PIXELS, Pixel};
+pub use classic::{ClassicSkin, assemble_classic, assemble_classic_bounded};
 pub use error::SkinError;
 pub use fonts::{FontKind, SpriteFont, glyph_grid};
 pub use layout::{
     MAIN_WINDOW_HEIGHT, MAIN_WINDOW_SIZE, MAIN_WINDOW_WIDTH, TITLEBAR_HEIGHT, mask_shape,
     transparency_key_pixels,
 };
-pub use modern::{ModernSkin, assemble_modern};
+pub use modern::{ModernSkin, assemble_modern, assemble_modern_bounded};
 pub use pedit::Pedit;
-pub use skin::{Skin, SkinDefect, embedded_default, load, load_file};
+pub use skin::{MAX_ARCHIVE_BYTES, Skin, SkinDefect, embedded_default, load, load_file};
 pub use viscolor::VisColor;

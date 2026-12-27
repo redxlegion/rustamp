@@ -1,6 +1,6 @@
 [package]
 name = "wa-plugin-api"
-description = "Versioned C ABI for winamp-rs plugins: input, output, DSP, vis and general tables"
+description = "Versioned C ABI for rustamp plugins: input, output, DSP, vis and general tables"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

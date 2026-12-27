@@ -3,7 +3,10 @@
 use std::io::Cursor;
 use std::io::Write;
 
-use wa_skin::{Archive, Pedit, Pixel, Skin, VisColor, assemble_classic, load};
+use wa_skin::{
+    Archive, Pedit, Pixel, Skin, SkinError, VisColor, assemble_classic, assemble_classic_bounded,
+    load,
+};
 
 fn make_zip(entries: &[(String, Vec<u8>)]) -> Vec<u8> {
     let mut buffer = Cursor::new(Vec::new());
@@ -58,6 +61,32 @@ fn bmp24(width: u32, height: u32, pixel: impl Fn(u32, u32) -> (u8, u8, u8)) -> V
     out.extend_from_slice(&0u32.to_le_bytes());
     out.extend_from_slice(&data);
     out
+}
+
+#[test]
+fn a_classic_skin_whose_sprites_exceed_the_pixel_budget_is_rejected() {
+    let sprite = bmp24(4, 4, |_x, _y| (10, 20, 30));
+    let entries: Vec<(&str, Vec<u8>)> = vec![("main.bmp", sprite.clone()), ("other.bmp", sprite)];
+    let bytes = make_zip(&named(entries));
+    let archive = Archive::open(&bytes).unwrap();
+
+    // The first sprite (16 pixels) fits into a budget of 20 pixels, the
+    // second one does not.
+    let error = assemble_classic_bounded(&archive, 20).expect_err("the skin must be rejected");
+    assert!(
+        matches!(
+            error,
+            SkinError::TooManyPixels {
+                pixels: 16,
+                limit: 20
+            }
+        ),
+        "unexpected error: {error}"
+    );
+
+    // With a budget that holds both sprites, the skin loads.
+    let skin = assemble_classic_bounded(&archive, 64).expect("the skin loads");
+    assert_eq!(skin.sprites().count(), 2);
 }
 
 #[test]

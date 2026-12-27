@@ -62,7 +62,11 @@ fn gated_mean(energies: &[f64], gate: f64) -> Option<f64> {
             count += 1;
         }
     }
-    (count > 0).then(|| sum / count as f64)
+    if count > 0 {
+        Some(sum / count as f64)
+    } else {
+        None
+    }
 }
 
 /// BS.1770 channel weights by channel count, in the usual layout order

@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 
 use roxmltree::Document;
 
+use crate::bitmap::{MAX_DIMENSION, MAX_SKIN_PIXELS, PixelBudget};
 use crate::{Archive, Bitmap, Pixel, SkinDefect, SkinError};
 
 /// A modern skin: one decoded background plus any static `<Image>` elements,
@@ -61,6 +62,27 @@ impl ModernSkin {
 /// XML, [`SkinError::Unsupported`] for a missing window or no usable
 /// background.
 pub fn assemble_modern(archive: &Archive) -> Result<ModernSkin, SkinError> {
+    assemble_modern_bounded(archive, MAX_SKIN_PIXELS)
+}
+
+/// Assembles a modern skin with a budget of at most `max_pixels` decoded
+/// pixels.
+///
+/// The images of a skin are kept in memory as decoded pixels for as long as
+/// the skin is loaded, so they are budgeted: an image that does not fit into
+/// the budget is refused, and a skin whose images together need more than
+/// the budget is rejected.
+///
+/// # Errors
+///
+/// [`SkinError::Xml`] for an unreadable or malformed `skin.xml` or window
+/// XML, [`SkinError::Unsupported`] for a missing window or no usable
+/// background, [`SkinError::TooManyPixels`] when the images need more
+/// pixels than the budget allows.
+pub fn assemble_modern_bounded(
+    archive: &Archive,
+    max_pixels: u64,
+) -> Result<ModernSkin, SkinError> {
     let mut defects = Vec::new();
     let mut scripts_ignored = false;
     let mut script_source: Option<String> = None;
@@ -112,15 +134,16 @@ pub fn assemble_modern(archive: &Archive) -> Result<ModernSkin, SkinError> {
     );
 
     let mut background = None;
+    let mut budget = PixelBudget::new(max_pixels);
     if let Some(path) = background_path
-        && let Some((_, bitmap)) = load_image(archive, &path, &mut defects)
+        && let Some((_, bitmap)) = load_image(archive, &path, &mut defects, &mut budget)?
     {
         background = Some(bitmap);
     }
 
     let mut images = BTreeMap::new();
     for path in image_paths {
-        if let Some((resolved, bitmap)) = load_image(archive, &path, &mut defects) {
+        if let Some((resolved, bitmap)) = load_image(archive, &path, &mut defects, &mut budget)? {
             images.insert(resolved, bitmap);
         }
     }
@@ -228,61 +251,49 @@ fn scan_window_xml(
 /// Load one image from the archive: resolve, decode, and record defects.
 ///
 /// Returns the normalized path (lowercase) and the decoded bitmap on
-/// success, `None` otherwise.
+/// success, `None` otherwise. An image that needs more pixels than the
+/// budget allows is not a defect but a refusal: the whole skin is rejected.
 fn load_image(
     archive: &Archive,
     path: &str,
     defects: &mut Vec<SkinDefect>,
-) -> Option<(String, Bitmap)> {
+    budget: &mut PixelBudget,
+) -> Result<Option<(String, Bitmap)>, SkinError> {
     let Some(resolved) = resolve_path(path) else {
         defects.push(SkinDefect::new(path, "image path is not allowed"));
-        return None;
+        return Ok(None);
     };
     let Some(bytes) = archive.get(&resolved) else {
         defects.push(SkinDefect::new(path, "image is missing from the archive"));
-        return None;
+        return Ok(None);
     };
-    match decode_image(bytes) {
-        Ok(bitmap) => Some((resolved.to_ascii_lowercase(), bitmap)),
+    match decode_image(bytes, budget) {
+        Ok(bitmap) => Ok(Some((resolved.to_ascii_lowercase(), bitmap))),
+        Err(error @ SkinError::TooManyPixels { .. }) => Err(error),
         Err(error) => {
             defects.push(SkinDefect::new(
                 path,
                 format!("image could not be decoded: {error}"),
             ));
-            None
+            Ok(None)
         }
     }
 }
-
-/// Resolve a skin-relative path against the archive.
-///
-/// Rejects absolute paths and any `..` component; normalizes backslashes,
-/// empty segments, and `.` segments. Returns `None` for an unusable path.
-fn resolve_path(path: &str) -> Option<String> {
-    let normalized = path.replace('\\', "/");
-    if normalized.starts_with('/') {
-        return None;
-    }
-    let mut components = Vec::new();
-    for component in normalized.split('/') {
-        match component {
-            "" | "." => {}
-            ".." => return None,
-            _ => components.push(component),
-        }
-    }
-    if components.is_empty() {
-        return None;
-    }
-    Some(components.join("/"))
-}
-
 /// Decode an image by magic bytes: BMP or PNG.
-fn decode_image(bytes: &[u8]) -> Result<Bitmap, SkinError> {
+///
+/// The image is measured against `budget` before its pixels are allocated
+/// and charged against it once it has been decoded.
+fn decode_image(bytes: &[u8], budget: &mut PixelBudget) -> Result<Bitmap, SkinError> {
     if bytes.starts_with(b"BM") {
-        Bitmap::decode_bmp(bytes)
+        let pixels = Bitmap::bmp_pixel_count(bytes)?;
+        if !budget.allows(pixels) {
+            return Err(budget.too_many(pixels));
+        }
+        let bitmap = Bitmap::decode_bmp(bytes)?;
+        budget.charge(pixels);
+        Ok(bitmap)
     } else if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-        decode_png(bytes)
+        decode_png(bytes, budget)
     } else {
         Err(SkinError::Bmp(
             "unrecognized image format (expected BMP or PNG)".to_string(),
@@ -292,13 +303,28 @@ fn decode_image(bytes: &[u8]) -> Result<Bitmap, SkinError> {
 
 /// Decode a PNG using the `png` crate with the `EXPAND` transformation, so
 /// only 8-bit RGB or RGBA pixels reach the bitmap.
-fn decode_png(bytes: &[u8]) -> Result<Bitmap, SkinError> {
+fn decode_png(bytes: &[u8], budget: &mut PixelBudget) -> Result<Bitmap, SkinError> {
     let cursor = std::io::Cursor::new(bytes);
     let mut decoder = png::Decoder::new(cursor);
     decoder.set_transformations(png::Transformations::EXPAND);
     let mut reader = decoder
         .read_info()
         .map_err(|error| SkinError::Bmp(format!("PNG: {error}")))?;
+    // The dimensions come from the file. They are checked before the pixel
+    // buffer is allocated, so a header that announces a huge image cannot
+    // make the process ask for gigabytes of memory.
+    let (width, height) = (reader.info().width, reader.info().height);
+    if width > MAX_DIMENSION || height > MAX_DIMENSION {
+        return Err(SkinError::Bmp(format!(
+            "PNG: dimension {width}x{height} exceeds {MAX_DIMENSION}x{MAX_DIMENSION}"
+        )));
+    }
+    // The image is measured against the budget before the pixel buffer is
+    // allocated.
+    let pixels = u64::from(width) * u64::from(height);
+    if !budget.allows(pixels) {
+        return Err(budget.too_many(pixels));
+    }
     let size = reader
         .output_buffer_size()
         .ok_or_else(|| SkinError::Bmp("PNG: unsupported output format".to_string()))?;
@@ -306,6 +332,7 @@ fn decode_png(bytes: &[u8]) -> Result<Bitmap, SkinError> {
     let info = reader
         .next_frame(&mut buffer)
         .map_err(|error| SkinError::Bmp(format!("PNG: {error}")))?;
+    budget.charge(pixels);
     let mut pixels = Vec::new();
     let raw = &buffer[..info.buffer_size()];
     match info.color_type {
@@ -336,4 +363,27 @@ fn decode_png(bytes: &[u8]) -> Result<Bitmap, SkinError> {
         }
     }
     Bitmap::new(info.width, info.height, pixels)
+}
+
+/// Resolve a skin-relative path against the archive.
+///
+/// Rejects absolute paths and any `..` component; normalizes backslashes,
+/// empty segments, and `.` segments. Returns `None` for an unusable path.
+fn resolve_path(path: &str) -> Option<String> {
+    let normalized = path.replace('\\', "/");
+    if normalized.starts_with('/') {
+        return None;
+    }
+    let mut components = Vec::new();
+    for component in normalized.split('/') {
+        match component {
+            "" | "." => {}
+            ".." => return None,
+            _ => components.push(component),
+        }
+    }
+    if components.is_empty() {
+        return None;
+    }
+    Some(components.join("/"))
 }
