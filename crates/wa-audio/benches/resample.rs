@@ -3,7 +3,14 @@
 //! The benchmark runs the resampler stage at 44 100 Hz to 48 000 Hz — the
 //! conversion a 44.1 kHz stream needs on a 48 kHz device — over one chunk of
 //! interleaved stereo audio.
+//!
+//! The resampler carries state between chunks, so the state is reset before
+//! every chunk and the measurement covers the reset with it. The reset is
+//! cheap: on the machine the numbers below were taken on, it costs about
+//! 280 ns against the roughly 20 µs of a chunk, which is about 1.4 % of the
+//! reported figure.
 
+#![forbid(unsafe_code)]
 // The criterion macros generate an undocumented entry point, which the
 // workspace lint would otherwise report.
 #![allow(missing_docs)]

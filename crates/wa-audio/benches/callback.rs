@@ -6,8 +6,16 @@
 //! The ring is filled by the decode thread in the real engine. The benchmark
 //! imitates that with an untimed refill before every measured group of pops,
 //! so the measurement covers the pop alone. The pops of a group are timed
-//! together, which keeps the clock overhead a small fraction of the result.
+//! together, which keeps the clock overhead below half a per cent of the
+//! result.
+//!
+//! The ring of a group is a megabyte, so a pop reads samples that the refill
+//! wrote a moment ago: the copy comes out of the cache hierarchy rather than
+//! out of the store buffer, which is what a real callback sees.
 
+#![forbid(unsafe_code)]
+// The criterion macros generate an undocumented entry point, which the
+// workspace lint would otherwise report.
 #![allow(missing_docs)]
 
 use std::time::{Duration, Instant};
@@ -19,7 +27,10 @@ use wa_audio::audio_ring;
 const POP_SAMPLES: usize = 1_024;
 
 /// The number of pops that are timed together.
-const POPS_PER_GROUP: usize = 16;
+///
+/// The group is large enough that the two clock calls around it stay below
+/// half a per cent of the measured time.
+const POPS_PER_GROUP: usize = 256;
 
 /// The deterministic content the ring is filled with.
 fn samples(count: usize) -> Vec<f32> {
@@ -59,7 +70,11 @@ fn callback(c: &mut Criterion) {
 
                 let start = Instant::now();
                 for _ in 0..pops {
-                    black_box(consumer.pop(&mut out));
+                    let popped = consumer.pop(&mut out);
+                    assert_eq!(popped, POP_SAMPLES, "the pop must move one device period");
+                    // The samples are never read, so the buffer is handed to an
+                    // opaque consumer: without that the copy could be elided.
+                    black_box(&mut out);
                 }
                 total += start.elapsed();
                 measured += count;
