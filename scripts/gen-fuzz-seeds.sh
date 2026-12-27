@@ -101,17 +101,17 @@ playlist_seed() {
     selector=$1
     name=$2
     shift 2
-    printf '%b' "$selector" > "$corpus/playlist/seed_playlist_$name"
+    printf "$selector" > "$corpus/playlist/seed_playlist_$name"
     cat >> "$corpus/playlist/seed_playlist_$name"
 }
 
-playlist_seed '\x00' m3u <<'EOF'
+playlist_seed '\000' m3u <<'EOF'
 #EXTM3U
 #EXTINF:123,Title
 ../outside/track.mp3
 EOF
 
-playlist_seed '\x01' pls <<'EOF'
+playlist_seed '\001' pls <<'EOF'
 [playlist]
 File1=../outside/track.mp3
 Title1=Title
@@ -120,7 +120,7 @@ NumberOfEntries=1
 Version=2
 EOF
 
-playlist_seed '\x02' xspf <<'EOF'
+playlist_seed '\002' xspf <<'EOF'
 <?xml version="1.0" encoding="UTF-8"?>
 <playlist version="1" xmlns="http://xspf.org/ns/0/">
   <trackList>
@@ -133,7 +133,7 @@ playlist_seed '\x02' xspf <<'EOF'
 </playlist>
 EOF
 
-playlist_seed '\x03' b4s <<'EOF'
+playlist_seed '\003' b4s <<'EOF'
 <?xml version="1.0" encoding="UTF-8"?>
 <WinampXML>
   <playlist num_entries="1" label="Playlist">
@@ -142,7 +142,7 @@ playlist_seed '\x03' b4s <<'EOF'
 </WinampXML>
 EOF
 
-playlist_seed '\x04' wpl <<'EOF'
+playlist_seed '\004' wpl <<'EOF'
 <?xml version="1.0" encoding="UTF-8"?>
 <smil>
   <body>
@@ -153,7 +153,7 @@ playlist_seed '\x04' wpl <<'EOF'
 </smil>
 EOF
 
-playlist_seed '\x05' asx <<'EOF'
+playlist_seed '\005' asx <<'EOF'
 <asx version="3.0">
   <entry>
     <ref href="../outside/track.mp3" />

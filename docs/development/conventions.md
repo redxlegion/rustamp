@@ -103,6 +103,12 @@ fuzzer's own new inputs are ignored by git. The CI job runs each target for
 adds is `libfuzzer-sys`, the libFuzzer binding; it carries the NCSA licence
 alongside MIT/Apache-2.0, and `fuzz/deny.toml` is the policy that covers it.
 
+The fuzz build turns the integer overflow checks off for one dependency only:
+symphonia 0.6.1 overflows the block-alignment product in its RIFF `fmt ` chunk
+reader (pdeljanov/Symphonia#657), which panics on a malformed header. The
+checks stay on for every crate under test. Remove the per-package override in
+`fuzz/Cargo.toml` once symphonia ships the fix.
+
 `assert_no_alloc` is a dev-dependency of `wa-audio` and `wa-output-cpal`. It installs a
 global allocator that aborts the process on any allocation made while an assertion is
 active, so the real-time path is proved allocation-free over the shipped code: the

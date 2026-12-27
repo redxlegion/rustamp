@@ -35,6 +35,13 @@ jobs:
         run: cargo check --workspace --all-targets --locked
       - name: Test
         run: cargo test --workspace --locked
+      # The fuzz crate is a separate workspace that the root manifest excludes,
+      # so the steps above never see it. It needs a nightly compiler only to
+      # build, not to lint, so the stable toolchain lints it here.
+      - name: Format (fuzz crate)
+        run: cargo fmt --manifest-path fuzz/Cargo.toml --all -- --check
+      - name: Clippy (fuzz crate)
+        run: cargo clippy --manifest-path fuzz/Cargo.toml --all-targets --locked -- -D warnings
 
   msrv:
     name: MSRV (1.89)
@@ -62,6 +69,9 @@ jobs:
           tool: cargo-deny
       # --locked is a top-level cargo-deny flag; it goes before the subcommand.
       - run: cargo deny --locked check
+      # The fuzz crate is a separate workspace with its own lock file and its
+      # own policy, so the root check does not cover it.
+      - run: cargo deny --manifest-path fuzz/Cargo.toml --locked check
 
   bench:
     name: Benchmarks
