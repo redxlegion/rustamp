@@ -311,7 +311,10 @@ jobs:
         with:
           # rustc-dev is what cargo-fuzz links against to build the fuzzer
           # shim; without it the build fails with "can't find crate for `core`".
+          # cargo-fuzz builds for the musl target on Linux, so that target
+          # must be installed as well.
           components: llvm-tools-preview, rustc-dev
+          targets: x86_64-unknown-linux-musl
       - uses: Swatinem/rust-cache@v2
       # The fuzz crate takes path dependencies on the workspace crates, so the
       # headers are installed for the case where the dependency set reaches

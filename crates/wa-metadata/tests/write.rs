@@ -285,7 +285,11 @@ fn restore_write_access(path: &Path) {
 }
 
 /// Makes `path` writable again.
+///
+/// On Windows there is no `PermissionsExt`, so clearing the read-only
+/// attribute is the only way to make the file writable again.
 #[cfg(not(unix))]
+#[allow(clippy::permissions_set_readonly_false)]
 fn restore_write_access(path: &Path) {
     let mut permissions = fs::metadata(path).expect("metadata").permissions();
     permissions.set_readonly(false);
