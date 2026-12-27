@@ -4,6 +4,7 @@ use crate::error::PlaylistError;
 use crate::playlist::Playlist;
 use std::fmt::Write as _;
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 /// The origin reported in errors that concern bytes rather than a file.
@@ -100,11 +101,20 @@ fn read_playlist(path: &Path) -> Result<Vec<u8>, PlaylistError> {
             limit: MAX_PLAYLIST_BYTES,
         });
     }
-    let bytes = fs::read(path).map_err(|source| PlaylistError::Io {
-        path: path.to_path_buf(),
-        source,
-    })?;
-    // The file may have grown between the check and the read.
+    // The read itself is limited, so a file that grows while it is read
+    // cannot fill the memory either.
+    let mut bytes = Vec::new();
+    fs::File::open(path)
+        .map_err(|source| PlaylistError::Io {
+            path: path.to_path_buf(),
+            source,
+        })?
+        .take(MAX_PLAYLIST_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|source| PlaylistError::Io {
+            path: path.to_path_buf(),
+            source,
+        })?;
     let read = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
     if read > MAX_PLAYLIST_BYTES {
         return Err(PlaylistError::TooLarge {

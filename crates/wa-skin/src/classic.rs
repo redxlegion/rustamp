@@ -7,6 +7,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use crate::bitmap::{MAX_SKIN_PIXELS, PixelBudget};
 use crate::fonts::{FontKind, SpriteFont, extract_font};
 use crate::{Archive, Bitmap, Pedit, SkinDefect, SkinError, VisColor};
 
@@ -79,33 +80,68 @@ impl ClassicSkin {
 /// window mask; decoding failures become defects and the entry is skipped.
 /// `pledit.txt` and `viscolor.txt` are parsed when present.
 pub fn assemble_classic(archive: &Archive) -> Result<ClassicSkin, SkinError> {
+    assemble_classic_bounded(archive, MAX_SKIN_PIXELS)
+}
+
+/// Assembles a classic skin with a budget of at most `max_pixels` decoded
+/// pixels.
+///
+/// The sprites of a skin are kept in memory as decoded pixels for as long
+/// as the skin is loaded, so they are budgeted: a sprite that does not fit
+/// into the budget is refused, and a skin whose sprites together need more
+/// than the budget is rejected.
+///
+/// # Errors
+///
+/// [`SkinError::Unsupported`] when the skin has no usable sprite,
+/// [`SkinError::TooManyPixels`] when the sprites need more pixels than the
+/// budget allows.
+pub fn assemble_classic_bounded(
+    archive: &Archive,
+    max_pixels: u64,
+) -> Result<ClassicSkin, SkinError> {
     let mut sprites = BTreeMap::new();
     let mut masks = BTreeMap::new();
     let mut defects = Vec::new();
+    let mut budget = PixelBudget::new(max_pixels);
     for name in archive.names() {
         let Some(bytes) = archive.get(name) else {
             continue;
         };
         let lower = name.to_ascii_lowercase();
-        if let Some(stem) = lower.strip_suffix(".bmpskn") {
-            match Bitmap::decode_bmp(bytes) {
-                Ok(bitmap) => {
-                    masks.insert(stem.to_string(), bitmap);
-                }
-                Err(error) => defects.push(SkinDefect::new(name, error.to_string())),
-            }
-        } else if Path::new(&lower)
+        let is_mask = lower.strip_suffix(".bmpskn").is_some();
+        let is_sprite = Path::new(&lower)
             .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("bmp"))
-        {
-            match Bitmap::decode_bmp(bytes) {
-                Ok(bitmap) => {
-                    sprites.insert(lower, bitmap);
-                }
-                Err(error) => defects.push(SkinDefect::new(name, error.to_string())),
-            }
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("bmp"));
+        if !is_mask && !is_sprite {
+            // Other entries (pledit.txt, viscolor.txt, ...) are handled below.
+            continue;
         }
-        // Other entries (pledit.txt, viscolor.txt, ...) are handled below.
+        // The sprite is measured against the budget before its pixels are
+        // allocated and charged against it once it has been decoded: a skin
+        // of large sprites must not fill the memory of the machine.
+        let pixels = Bitmap::bmp_pixel_count(bytes).ok();
+        if let Some(pixels) = pixels
+            && !budget.allows(pixels)
+        {
+            return Err(budget.too_many(pixels));
+        }
+        let bitmap = match Bitmap::decode_bmp(bytes) {
+            Ok(bitmap) => bitmap,
+            Err(error) => {
+                defects.push(SkinDefect::new(name, error.to_string()));
+                continue;
+            }
+        };
+        if let Some(pixels) = pixels {
+            budget.charge(pixels);
+        }
+        if is_mask {
+            let stem = lower.strip_suffix(".bmpskn").unwrap_or_default();
+            masks.insert(stem.to_string(), bitmap);
+        } else {
+            sprites.insert(lower, bitmap);
+        }
     }
     let pedit = archive
         .get("pledit.txt")

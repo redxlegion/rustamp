@@ -180,8 +180,14 @@ pub struct PluginsConfig {
     /// so a plugin that is not listed never runs its code.
     pub allowlist: Vec<String>,
     /// Id of the preferred output plugin; `None` selects the built-in output.
+    ///
+    /// This is the id the plugin declares in its header, not the file name
+    /// the allowlist uses.
     pub output: Option<String>,
     /// Per-plugin settings, keyed by plugin id, seeded into host services.
+    ///
+    /// The key is the id the plugin declares in its header, not the file
+    /// name the allowlist uses.
     pub settings: BTreeMap<String, BTreeMap<String, String>>,
 }
 

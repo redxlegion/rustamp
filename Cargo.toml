@@ -68,7 +68,11 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 directories = "6.0"
 clap = { version = "4.6", features = ["derive"] }
 libloading = "0.8"
-reqwest = { version = "0.12", features = ["blocking", "rustls-tls"] }
+# The default TLS backend is native-tls, the platform's own TLS stack: on
+# macOS it verifies against the Keychain, on Linux against the system CA
+# bundle. Naming "rustls-tls" as well would only add a second, unused TLS
+# stack to the binary.
+reqwest = { version = "0.12", features = ["blocking"] }
 
 # Audio (Milestone 2) — see ADRs 0004, 0005, 0012
 # Default features cover WAV/FLAC/OGG/Vorbis/PCM/ADPCM/MKV plus SIMD and metadata readers;

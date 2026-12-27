@@ -139,7 +139,7 @@ Symphonia 0.6.1 capability set was verified against its published support matrix
 
 | Feature | Source | Evidence | Rust equivalent | Milestone |
 |---|---|---|---|---|
-| HTTP streaming playback (Icecast/Shoutcast style) | Exists | `Src/replicant/jnetlib`, `Src/Winamp/Http.cpp` | `wa-net` (blocking reqwest + rustls) feeding `wa-codec` over a `MediaSource` | M7 ✅ |
+| HTTP streaming playback (Icecast/Shoutcast style) | Exists | `Src/replicant/jnetlib`, `Src/Winamp/Http.cpp` | `wa-net` (blocking reqwest + native-tls) feeding `wa-codec` over a `MediaSource` | M7 ✅ |
 | Playlist URLs / remote playlists | Exists | `Src/Winamp/jnetcom.cpp`, `HTTPRetrieveFile.cpp` | `wa-net` + `wa-playlist` URL entries | Deferred (M8) |
 | UPnP discovery | Exists | `Src/replicant/ssdp` | deferred | M8 |
 | Account login, online services, ads, feeds, update checks | Exists | `Src/auth`, `ml_online`, `ml_wire`, `ml_fanzone`, `ml_hotmixradio`, `ml_nft`, `AdData.cpp`, `updateService.cpp` | **Non-goal** (no service backend; privacy-positive default) | — |

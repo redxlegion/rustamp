@@ -38,7 +38,10 @@ pub const READ_TIMEOUT: Duration = Duration::from_secs(15);
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The number of redirects the client follows.
-const MAX_REDIRECTS: usize = 10;
+///
+/// A media URL that needs more than a handful of redirects is broken; the
+/// bound is also what keeps a redirect loop from running forever.
+pub const MAX_REDIRECTS: usize = 5;
 
 /// The first reconnect delay; every further attempt doubles it.
 const BASE_BACKOFF: Duration = Duration::from_millis(100);
@@ -345,18 +348,26 @@ fn build_client(read_timeout: Duration) -> Result<Client, HttpError> {
 
 /// The redirect policy of the client.
 ///
-/// Up to [`MAX_REDIRECTS`] redirects are followed, but a redirect from
-/// `https` to `http` is refused: it would take the stream off TLS.
+/// Up to [`MAX_REDIRECTS`] redirects are followed, a redirect to a scheme
+/// the client does not speak is refused, and a redirect from `https` to
+/// `http` is refused: it would take the stream off TLS.
 fn redirect_policy() -> reqwest::redirect::Policy {
     reqwest::redirect::Policy::custom(|attempt| {
         if attempt.previous().len() > MAX_REDIRECTS {
             attempt.error("too many redirects")
+        } else if !speaks_http(attempt.url()) {
+            attempt.error("refusing to follow a redirect to another scheme")
         } else if downgrades_to_plain_http(attempt.previous(), attempt.url()) {
             attempt.error("refusing to follow a redirect from https to http")
         } else {
             attempt.follow()
         }
     })
+}
+
+/// Whether the client speaks the scheme of `url`.
+fn speaks_http(url: &reqwest::Url) -> bool {
+    matches!(url.scheme(), "http" | "https")
 }
 
 /// Whether a redirect from the previous URLs to `next` leaves TLS.

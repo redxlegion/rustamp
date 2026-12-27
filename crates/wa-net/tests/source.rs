@@ -20,7 +20,9 @@ use symphonia::core::formats::{FormatOptions, TrackType};
 use symphonia::core::io::{MediaSourceStream, MediaSourceStreamOptions};
 use symphonia::core::meta::MetadataOptions;
 use symphonia::default::get_probe;
-use wa_net::{CHUNK_BYTES, HttpError, HttpSource, MAX_RECONNECT_ATTEMPTS, StreamKind, probe};
+use wa_net::{
+    CHUNK_BYTES, HttpError, HttpSource, MAX_RECONNECT_ATTEMPTS, MAX_REDIRECTS, StreamKind, probe,
+};
 
 /// How the test server answers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -345,6 +347,85 @@ fn serve_endless(mut stream: TcpStream, drop_after: u64, requests: &Arc<AtomicU3
     drop(stream);
 }
 
+/// A server that answers every request with a redirect.
+///
+/// With no location the server redirects to a new path every time, so a
+/// chain never repeats itself.
+struct RedirectServer {
+    url: String,
+    requests: Arc<AtomicU32>,
+    handle: Option<JoinHandle<()>>,
+}
+
+impl RedirectServer {
+    /// Starts a server that redirects every request to `location`.
+    fn start(location: Option<&str>) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let address = listener.local_addr().expect("address");
+        let requests = Arc::new(AtomicU32::new(0));
+        let counter = Arc::clone(&requests);
+        let location = location.map(str::to_owned);
+        let handle = std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(stream) = stream else { continue };
+                let counter = Arc::clone(&counter);
+                let location = location.clone();
+                std::thread::spawn(move || serve_redirect(stream, location.as_deref(), &counter));
+            }
+        });
+        Self {
+            url: format!("http://{address}/audio.wav"),
+            requests,
+            handle: Some(handle),
+        }
+    }
+
+    /// Number of requests the server has served.
+    fn requests(&self) -> u32 {
+        self.requests.load(Ordering::SeqCst)
+    }
+}
+
+impl Drop for RedirectServer {
+    fn drop(&mut self) {
+        drop(self.handle.take());
+    }
+}
+
+/// Serves one connection of the redirect server.
+fn serve_redirect(mut stream: TcpStream, location: Option<&str>, counter: &AtomicU32) {
+    let mut reader = BufReader::new(match stream.try_clone() {
+        Ok(clone) => clone,
+        Err(_) => return,
+    });
+    let mut request_line = String::new();
+    if reader.read_line(&mut request_line).is_err() {
+        return;
+    }
+    loop {
+        let mut line = String::new();
+        match reader.read_line(&mut line) {
+            Ok(0) => break,
+            Ok(_) => {}
+            Err(_) => return,
+        }
+        if line.trim_end().is_empty() {
+            break;
+        }
+    }
+
+    let count = counter.fetch_add(1, Ordering::SeqCst);
+    let target = match location {
+        Some(location) => location.to_owned(),
+        None => format!("/next/{count}"),
+    };
+    let _ = write!(
+        stream,
+        "HTTP/1.1 302 Found\r\nLocation: {target}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    );
+    let _ = stream.flush();
+}
+
 /// Parses a `bytes=start-end` range header.
 fn parse_range(value: &str) -> Option<(u64, Option<u64>)> {
     let rest = value.strip_prefix("bytes=")?;
@@ -355,6 +436,59 @@ fn parse_range(value: &str) -> Option<(u64, Option<u64>)> {
         return Some((start, None));
     }
     Some((start, end.parse().ok()))
+}
+
+#[test]
+fn a_redirect_chain_longer_than_the_limit_is_refused() {
+    let server = RedirectServer::start(None);
+
+    let error = HttpSource::open(&server.url).expect_err("a long redirect chain must fail");
+    assert!(
+        error.to_string().contains("redirect"),
+        "unexpected error: {error}"
+    );
+
+    // The client stops at the limit: the original request and the
+    // redirects it was allowed to follow.
+    assert_eq!(
+        server.requests(),
+        u32::try_from(MAX_REDIRECTS).expect("the limit fits in u32") + 1,
+        "the client followed more redirects than the limit allows"
+    );
+}
+
+#[test]
+fn a_redirect_to_another_scheme_is_refused() {
+    let server = RedirectServer::start(Some("ftp://example.invalid/file"));
+
+    let error = HttpSource::open(&server.url).expect_err("a redirect to another scheme must fail");
+    match &error {
+        HttpError::Request(cause) => {
+            assert!(
+                cause.is_redirect(),
+                "the redirect was not refused by the policy: {cause}"
+            );
+            assert!(
+                cause_messages(cause).contains("refusing to follow a redirect to another scheme"),
+                "unexpected error: {cause}"
+            );
+        }
+        other => panic!("unexpected error: {other:?}"),
+    }
+    assert_eq!(server.requests(), 1, "the redirect was followed");
+}
+
+/// The messages of an error and of everything that caused it.
+fn cause_messages(error: &dyn std::error::Error) -> String {
+    use std::fmt::Write as _;
+
+    let mut messages = error.to_string();
+    let mut source = error.source();
+    while let Some(cause) = source {
+        let _ = write!(messages, "; {cause}");
+        source = cause.source();
+    }
+    messages
 }
 
 /// The WAV fixture the server serves.
@@ -590,7 +724,8 @@ fn a_server_that_stops_sending_does_not_hang_the_source() {
 
     assert!(
         server.requests() > 1,
-        "the stalled connection was not reconnected"
+        "the stalled connection was not reconnected: the server saw {} requests",
+        server.requests()
     );
 }
 

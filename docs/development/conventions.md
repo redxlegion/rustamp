@@ -19,7 +19,7 @@ Dependency direction is one-way and enforced by review plus `cargo tree` checks:
 
 - `wa-core` and `wa-plugin-api` depend on `std` (and `serde` for `wa-core`) only.
 - `wa-config` depends on `tracing` to report the one-time migration of the legacy `winamp-rs` directories; it is the only library crate besides `wa-app` that logs.
-- Only `wa-output-cpal` may depend on `cpal`; only `wa-ui` on `winit`, `softbuffer`, `font8x8`, `png`, `wgpu` and `pollster`; only `wa-net` on `reqwest` (blocking, rustls-tls); only `wa-library` on `rusqlite`; only `wa-playlist` on `roxmltree`; only `wa-skin` on `zip` and `roxmltree`.
+- Only `wa-output-cpal` may depend on `cpal`; only `wa-ui` on `winit`, `softbuffer`, `font8x8`, `png`, `wgpu` and `pollster`; only `wa-net` on `reqwest` (blocking, the default `native-tls` backend); only `wa-library` on `rusqlite`; only `wa-playlist` on `roxmltree`; only `wa-skin` on `zip` and `roxmltree`.
 - `wa-audio` defines `OutputSink`; backends implement it in separate crates.
 - `wa-plugin-api` is the zero-dependency C-ABI crate (five `#[repr(C)]` vtables, factory exports); `wa-plugin-host` is the only crate that loads plugin libraries (`libloading`) and adapts their tables into `Decoder`, `OutputSink`, `DspStage` and vis dispatch. Sample plugins (`wa-plugin-sample-*`) depend only on `wa-plugin-api`.
 - No library crate depends on `anyhow`.
@@ -96,9 +96,18 @@ Approved direct dependencies (additions require justification and an ADR note):
 | Plugin loading | `libloading` |
 | Windowing / rendering | `winit`, `softbuffer`, `font8x8`, `png`, `wgpu`, `pollster` |
 | Skin archives | `zip` (`.wsz`/`.zip`/`.wal`) |
-| Networking | `reqwest` (blocking, rustls-tls) |
+| Networking | `reqwest` (blocking, default `native-tls` backend) |
 | Accessibility | `objc2-app-kit` (macOS only) |
 | Testing | `tempfile`, `proptest`, `insta`, `criterion`, `assert_no_alloc`, `cargo-fuzz` |
+
+`reqwest` is used with its default TLS backend, `native-tls`: the platform's
+own TLS stack, which on macOS verifies against the trusted roots in the
+owner's Keychain, on Linux against the system CA bundle and on Windows
+against Schannel. The `rustls-tls` feature is deliberately *not* enabled:
+with the default features on, `native-tls` is the backend that is actually
+used, so enabling `rustls-tls` as well would only add a second, unused TLS
+stack to the binary — and it would be the one with the root set bundled with
+`webpki-roots`, not the system's.
 
 `objc2-app-kit` is a macOS-only dependency of `wa-ui`: it reads the "Reduce
 motion" accessibility setting through `NSWorkspace`, so the title marquee and

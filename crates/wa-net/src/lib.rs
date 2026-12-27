@@ -8,6 +8,6 @@
 mod source;
 
 pub use source::{
-    CHUNK_BYTES, CONNECT_TIMEOUT, HttpError, HttpSource, MAX_RECONNECT_ATTEMPTS, READ_TIMEOUT,
-    StreamKind, probe,
+    CHUNK_BYTES, CONNECT_TIMEOUT, HttpError, HttpSource, MAX_RECONNECT_ATTEMPTS, MAX_REDIRECTS,
+    READ_TIMEOUT, StreamKind, probe,
 };

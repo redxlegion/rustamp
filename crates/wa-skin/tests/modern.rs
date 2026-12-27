@@ -3,7 +3,10 @@
 use std::io::Cursor;
 use std::io::Write;
 
-use wa_skin::{Archive, ClassicSkin, ModernSkin, Pixel, Skin, assemble_modern, load};
+use wa_skin::{
+    Archive, ClassicSkin, ModernSkin, Pixel, Skin, SkinError, assemble_modern,
+    assemble_modern_bounded, load,
+};
 
 fn make_zip(entries: &[(String, Vec<u8>)]) -> Vec<u8> {
     let mut buffer = Cursor::new(Vec::new());
@@ -297,6 +300,47 @@ fn modern_skin_decodes_png_background() {
             a: 255
         }
     );
+}
+
+#[test]
+fn a_skin_whose_images_exceed_the_pixel_budget_is_rejected() {
+    let background = png_rgba(2, 1, |_x, _y| (10, 20, 30, 255));
+    // Two images of 4x4 pixels: the budget of 20 pixels holds the first and
+    // not the second.
+    let small = png_rgba(4, 4, |_x, _y| (1, 2, 3, 255));
+    let mut entries: Vec<(&str, Vec<u8>)> = vec![
+        ("skin.xml", skin_xml("main.xml").into_bytes()),
+        (
+            "main.xml",
+            window_xml(
+                "<Background image=\"background.png\"/><Image image=\"one.png\"/><Image image=\"two.png\"/>",
+            )
+            .into_bytes(),
+        ),
+        ("background.png", background),
+        ("one.png", small.clone()),
+        ("two.png", small),
+    ];
+    let bytes = make_zip(&named(std::mem::take(&mut entries)));
+    let archive = Archive::open(&bytes).unwrap();
+
+    // The background (2 pixels) and the first image (16 pixels) fit into a
+    // budget of 20 pixels; the second image does not.
+    let error = assemble_modern_bounded(&archive, 20).expect_err("the skin must be rejected");
+    assert!(
+        matches!(
+            error,
+            SkinError::TooManyPixels {
+                pixels: 16,
+                limit: 20
+            }
+        ),
+        "unexpected error: {error}"
+    );
+
+    // With a budget that holds all three images, the skin loads.
+    let skin = assemble_modern_bounded(&archive, 64).expect("the skin loads");
+    assert!(skin.background().is_some());
 }
 
 #[test]

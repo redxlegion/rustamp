@@ -4,6 +4,7 @@
 //! [`SkinDefect`] and skipped rather than failing the whole skin. A skin
 //! with no usable assets at all is a hard error.
 
+use std::io::Read;
 use std::path::Path;
 
 use crate::{Archive, ClassicSkin, ModernSkin, SkinError, assemble_classic, assemble_modern};
@@ -80,11 +81,18 @@ fn read_archive(path: &Path) -> Result<Vec<u8>, SkinError> {
             limit: MAX_ARCHIVE_BYTES,
         });
     }
-    let bytes = std::fs::read(path).map_err(|error| SkinError::Io(error.to_string()))?;
-    // The file may have grown between the check and the read.
-    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAX_ARCHIVE_BYTES {
+    // The read itself is limited, so a file that grows while it is read
+    // cannot fill the memory either.
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .map_err(|error| SkinError::Io(error.to_string()))?
+        .take(MAX_ARCHIVE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| SkinError::Io(error.to_string()))?;
+    let read = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+    if read > MAX_ARCHIVE_BYTES {
         return Err(SkinError::ArchiveTooLarge {
-            size: u64::try_from(bytes.len()).unwrap_or(u64::MAX),
+            size: read,
             limit: MAX_ARCHIVE_BYTES,
         });
     }

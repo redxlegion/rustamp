@@ -30,20 +30,21 @@ Severity, in one line each:
 | 1 | Skin archive | The skin *file* was read into memory without a size limit | medium | fixed |
 | 2 | Skin archive | A PNG that announces a huge image was allocated before it was read | medium | fixed |
 | 3 | Skin archive | Entry count, entry size, total size, path traversal, writing to disk | none | checked |
-| 4 | Modern-skin XML | Entities, nesting depth, allocation | none | checked |
-| 5 | Playlist XML | Entities, nesting depth, allocation | none | checked |
-| 6 | Playlist files | The playlist file was read without a size limit | low | fixed |
-| 7 | Metadata reader | A hostile tag can make the reader ask for a large buffer | low | accepted |
-| 8 | Tag writer | A tag write that fails halfway can damage the media file | low | accepted |
-| 9 | Playlist parsers | Entries that point outside the playlist's own directory | none | checked |
-| 10 | HTTP client | The body of a range answer was read without a limit | medium | fixed |
-| 11 | HTTP client | A server that stops sending blocked the player forever | medium | fixed |
-| 12 | HTTP client | A redirect from `https` to `http` was followed | low | fixed |
-| 13 | HTTP client | TLS, credentials, redirect limit | none | checked |
-| 14 | Plugin loader | Safe mode did not keep a disallowed plugin's code from running | medium | fixed |
-| 15 | Plugin loader | A plugin runs native code inside the application | inherent | accepted |
-| 16 | Config writer | A crash during the write can lose the last change | low | accepted |
-| 17 | Config writer | A half-written configuration | none | checked |
+| 4 | Skin archive | The decoded images of one skin had no budget of their own | medium | fixed |
+| 5 | Modern-skin XML | Entities, nesting depth, allocation | none | checked |
+| 6 | Playlist XML | Entities, nesting depth, allocation | none | checked |
+| 7 | Playlist files | The playlist file was read without a size limit | low | fixed |
+| 8 | Metadata reader | A hostile tag can make the reader allocate a large buffer | low | accepted |
+| 9 | Tag writer | A tag write that fails halfway can damage the media file | low | accepted |
+| 10 | Playlist parsers | Entries that point outside the playlist's own directory | none | checked |
+| 11 | HTTP client | The body of a range answer was read without a limit | medium | fixed |
+| 12 | HTTP client | A server that stops sending held the player for minutes | low | fixed |
+| 13 | HTTP client | A redirect from `https` to `http` was followed | low | fixed |
+| 14 | HTTP client | TLS, credentials | none | checked |
+| 15 | Plugin loader | Safe mode did not keep a disallowed plugin's code from running | medium | fixed |
+| 16 | Plugin loader | A plugin runs native code inside the application | inherent | accepted |
+| 17 | Config writer | A crash during the write can lose the last change | low | accepted |
+| 18 | Config writer | A half-written configuration | none | checked |
 
 ---
 
@@ -59,12 +60,14 @@ inside the archive, never against paths on disk.
 **What it was.** `load_file` read the whole skin file into memory before any
 of the archive's limits applied. A hostile "skin" of ten gigabytes — the
 size is announced by nothing, the file simply is that big — was read into the
-process in one piece. The limits inside the archive (finding 3) only ever
+process in one piece. The limits inside the archive (finding 4) only ever
 applied *after* the file had been read.
 
 **What it is now.** The size of the file is checked before it is read, and
-the file is refused when it is larger than `MAX_ARCHIVE_BYTES` (64 MiB). The
-check is repeated after the read, because the file may have grown in between.
+the file is refused when it is larger than `MAX_ARCHIVE_BYTES` (64 MiB).
+The read itself is limited as well: the file is read through a reader that
+stops after the limit, so a file that grows while it is read cannot fill the
+memory either.
 
 **Test.** `crates/wa-skin/tests/archive.rs`:
 `a_skin_file_that_is_too_large_is_refused_before_it_is_read` — a sparse file
@@ -107,15 +110,41 @@ message, and the rest of the skin still loads.
 
 The bitmap decoders are bounded as well: a BMP is rejected above 4096 × 4096
 before its pixels are allocated, and paletted, RLE and compressed BMPs are
-rejected outright.
+rejected outright. What none of these bounds covered was the *sum* of the
+images of one skin; that is finding 4.
 
 ---
+
+### Finding 4 — the decoded images of one skin had no budget of their own (medium, fixed)
+
+**What it was.** The archive caps the *compressed* content of a skin (64 MiB
+in total, 16 MiB per entry), but a skin's images are kept in memory as
+*decoded* pixels for as long as the skin is loaded. A single image may
+decode to 4096 × 4096 pixels — 64 MiB of pixels — and a skin may hold
+dozens of images: a few kilobytes of archive could decode into gigabytes.
+Nothing bounded the sum.
+
+**What it is now.** Every image of a skin is measured against a budget
+before its pixels are allocated, and charged against it once it has been
+decoded. The budget is `MAX_SKIN_PIXELS` (12 582 912 pixels, 48 MiB of RGBA
+pixels): enough for a 4K background (8.3 million pixels) and a handful of
+images, and of the same order as the archive's own caps. An image that does
+not fit is refused, and a skin whose images together need more than the
+budget is rejected (`SkinError::TooManyPixels`).
+
+**Test.** `crates/wa-skin/tests/modern.rs`:
+`a_skin_whose_images_exceed_the_pixel_budget_is_rejected` and
+`crates/wa-skin/tests/classic.rs`:
+`a_classic_skin_whose_sprites_exceed_the_pixel_budget_is_rejected` — both
+skins load with a budget that holds their images and are rejected with one
+that does not.
+
 
 ## 2. The modern-skin XML and the playlist XML parsers
 
 Both are read with `roxmltree`, which is used the same way everywhere.
 
-### Finding 4 — modern-skin XML (none, checked)
+### Finding 5 — modern-skin XML (none, checked)
 
 - **Entities.** `roxmltree` is used without an entity resolver, so an
   external entity (`<!ENTITY x SYSTEM "file:///etc/passwd">`) is never
@@ -140,22 +169,23 @@ Both are read with `roxmltree`, which is used the same way everywhere.
 `modern_skin_rejects_traversal_background_path`,
 `modern_skin_records_unknown_elements`.
 
-### Finding 5 — playlist XML (none, checked)
+### Finding 6 — playlist XML (none, checked)
 
 The four XML playlist formats (XSPF, B4S, WPL, ASX) are read with the same
 parser and share the answers above: no external entities, no scripts, no
 unbounded expansion. The input is the playlist file, whose size is now
-bounded (finding 6).
+bounded (finding 7).
 
-### Finding 6 — the playlist file was read without a size limit (low, fixed)
+### Finding 7 — the playlist file was read without a size limit (low, fixed)
 
 **What it was.** `load` read the whole playlist file into memory. A hostile
 playlist of ten gigabytes — plausible, because playlists are shared between
 people — was read in one piece.
 
 **What it is now.** The size of the file is checked before it is read, and a
-file larger than `MAX_PLAYLIST_BYTES` (32 MiB) is refused. The check is
-repeated after the read.
+file larger than `MAX_PLAYLIST_BYTES` (32 MiB) is refused. The read itself
+is limited as well: the file is read through a reader that stops after the
+limit, so a file that grows while it is read cannot fill the memory either.
 
 **Test.** `crates/wa-playlist/src/formats.rs`:
 `a_playlist_file_that_is_too_large_is_refused_before_it_is_read`.
@@ -164,20 +194,21 @@ repeated after the read.
 
 ## 3. The metadata reader and the tag writer (`crates/wa-metadata`)
 
-### Finding 7 — a hostile tag can make the reader ask for a large buffer (low, accepted)
+### Finding 8 — a hostile tag can make the reader allocate a large buffer (low, accepted)
 
 **What it is.** `lofty` reads an ID3v2 frame into a buffer whose size comes
-from the frame header — a 32-bit field. A file of a few hundred bytes can
-therefore make the reader ask for gigabytes. The allocation is virtual (the
-pages are only touched when they are filled), an allocation that fails is
-reported as an error rather than a crash, and the reader is fuzzed
-(`fuzz/fuzz_targets/metadata.rs`).
+from the frame header — a 32-bit field — so a hostile file can make the
+reader allocate more than the file itself holds. The reader takes the frame
+from the file and grows its buffer as the bytes arrive, so the allocation
+follows the bytes that are actually present and is bounded by the length of
+the file; a file that fails to parse is reported as an error rather than a
+crash, and the reader is fuzzed (`fuzz/fuzz_targets/metadata.rs`).
 
 **Why it is accepted.** The behaviour is in `lofty`, not in this code, and
 `lofty` offers no way to cap the frame size. The owner plays their own
 files, and the failure mode is a failed read of a broken file, not damage.
 
-### Finding 8 — a tag write that fails halfway can damage the media file (low, accepted)
+### Finding 9 — a tag write that fails halfway can damage the media file (low, accepted)
 
 **What it is.** `write_tags` writes the tag into the file in place. The tag
 block is written and the rest of the file is shifted to make room, so a write
@@ -200,7 +231,7 @@ pinned by a test).
 
 ## 4. The playlist parsers (`crates/wa-playlist`)
 
-### Finding 9 — entries that point outside the playlist's own directory (none, checked)
+### Finding 10 — entries that point outside the playlist's own directory (none, checked)
 
 An entry that points outside the directory of the playlist — `../../etc/passwd`
 or an absolute path — is parsed and offered for playback, because a playlist
@@ -217,7 +248,7 @@ not resolved.
 
 ## 5. The HTTP client (`crates/wa-net/src/source.rs`)
 
-### Finding 10 — the body of a range answer was read without a limit (medium, fixed)
+### Finding 11 — the body of a range answer was read without a limit (medium, fixed)
 
 **What it was.** When the source asked a server for a range of 64 KiB, it
 read the answer with `read_to_end`, without a limit. A server that answered
@@ -238,42 +269,77 @@ used to work out where the next range request ends, so a server that lies
 about the size of its file can make the client ask for the wrong range, but
 it cannot make the client hold more than one chunk.
 
-### Finding 11 — a server that stops sending blocked the player forever (medium, fixed)
+### Finding 12 — a server that stops sending held the player for minutes (low, fixed)
 
-**What it was.** The client had no timeout. A server that accepted the
-connection, sent the headers and then went quiet left the decode thread
-blocked in a read for ever: the track could not be skipped, the application
-could not get on with anything else.
+**What it was.** The client had no timeout of its own and inherited the HTTP
+library's default: 30 seconds per read, applied to every read of the body
+and to the wait for the response headers. A server that accepted the
+connection, sent the headers and then went quiet therefore held the decode
+thread for half a minute per attempt, and the source only gave up after its
+reconnect budget was spent — six attempts and the backoff between them,
+roughly three minutes in all. The stall was bounded, but it was long, it
+was the library's choice rather than ours, and the owner could not skip the
+track while it lasted.
 
-**What it is now.** Every read has a deadline (`READ_TIMEOUT`, 15 seconds).
-A connection that stops delivering is treated like a broken one: the source
-spends its reconnect budget (five attempts without progress) and then fails
-with an error. A stream that keeps delivering is never cut off, because the
-deadline applies to each read.
+**What it is now.** Every read has a deadline of ours (`READ_TIMEOUT`, 15
+seconds), which halves the stall and makes it a decision rather than a
+default. A connection that stops delivering is treated like a broken one:
+the source spends its reconnect budget (five attempts without progress) and
+then fails with an error. `HttpSource::open_with_timeout` lets the caller
+choose a different deadline.
+
+The flip side of a deadline that applies to each read: a stream that keeps
+delivering is never cut off, but a server that dribbles one byte just
+before every deadline keeps the decode thread busy for the whole chunk.
 
 **Test.** `crates/wa-net/tests/source.rs`:
 `a_server_that_stops_sending_does_not_hang_the_source` — the read runs in a
 thread with a deadline of its own, so a source that blocks fails the test
 instead of hanging it.
 
-### Finding 12 — a redirect from `https` to `http` was followed (low, fixed)
+### Finding 13 — a redirect from `https` to `http` was followed (low, fixed)
 
-**What it was.** The client followed redirects without a limit of its own,
-and it followed a redirect from `https` to `http`. Such a redirect takes the
-stream off TLS: somebody in the middle could hand the application different
-audio.
+**What it was.** The client followed redirects without a limit of its own
+(the HTTP library's default of ten applied), and it followed a redirect from
+`https` to `http`. Such a redirect takes the stream off TLS: somebody in the
+middle could hand the application different audio.
 
-**What it is now.** At most ten redirects are followed, and a redirect that
-leaves `https` is refused.
+**What it is now.** The client has a redirect policy of its own:
 
-**Test.** `crates/wa-net/src/source.rs` (`redirect_tests`): a redirect from
-`https` to `http` is refused; a redirect that stays on `https`, a redirect
-that stays on `http` and the first request are not downgrades.
+- At most `MAX_REDIRECTS` (five) redirects are followed. A media URL that
+  needs more than a handful of redirects is broken, and the bound is what
+  keeps a redirect loop from running.
+- A redirect that leaves `https` is refused: the stream stays on TLS.
+- A redirect to a scheme the client does not speak is refused with a clear
+  message.
 
-### Finding 13 — TLS, credentials, the redirect limit (none, checked)
+**Tests.** `crates/wa-net/tests/source.rs`:
+`a_redirect_chain_longer_than_the_limit_is_refused` — the server counts the
+requests and the client stops after the limit;
+`a_redirect_to_another_scheme_is_refused` — the refusal is the client's own
+(the error is a redirect error with our message). Both fail when the policy
+is removed from the client.
 
-- The client uses `rustls` with the system's root certificates and verifies
-  them. There is no "accept any certificate" switch anywhere in the code.
+`crates/wa-net/src/source.rs` (`redirect_tests`) covers the rule that a
+redirect from `https` to `http` is refused; a redirect that stays on
+`https`, a redirect that stays on `http` and the first request are not
+downgrades. That rule cannot be exercised end to end without a TLS server
+the client trusts, so it is covered at the level of the decision it makes.
+
+### Finding 14 — TLS, credentials (none, checked)
+
+- The client uses the HTTP library's default TLS backend, `native-tls`:
+  the platform's own TLS stack. On macOS that is the Security framework and
+  the trusted roots in the owner's Keychain, on Linux it is OpenSSL and the
+  system CA bundle, on Windows it is Schannel. Certificates are verified;
+  there is no "accept any certificate" switch anywhere in the code.
+- The review originally named `rustls` and the system's root certificates.
+  That was wrong on both counts: the workspace enabled `rustls-tls` *and*
+  the default features, so the binary carried two TLS stacks, and the one
+  that was actually used was `native-tls`; and `rustls` would have used the
+  root set bundled with the `webpki-roots` crate, not the system's. The
+  unused `rustls-tls` feature has been removed, so one TLS stack ships and
+  it is the one that was always in use.
 - The client sends no cookies, no `Authorization` header and no client
   certificate, and it keeps no cookie jar. A redirect to another host
   therefore cannot hand that host anything the first host did not already
@@ -289,7 +355,7 @@ buffer were already in place before this review and are pinned by tests.
 
 ## 6. The plugin loader (`crates/wa-plugin-host/src/loader.rs`)
 
-### Finding 14 — safe mode did not keep a disallowed plugin's code from running (medium, fixed)
+### Finding 15 — safe mode did not keep a disallowed plugin's code from running (medium, fixed)
 
 **What it was.** Safe mode (`plugins.safe_mode`) is supposed to load only
 the plugins on the allowlist. It did not work that way: the library was
@@ -312,7 +378,7 @@ host reports a skip instead, and the failure list stays empty. The two
 companion tests show that an allowed plugin *is* opened and that every
 plugin is opened when safe mode is off.
 
-### Finding 15 — a plugin runs native code inside the application (inherent, accepted)
+### Finding 16 — a plugin runs native code inside the application (inherent, accepted)
 
 A plugin is a shared library that is loaded into the application and runs
 with the owner's privileges. A broken or hostile plugin can crash the
@@ -323,7 +389,7 @@ the plugin directory belongs to the owner alone.
 **Why it is accepted.** Out-of-process plugins are a different architecture,
 not a patch: the plugin interface hands out buffers and function pointers
 that only mean something inside the process. What the application can do
-about the risk is what finding 14 fixed: keep a plugin that the owner has
+about the risk is what finding 15 fixed: keep a plugin that the owner has
 not allowed from running at all.
 
 The tables the plugins hand over are validated before they are used (ABI
@@ -334,7 +400,7 @@ loaded for as long as the host lives, so a table can never outlive its code.
 
 ## 7. The configuration writer (`crates/wa-config/src/io.rs`)
 
-### Finding 16 — a crash during the write can lose the last change (low, accepted)
+### Finding 17 — a crash during the write can lose the last change (low, accepted)
 
 **What it is.** The configuration is written to a temporary file and then
 renamed into place, so the file itself is never half-written. The content
@@ -347,7 +413,7 @@ it aside as `config.toml.bad` and starts from the defaults. Making the write
 durable needs an `fsync` whose effect cannot be tested in a test suite, and
 the price of not having it is a lost volume setting.
 
-### Finding 17 — a half-written configuration (none, checked)
+### Finding 18 — a half-written configuration (none, checked)
 
 The write goes to a temporary file next to the target (`config.toml` becomes
 `config.toml.tmp`) and is renamed over it, so a reader sees either the old
