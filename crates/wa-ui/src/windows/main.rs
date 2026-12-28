@@ -167,14 +167,14 @@ pub fn main_action(target: HitTarget, x: i32, skin: &Skin) -> Option<UiAction> {
         HitTarget::Button(TransportButton::Pause) => Some(UiAction::Pause),
         HitTarget::Button(TransportButton::Stop) => Some(UiAction::Stop),
         HitTarget::Button(TransportButton::Next) => Some(UiAction::Next),
+        HitTarget::Button(TransportButton::Eject) => Some(UiAction::OpenFiles),
         HitTarget::PositionBar => Some(UiAction::Seek(fraction_at(layout.position_bar, x))),
         HitTarget::VolumeSlider => Some(UiAction::SetVolume(fraction_at(layout.volume, x))),
         HitTarget::PanSlider => Some(UiAction::SetPan(fraction_at(layout.pan, x) * 2.0 - 1.0)),
         HitTarget::ShuffleToggle => Some(UiAction::ToggleShuffle),
         HitTarget::RepeatToggle => Some(UiAction::CycleRepeat),
         HitTarget::TimeDisplay => Some(UiAction::ToggleTimeMode),
-        HitTarget::Button(TransportButton::Eject)
-        | HitTarget::TitleBar
+        HitTarget::TitleBar
         | HitTarget::Title
         | HitTarget::Info
         | HitTarget::Visualizer

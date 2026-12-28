@@ -228,6 +228,18 @@ fn activating_a_window_button_asks_the_host_to_open_the_window() {
 }
 
 #[test]
+fn opening_files_is_the_hosts_work() {
+    let mut app = app();
+    let error = app
+        .handle_action(UiAction::OpenFiles)
+        .expect_err("the application cannot open the file dialog");
+    assert!(
+        error.to_string().contains("file dialog"),
+        "the hand-off must name the dialog: {error}"
+    );
+}
+
+#[test]
 fn the_marquee_scrolls_while_motion_is_allowed() {
     let mut app = app_with(motion_settings(false));
     app.handle_action(UiAction::AddPaths(vec![fixture("chirp_44100_stereo.wav")]))

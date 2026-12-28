@@ -812,7 +812,22 @@ impl Host {
         }
 
         if let Some(action) = self.action_for_target(window_id, target, position) {
-            let _ = self.app.handle_action(action);
+            match action {
+                UiAction::OpenFiles => self.open_files_dialog(),
+                action => {
+                    let _ = self.app.handle_action(action);
+                }
+            }
+        }
+    }
+
+    /// Opens the platform file dialog and adds the chosen files to the playlist.
+    fn open_files_dialog(&mut self) {
+        let Some(paths) = rfd::FileDialog::new().pick_files() else {
+            return;
+        };
+        if !paths.is_empty() {
+            let _ = self.app.handle_action(UiAction::AddPaths(paths));
         }
     }
 
@@ -930,6 +945,7 @@ impl Host {
         };
         match action {
             UiAction::ToggleWindow(kind) => self.toggle_window_visible(kind),
+            UiAction::OpenFiles => self.open_files_dialog(),
             action => {
                 let _ = self.app.handle_action(action);
             }

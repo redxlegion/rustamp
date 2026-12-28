@@ -180,6 +180,7 @@ fn transport_buttons_produce_their_commands() {
         (TransportButton::Pause, UiAction::Pause),
         (TransportButton::Stop, UiAction::Stop),
         (TransportButton::Next, UiAction::Next),
+        (TransportButton::Eject, UiAction::OpenFiles),
     ];
 
     for (button, action) in expected {

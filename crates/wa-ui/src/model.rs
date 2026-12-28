@@ -247,6 +247,11 @@ pub enum UiAction {
     /// The host owns the windows, so the application reports the intent and
     /// the host carries it out.
     ToggleWindow(WindowKind),
+    /// Open the file dialog and add the chosen files to the playlist.
+    ///
+    /// The host owns the dialog, so the application reports the intent and
+    /// the host carries it out.
+    OpenFiles,
 }
 
 /// A focusable widget of the main window.

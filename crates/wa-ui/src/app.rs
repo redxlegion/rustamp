@@ -350,6 +350,9 @@ impl UiApp {
                 self.handle_action(action)
             }
             UiAction::ToggleWindow(kind) => Err(window_hand_off(kind)),
+            UiAction::OpenFiles => Err(UiError::HostAction(
+                "the host opens the file dialog".to_owned(),
+            )),
         }
     }
 
