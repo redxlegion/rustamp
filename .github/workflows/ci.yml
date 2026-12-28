@@ -311,16 +311,14 @@ jobs:
         with:
           # rustc-dev is what cargo-fuzz links against to build the fuzzer
           # shim; without it the build fails with "can't find crate for `core`".
-          # cargo-fuzz builds for the musl target on Linux, so that target
-          # must be installed as well.
           components: llvm-tools-preview, rustc-dev
-          targets: x86_64-unknown-linux-musl
       - uses: Swatinem/rust-cache@v2
       # The fuzz crate takes path dependencies on the workspace crates, so the
       # headers are installed for the case where the dependency set reaches
       # wa-app's chain, which is where ALSA enters the graph. libssl-dev is
       # for the same reason one crate over: wa-net's native-tls needs the
-      # OpenSSL headers when the fuzz build links libc dynamically.
+      # OpenSSL headers, which pkg-config only finds with the development
+      # package installed.
       - name: Install audio headers (Linux)
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libasound2-dev libssl-dev pkg-config
@@ -330,13 +328,12 @@ jobs:
       # The targets are the sources in fuzz/fuzz_targets/; each one is fuzzed
       # over the seed corpus checked in beside it.
       - name: Fuzz (60000 runs per target)
-        # cargo-fuzz builds for the musl target on Linux, and the musl
-        # target links libc statically by default, which the address
-        # sanitizer it enables rejects. The flag goes through RUSTFLAGS:
-        # cargo-fuzz appends a user-supplied RUSTFLAGS to the flags it
-        # generates itself, so the user's flag wins.
-        env:
-          RUSTFLAGS: "-C target-feature=-crt-static"
+        # cargo-fuzz defaults to the musl target on Linux, which links
+        # libc statically and rejects the address sanitizer, and for
+        # which openssl-sys (via wa-net's native-tls) cannot find a
+        # system OpenSSL. Fuzzing on the host's gnu target avoids both:
+        # the sanitizer links dynamically and pkg-config finds the
+        # system OpenSSL.
         run: |
           set -euo pipefail
           shopt -s nullglob
@@ -348,6 +345,6 @@ jobs:
           for target in "${targets[@]}"; do
             name="$(basename "$target" .rs)"
             echo "::group::cargo fuzz run $name"
-            cargo +nightly fuzz run "$name" -- -runs=60000
+            cargo +nightly fuzz run "$name" --target x86_64-unknown-linux-gnu -- -runs=60000
             echo "::endgroup::"
           done
