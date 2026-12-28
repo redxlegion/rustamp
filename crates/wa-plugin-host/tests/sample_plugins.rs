@@ -31,10 +31,14 @@ fn build_sample(crate_name: &str) -> PathBuf {
     assert!(status.success(), "cargo build -p {crate_name} failed");
     let target_dir = std::env::var("CARGO_TARGET_DIR")
         .map_or_else(|_| workspace_root.join("target"), PathBuf::from);
+    // Windows cdylibs carry no `lib` prefix; Unix ones do. `DLL_PREFIX`
+    // is "lib" on Unix and empty on Windows, and `DLL_SUFFIX` carries
+    // its own leading dot.
     target_dir.join("debug").join(format!(
-        "lib{}.{}",
+        "{}{}{}",
+        std::env::consts::DLL_PREFIX,
         crate_name.replace('-', "_"),
-        std::env::consts::DLL_EXTENSION
+        std::env::consts::DLL_SUFFIX
     ))
 }
 
