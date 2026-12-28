@@ -318,10 +318,12 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       # The fuzz crate takes path dependencies on the workspace crates, so the
       # headers are installed for the case where the dependency set reaches
-      # wa-app's chain, which is where ALSA enters the graph.
+      # wa-app's chain, which is where ALSA enters the graph. libssl-dev is
+      # for the same reason one crate over: wa-net's native-tls needs the
+      # OpenSSL headers when the fuzz build links libc dynamically.
       - name: Install audio headers (Linux)
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libasound2-dev pkg-config
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libssl-dev pkg-config
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-fuzz
