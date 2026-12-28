@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use wa_audio::NullSink;
+use wa_audio::{NullPump, NullSink};
 use wa_core::{Pan, PlaybackState, StreamFormat, Volume};
 use wa_dsp::{EqualizerHandle, GainStageHandle, SpectrumFrame};
 use wa_player::{Player, ReplayGainSettings, SymphoniaOpener};
@@ -48,6 +48,30 @@ fn app_with(settings: UiSettings) -> UiApp {
     .expect("start player");
     let eq_handle = EqualizerHandle::new(settings.eq.clamped());
     UiApp::new(player, settings, eq_handle)
+}
+
+/// Builds an application on a manually paced null sink, returning the pump
+/// that drives the sink. The spectrum band tests use it, so playback does
+/// not depend on a background thread keeping wall-clock pace.
+fn app_manual() -> (UiApp, NullPump) {
+    let (sink, pump) = NullSink::manual();
+    let output = StreamFormat::new(48_000, 2).expect("valid format");
+    let player = Player::start(
+        Box::new(sink),
+        output,
+        Arc::new(SymphoniaOpener),
+        ReplayGainSettings {
+            enabled: false,
+            album: false,
+            preamp_db: 0.0,
+        },
+        GainStageHandle::new(),
+        1.0,
+        0,
+    )
+    .expect("start player");
+    let eq_handle = EqualizerHandle::new(UiSettings::default().eq.clamped());
+    (UiApp::new(player, UiSettings::default(), eq_handle), pump)
 }
 
 /// The settings of an application that may or may not reduce motion.
@@ -285,16 +309,16 @@ fn reduced_motion_freezes_the_marquee_and_the_bands() {
 
 #[test]
 fn stopping_zeroes_the_spectrum_bands() {
-    let mut app = app();
-    // The fixture is one second long; queue it repeatedly so playback is
-    // still running when a slow machine first polls the bands.
-    let paths = vec![fixture("chirp_44100_stereo.wav"); 20];
-    app.handle_action(UiAction::AddPaths(paths)).expect("add");
+    let (mut app, pump) = app_manual();
+    app.handle_action(UiAction::AddPaths(vec![fixture("chirp_44100_stereo.wav")]))
+        .expect("add");
     app.handle_action(UiAction::Play).expect("play");
     wait_until("playback to start", || {
         app.player_status().state == PlaybackState::Playing
     });
+    let mut buffer = vec![0.0_f32; 1_024 * 2];
     wait_until("the bands to rise", || {
+        pump.pump_into(&mut buffer);
         app.drain_events();
         app.poll_visualization();
         app.model().bands.iter().any(|level| *level > 0.0)
@@ -315,16 +339,16 @@ fn stopping_zeroes_the_spectrum_bands() {
 
 #[test]
 fn pausing_freezes_the_spectrum_bands() {
-    let mut app = app();
-    // The fixture is one second long; queue it repeatedly so playback is
-    // still running when a slow machine first polls the bands.
-    let paths = vec![fixture("chirp_44100_stereo.wav"); 20];
-    app.handle_action(UiAction::AddPaths(paths)).expect("add");
+    let (mut app, pump) = app_manual();
+    app.handle_action(UiAction::AddPaths(vec![fixture("chirp_44100_stereo.wav")]))
+        .expect("add");
     app.handle_action(UiAction::Play).expect("play");
     wait_until("playback to start", || {
         app.player_status().state == PlaybackState::Playing
     });
+    let mut buffer = vec![0.0_f32; 1_024 * 2];
     wait_until("the bands to rise", || {
+        pump.pump_into(&mut buffer);
         app.drain_events();
         app.poll_visualization();
         app.model().bands.iter().any(|level| *level > 0.0)
