@@ -72,6 +72,20 @@ impl HasWindowHandle for OwnedWindowHandle {
     }
 }
 
+/// The display's scale factor, rounded to a whole number.
+///
+/// The skin is drawn at an integer scale, so a fractional display factor
+/// is rounded to the nearest whole number of skin pixels: a factor of
+/// `1.25` renders at `1` and `1.5` at `2`. A factor below `1` renders
+/// at `1`.
+// The rounding is the point of the function: the display factor is
+// converted to a whole number of skin pixels, clamped at `1`.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+#[must_use]
+fn display_scale_for(factor: f64) -> u32 {
+    (factor.round() as u32).max(1)
+}
+
 /// Returns `1` for a positive value, `-1` for a negative value and `0` otherwise.
 fn signum<T: PartialOrd + Default + Copy>(value: T) -> i32 {
     if value > T::default() {
@@ -377,6 +391,9 @@ struct WindowState {
 struct Host {
     app: UiApp,
     options: HostOptions,
+    /// The display's scale factor, rounded to a whole number, as set when
+    /// the windows are created. `1` until then.
+    display_scale: u32,
     windows: Vec<WindowState>,
     drag: Option<(WindowId, HitTarget)>,
     last_title_click: Option<(WindowId, Instant)>,
@@ -396,6 +413,7 @@ impl Host {
         Self {
             app,
             options,
+            display_scale: 1,
             windows: Vec::new(),
             drag: None,
             last_title_click: None,
@@ -410,8 +428,15 @@ impl Host {
         }
     }
 
-    fn logical_scale(&self) -> u32 {
+    /// The user's zoom, from the configuration or the `--scale` flag.
+    fn user_scale(&self) -> u32 {
         self.options.scale.max(1)
+    }
+
+    /// The total zoom: the user's scale times the display's scale factor,
+    /// so the skin is drawn large enough to fill a physical-pixel buffer.
+    fn logical_scale(&self) -> u32 {
+        self.user_scale() * self.display_scale
     }
 
     fn create_windows(&mut self, event_loop: &ActiveEventLoop) -> Result<(), UiError> {
@@ -419,7 +444,10 @@ impl Host {
             return Ok(());
         }
 
-        let layout = docked_layout((0, 0), self.logical_scale());
+        // The layout is in user-scale logical pixels. The display's scale
+        // factor is only known once a window exists, so the windows are
+        // created at that size and corrected to physical pixels below.
+        let layout = docked_layout((0, 0), self.user_scale());
         let rects = [
             (WindowKind::Main, layout.main),
             (WindowKind::Equalizer, layout.eq),
@@ -427,7 +455,7 @@ impl Host {
             (WindowKind::Visualization, layout.vis),
         ];
 
-        let mut windows = Vec::new();
+        let mut windows: Vec<(WindowKind, Rect, Window)> = Vec::new();
         for (kind, rect) in rects {
             let attributes = Window::default_attributes()
                 .with_title(kind.title())
@@ -451,12 +479,28 @@ impl Host {
                     &[("window", kind.title()), ("error", error.as_str())],
                 ))
             })?;
-            windows.push((kind, window));
+            windows.push((kind, rect, window));
+        }
+
+        // The display's scale factor turns logical sizes into the physical
+        // pixels the window actually needs; without it a HiDPI display
+        // shows every window at a fraction of its intended size.
+        self.display_scale = display_scale_for(windows[0].2.scale_factor());
+        for (_, rect, window) in &windows {
+            let physical = self.display_scale;
+            let _ = window.request_inner_size(winit::dpi::PhysicalSize::new(
+                u32::try_from(rect.width.max(1)).unwrap_or(1) * physical,
+                u32::try_from(rect.height.max(1)).unwrap_or(1) * physical,
+            ));
+            window.set_outer_position(winit::dpi::PhysicalPosition::new(
+                rect.x * i32::try_from(physical).unwrap_or(1),
+                rect.y * i32::try_from(physical).unwrap_or(1),
+            ));
         }
 
         let display_handle = OwnedDisplayHandle(
             windows[0]
-                .1
+                .2
                 .display_handle()
                 .map_err(|err| UiError::Host(format!("cannot read display handle: {err}")))?
                 .as_raw(),
@@ -465,7 +509,7 @@ impl Host {
             .map_err(|err| UiError::Host(format!("cannot create softbuffer context: {err}")))?;
 
         let mut states = Vec::new();
-        for (kind, window) in windows {
+        for (kind, _rect, window) in windows {
             let window_handle = OwnedWindowHandle(
                 window
                     .window_handle()
@@ -632,8 +676,11 @@ impl Host {
         else {
             return (0.0, 0.0);
         };
-        let factor = window.window.scale_factor();
-        let scale = self.logical_scale() as f32;
+        // The rounded factor matches the integer scale the skin is drawn
+        // at; dividing by the raw factor would leave hit tests off by the
+        // rounding on fractional displays.
+        let factor = f64::from(display_scale_for(window.window.scale_factor()));
+        let scale = self.user_scale() as f32;
         (
             (physical.x / factor) as f32 / scale,
             (physical.y / factor) as f32 / scale,
@@ -711,6 +758,15 @@ impl Host {
                 return;
             }
             self.last_title_click = Some((window_id, now));
+            // The windows have no decorations, so the window manager never
+            // starts a drag; the title bar is the only handle.
+            if let Some(state) = self
+                .windows
+                .iter()
+                .find(|state| state.window.id() == window_id)
+            {
+                let _ = state.window.drag_window();
+            }
             return;
         }
 
@@ -1098,7 +1154,16 @@ impl ApplicationHandler for Host {
 
 #[cfg(test)]
 mod tests {
-    use super::reduce_motion;
+    use super::{display_scale_for, reduce_motion};
+
+    #[test]
+    fn display_scale_rounds_to_a_whole_number() {
+        assert_eq!(display_scale_for(1.0), 1);
+        assert_eq!(display_scale_for(2.0), 2);
+        assert_eq!(display_scale_for(1.25), 1);
+        assert_eq!(display_scale_for(1.5), 2);
+        assert_eq!(display_scale_for(0.5), 1);
+    }
 
     #[test]
     fn a_platform_without_the_setting_never_reduces_motion() {
