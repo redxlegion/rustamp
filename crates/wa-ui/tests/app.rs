@@ -286,8 +286,10 @@ fn reduced_motion_freezes_the_marquee_and_the_bands() {
 #[test]
 fn stopping_zeroes_the_spectrum_bands() {
     let mut app = app();
-    app.handle_action(UiAction::AddPaths(vec![fixture("chirp_44100_stereo.wav")]))
-        .expect("add");
+    // The fixture is one second long; queue it repeatedly so playback is
+    // still running when a slow machine first polls the bands.
+    let paths = vec![fixture("chirp_44100_stereo.wav"); 20];
+    app.handle_action(UiAction::AddPaths(paths)).expect("add");
     app.handle_action(UiAction::Play).expect("play");
     wait_until("playback to start", || {
         app.player_status().state == PlaybackState::Playing
@@ -314,8 +316,10 @@ fn stopping_zeroes_the_spectrum_bands() {
 #[test]
 fn pausing_freezes_the_spectrum_bands() {
     let mut app = app();
-    app.handle_action(UiAction::AddPaths(vec![fixture("chirp_44100_stereo.wav")]))
-        .expect("add");
+    // The fixture is one second long; queue it repeatedly so playback is
+    // still running when a slow machine first polls the bands.
+    let paths = vec![fixture("chirp_44100_stereo.wav"); 20];
+    app.handle_action(UiAction::AddPaths(paths)).expect("add");
     app.handle_action(UiAction::Play).expect("play");
     wait_until("playback to start", || {
         app.player_status().state == PlaybackState::Playing
