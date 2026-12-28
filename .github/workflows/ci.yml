@@ -328,6 +328,13 @@ jobs:
       # The targets are the sources in fuzz/fuzz_targets/; each one is fuzzed
       # over the seed corpus checked in beside it.
       - name: Fuzz (60000 runs per target)
+        # cargo-fuzz builds for the musl target on Linux, and the musl
+        # target links libc statically by default, which the address
+        # sanitizer it enables rejects. The flag goes through RUSTFLAGS:
+        # cargo-fuzz appends a user-supplied RUSTFLAGS to the flags it
+        # generates itself, so the user's flag wins.
+        env:
+          RUSTFLAGS: "-C target-feature=-crt-static"
         run: |
           set -euo pipefail
           shopt -s nullglob

@@ -1,8 +1,0 @@
-# cargo-fuzz builds for the musl target on Linux, and the musl target
-# links libc statically by default. The address sanitizer cargo-fuzz
-# enables is incompatible with a statically linked libc, so the build
-# fails with "sanitizer is incompatible with statically linked libc".
-# Link libc dynamically instead; the fuzzer binary then runs against
-# the host glibc.
-[target.x86_64-unknown-linux-musl]
-rustflags = ["-C", "target-feature=-crt-static"]
