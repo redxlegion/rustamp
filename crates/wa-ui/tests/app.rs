@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use wa_audio::{NullPump, NullSink};
+use wa_audio::NullSink;
 use wa_core::{Pan, PlaybackState, StreamFormat, Volume};
 use wa_dsp::{EqualizerHandle, GainStageHandle, SpectrumFrame};
 use wa_player::{Player, ReplayGainSettings, SymphoniaOpener};
@@ -25,8 +25,13 @@ fn fixture(name: &str) -> PathBuf {
         .join(name)
 }
 
+/// Builds an application with the default settings, except that motion is
+/// never reduced.
+///
+/// The tests must not inherit the host's "Reduce motion" setting: the macOS
+/// runners have it on, and it freezes the visualiser bands.
 fn app() -> UiApp {
-    app_with(UiSettings::default())
+    app_with(motion_settings(false))
 }
 
 /// Builds an application with `settings`.
@@ -50,28 +55,10 @@ fn app_with(settings: UiSettings) -> UiApp {
     UiApp::new(player, settings, eq_handle)
 }
 
-/// Builds an application on a manually paced null sink, returning the pump
-/// that drives the sink. The spectrum band tests use it, so playback does
-/// not depend on a background thread keeping wall-clock pace.
-fn app_manual() -> (UiApp, NullPump) {
-    let (sink, pump) = NullSink::manual();
-    let output = StreamFormat::new(48_000, 2).expect("valid format");
-    let player = Player::start(
-        Box::new(sink),
-        output,
-        Arc::new(SymphoniaOpener),
-        ReplayGainSettings {
-            enabled: false,
-            album: false,
-            preamp_db: 0.0,
-        },
-        GainStageHandle::new(),
-        1.0,
-        0,
-    )
-    .expect("start player");
-    let eq_handle = EqualizerHandle::new(UiSettings::default().eq.clamped());
-    (UiApp::new(player, UiSettings::default(), eq_handle), pump)
+/// Sets the repeat mode to all, so the single queued track plays again
+/// instead of the playlist ending while a test runs.
+fn repeat_playlist(app: &mut UiApp) {
+    app.handle_action(UiAction::CycleRepeat).expect("repeat");
 }
 
 /// The settings of an application that may or may not reduce motion.
@@ -331,23 +318,26 @@ fn reduced_motion_freezes_the_marquee_and_the_bands() {
     );
 }
 
-/// Pumps the manual sink and polls the visualisation until a band rises.
+/// Polls the visualisation until a band rises.
 ///
-/// The decode thread that feeds the tap is starved on a heavily loaded
-/// runner, so this waits far longer than the shared `TIMEOUT`.
-fn wait_for_bands_to_rise(app: &mut UiApp, pump: &NullPump) {
-    let mut buffer = vec![0.0_f32; 1_024 * 2];
-    let deadline = Instant::now() + Duration::from_secs(300);
+/// The failure message carries the playback state and the highest band, so a
+/// timeout says what the application was doing.
+fn wait_for_bands(app: &mut UiApp) {
+    let deadline = Instant::now() + TIMEOUT;
     while Instant::now() < deadline {
-        pump.pump_into(&mut buffer);
         app.drain_events();
         app.poll_visualization();
         if app.model().bands.iter().any(|level| *level > 0.0) {
             return;
         }
-        std::thread::sleep(Duration::from_millis(1));
+        std::thread::sleep(Duration::from_millis(10));
     }
-    panic!("timed out waiting for the bands to rise");
+    panic!(
+        "timed out waiting for the bands to rise: state={:?} max_band={:?} reduced_motion={}",
+        app.player_status().state,
+        app.model().bands.iter().copied().fold(0.0_f32, f32::max),
+        wa_ui::reduced_motion(),
+    );
 }
 
 /// Every test in this file drives a real player with its own decode thread;
@@ -360,14 +350,15 @@ fn stopping_zeroes_the_spectrum_bands() {
     let _guard = APP_TEST_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let (mut app, pump) = app_manual();
+    let mut app = app();
     app.handle_action(UiAction::AddPaths(vec![fixture("chirp_44100_stereo.wav")]))
         .expect("add");
+    repeat_playlist(&mut app);
     app.handle_action(UiAction::Play).expect("play");
     wait_until("playback to start", || {
         app.player_status().state == PlaybackState::Playing
     });
-    wait_for_bands_to_rise(&mut app, &pump);
+    wait_for_bands(&mut app);
 
     app.handle_action(UiAction::Stop).expect("stop");
     wait_until("playback to stop", || {
@@ -387,14 +378,15 @@ fn pausing_freezes_the_spectrum_bands() {
     let _guard = APP_TEST_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let (mut app, pump) = app_manual();
+    let mut app = app();
     app.handle_action(UiAction::AddPaths(vec![fixture("chirp_44100_stereo.wav")]))
         .expect("add");
+    repeat_playlist(&mut app);
     app.handle_action(UiAction::Play).expect("play");
     wait_until("playback to start", || {
         app.player_status().state == PlaybackState::Playing
     });
-    wait_for_bands_to_rise(&mut app, &pump);
+    wait_for_bands(&mut app);
     let frozen = app.model().bands.clone();
 
     app.handle_action(UiAction::Pause).expect("pause");
