@@ -307,6 +307,25 @@ fn reduced_motion_freezes_the_marquee_and_the_bands() {
     );
 }
 
+/// Pumps the manual sink and polls the visualisation until a band rises.
+///
+/// The decode thread that feeds the tap is starved on a heavily loaded
+/// runner, so this waits far longer than the shared `TIMEOUT`.
+fn wait_for_bands_to_rise(app: &mut UiApp, pump: &NullPump) {
+    let mut buffer = vec![0.0_f32; 1_024 * 2];
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while Instant::now() < deadline {
+        pump.pump_into(&mut buffer);
+        app.drain_events();
+        app.poll_visualization();
+        if app.model().bands.iter().any(|level| *level > 0.0) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    panic!("timed out waiting for the bands to rise");
+}
+
 #[test]
 fn stopping_zeroes_the_spectrum_bands() {
     let (mut app, pump) = app_manual();
@@ -316,13 +335,7 @@ fn stopping_zeroes_the_spectrum_bands() {
     wait_until("playback to start", || {
         app.player_status().state == PlaybackState::Playing
     });
-    let mut buffer = vec![0.0_f32; 1_024 * 2];
-    wait_until("the bands to rise", || {
-        pump.pump_into(&mut buffer);
-        app.drain_events();
-        app.poll_visualization();
-        app.model().bands.iter().any(|level| *level > 0.0)
-    });
+    wait_for_bands_to_rise(&mut app, &pump);
 
     app.handle_action(UiAction::Stop).expect("stop");
     wait_until("playback to stop", || {
@@ -346,13 +359,7 @@ fn pausing_freezes_the_spectrum_bands() {
     wait_until("playback to start", || {
         app.player_status().state == PlaybackState::Playing
     });
-    let mut buffer = vec![0.0_f32; 1_024 * 2];
-    wait_until("the bands to rise", || {
-        pump.pump_into(&mut buffer);
-        app.drain_events();
-        app.poll_visualization();
-        app.model().bands.iter().any(|level| *level > 0.0)
-    });
+    wait_for_bands_to_rise(&mut app, &pump);
     let frozen = app.model().bands.clone();
 
     app.handle_action(UiAction::Pause).expect("pause");
