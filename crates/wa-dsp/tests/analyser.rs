@@ -101,18 +101,18 @@ fn bands_stay_within_the_unit_range() {
 
 #[test]
 fn low_tones_fill_low_bands_and_high_tones_fill_high_bands() {
-    let mut low = SpectrumAnalyser::new(2_048, 16);
+    let mut low = SpectrumAnalyser::new(512, 75);
     for sample in sine(100.0, 4_096) {
         low.push(sample);
     }
-    let mut low_bands = [0.0_f32; 16];
+    let mut low_bands = [0.0_f32; 75];
     low.bands(&mut low_bands);
 
-    let mut high = SpectrumAnalyser::new(2_048, 16);
+    let mut high = SpectrumAnalyser::new(512, 75);
     for sample in sine(10_000.0, 4_096) {
         high.push(sample);
     }
-    let mut high_bands = [0.0_f32; 16];
+    let mut high_bands = [0.0_f32; 75];
     high.bands(&mut high_bands);
 
     let peak_index = |bands: &[f32]| {
@@ -131,8 +131,38 @@ fn low_tones_fill_low_bands_and_high_tones_fill_high_bands() {
         peak_index(&high_bands)
     );
     assert!(
-        low_bands[0] > low_bands[15],
+        low_bands[0] > low_bands[74],
         "a 100 Hz tone must not peak in the top band: {low_bands:?}"
+    );
+}
+
+#[test]
+fn semitone_bars_follow_the_tone_frequency() {
+    // A tone on FFT bin 10 of a 512-point transform at 44.1 kHz peaks in the
+    // semitone bar whose bin range contains bin 10.
+    let frequency = 10.0 * SAMPLE_RATE / 512.0;
+    let mut analyser = SpectrumAnalyser::new(512, 75);
+    for sample in sine(frequency, 4_096) {
+        analyser.push(sample);
+    }
+    let mut bands = [0.0_f32; 75];
+    analyser.bands(&mut bands);
+    let peak = bands
+        .iter()
+        .enumerate()
+        .max_by(|left, right| left.1.total_cmp(right.1))
+        .map(|(index, _)| index)
+        .expect("bands");
+    let bla = 255.0 / 2.0f32.powf(75.0 / 12.0);
+    let warp = |x: usize| (2.0f32.powf(x as f32 / 12.0) - 1.0) * bla;
+    // The Hermite interpolation spreads a bin's energy into its neighbours,
+    // so the peak may land one bar either side of the bar containing bin 10.
+    let containing = (0..75)
+        .find(|&x| warp(x) + 1.0 <= 10.0 && 10.0 <= warp(x + 1) + 1.0)
+        .expect("bin 10 falls in some band");
+    assert!(
+        peak.abs_diff(containing) <= 1,
+        "bin 10 peaks in band {peak}, expected near band {containing}"
     );
 }
 

@@ -49,9 +49,14 @@ struct SkinLoadResult {
 }
 
 /// Transform size of the analyser, in samples.
-const FFT_SIZE: usize = 1024;
-/// Number of spectrum bands the visualisation draws.
-const BAND_COUNT: usize = 32;
+const FFT_SIZE: usize = 512;
+/// Number of spectrum bands the visualisation draws: one per semitone.
+const BAND_COUNT: usize = 75;
+/// How far a band's held peak falls per poll, in normalised units.
+///
+/// The classic analyser holds each band's peak and lets it fall by three
+/// sixteenths of a display row per frame.
+const PEAK_DECAY: f32 = 3.0 / 240.0;
 /// Characters per second the title marquee scrolls.
 const MARQUEE_CHARS_PER_SECOND: f32 = 4.0;
 
@@ -103,6 +108,8 @@ pub struct UiApp {
     playlist: Playlist,
     eq_handle: EqualizerHandle,
     analyser: SpectrumAnalyser,
+    /// Held band peaks, decaying toward the analyser's raw levels.
+    peak_bands: Vec<f32>,
     tap: Option<VisualizationTap>,
     title_scroll_accum: f32,
     /// The skin currently drawn by the windows.
@@ -125,8 +132,7 @@ impl UiApp {
         let mut model = UiModel::new(player.status());
         model.bands = vec![0.0; BAND_COUNT];
         model.eq = settings.eq.clamped();
-        let mut analyser = SpectrumAnalyser::new(FFT_SIZE, BAND_COUNT);
-        analyser.set_sample_rate(model.status.output.sample_rate());
+        let analyser = SpectrumAnalyser::new(FFT_SIZE, BAND_COUNT);
 
         let tap = player.visualization_consumer();
 
@@ -138,6 +144,7 @@ impl UiApp {
             eq_handle,
             vis_plugin: RefCell::new(None),
             analyser,
+            peak_bands: vec![0.0; BAND_COUNT],
             tap,
             title_scroll_accum: 0.0,
             active_skin: Arc::new(ActiveSkin::builtin()),
@@ -237,6 +244,10 @@ impl UiApp {
     }
 
     /// Drains the visualisation tap into the analyser and updates the band levels.
+    ///
+    /// The classic analyser freezes on pause and drops to zero on stop, so
+    /// the bands are only recomputed while playing; the tap is still drained
+    /// so it does not back up.
     pub fn poll_visualization(&mut self) {
         let Some(tap) = self.tap.as_mut() else {
             return;
@@ -252,6 +263,16 @@ impl UiApp {
             }
             total += copied;
         }
+
+        match self.model.status.state {
+            PlaybackState::Stopped => {
+                self.model.bands.fill(0.0);
+                self.peak_bands.fill(0.0);
+                return;
+            }
+            PlaybackState::Paused => return,
+            PlaybackState::Playing => {}
+        }
         if total == 0 {
             return;
         }
@@ -261,10 +282,18 @@ impl UiApp {
             return;
         }
 
-        self.analyser
-            .set_sample_rate(self.player.status().output.sample_rate());
         self.analyser.push_interleaved(&samples[..total], channels);
-        self.analyser.bands(&mut self.model.bands);
+        let mut raw = [0.0_f32; BAND_COUNT];
+        self.analyser.bands(&mut raw);
+        // Hold each band's peak and let it fall toward the raw level.
+        for (peak, level) in self.peak_bands.iter_mut().zip(raw) {
+            if level > *peak {
+                *peak = level;
+            } else {
+                *peak = (*peak - PEAK_DECAY).max(0.0);
+            }
+        }
+        self.model.bands.copy_from_slice(&self.peak_bands);
         if let Some(frame) = self.analyser.frame() {
             self.model.spectrum = frame;
         }

@@ -284,6 +284,63 @@ fn reduced_motion_freezes_the_marquee_and_the_bands() {
 }
 
 #[test]
+fn stopping_zeroes_the_spectrum_bands() {
+    let mut app = app();
+    app.handle_action(UiAction::AddPaths(vec![fixture("chirp_44100_stereo.wav")]))
+        .expect("add");
+    app.handle_action(UiAction::Play).expect("play");
+    wait_until("playback to start", || {
+        app.player_status().state == PlaybackState::Playing
+    });
+    wait_until("the bands to rise", || {
+        app.drain_events();
+        app.poll_visualization();
+        app.model().bands.iter().any(|level| *level > 0.0)
+    });
+
+    app.handle_action(UiAction::Stop).expect("stop");
+    wait_until("playback to stop", || {
+        app.player_status().state == PlaybackState::Stopped
+    });
+    app.drain_events();
+    app.poll_visualization();
+    assert!(
+        app.model().bands.iter().all(|level| *level == 0.0),
+        "stopping zeroes the bands: {:?}",
+        app.model().bands
+    );
+}
+
+#[test]
+fn pausing_freezes_the_spectrum_bands() {
+    let mut app = app();
+    app.handle_action(UiAction::AddPaths(vec![fixture("chirp_44100_stereo.wav")]))
+        .expect("add");
+    app.handle_action(UiAction::Play).expect("play");
+    wait_until("playback to start", || {
+        app.player_status().state == PlaybackState::Playing
+    });
+    wait_until("the bands to rise", || {
+        app.drain_events();
+        app.poll_visualization();
+        app.model().bands.iter().any(|level| *level > 0.0)
+    });
+    let frozen = app.model().bands.clone();
+
+    app.handle_action(UiAction::Pause).expect("pause");
+    wait_until("playback to pause", || {
+        app.player_status().state == PlaybackState::Paused
+    });
+    app.drain_events();
+    app.poll_visualization();
+    assert_eq!(
+        app.model().bands,
+        frozen,
+        "pausing freezes the bands where they are"
+    );
+}
+
+#[test]
 fn transport_actions_reach_the_player() {
     let mut app = app();
     app.handle_action(UiAction::AddPaths(vec![fixture("chirp_44100_stereo.wav")]))

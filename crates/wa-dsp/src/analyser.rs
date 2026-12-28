@@ -1,21 +1,16 @@
 //! Spectrum analysis for the visualisation window.
 //!
 //! The analyser keeps the most recent `fft_size` samples, applies a Hann window and runs
-//! an in-place radix-2 FFT into preallocated buffers. Band levels are log-spaced between
-//! 40 Hz and 16 kHz and normalised to `0.0..=1.0`, so the visualisation can draw them
-//! without knowing anything about magnitudes.
+//! an in-place radix-2 FFT into preallocated buffers. The band levels follow the
+//! classic Winamp spectrum analyser: `bands` semitones, each covering the FFT bins
+//! between `warp(x) + 1` and `warp(x + 1) + 1` with
+//! `warp(x) = (2^(x/12) - 1) * 255 / 2^(bands/12)`, the bin magnitudes inside the
+//! range interpolated and summed, scaled by a half and clamped to 255, then
+//! normalised to `0.0..=1.0`, so the visualisation can draw them without knowing
+//! anything about magnitudes.
 //!
 //! Nothing here allocates after construction, and no method blocks — the analyser runs
 //! on the UI thread, fed from the engine's visualisation tap.
-
-/// Lowest frequency covered by the band layout, in hertz.
-const MIN_BAND_HZ: f32 = 40.0;
-/// Highest frequency covered by the band layout, in hertz.
-const MAX_BAND_HZ: f32 = 16_000.0;
-/// Level, in decibels below a full-scale sine, that maps to `0.0`.
-const FLOOR_DB: f32 = -60.0;
-/// Sample rate assumed until [`SpectrumAnalyser::set_sample_rate`] says otherwise.
-const DEFAULT_SAMPLE_RATE: u32 = 44_100;
 /// Number of bins in each [`SpectrumFrame`] spectrum and waveform array.
 pub const SPECTRUM_BINS: usize = 576;
 /// Samples per channel in the transform behind [`SpectrumAnalyser::frame`].
@@ -42,7 +37,6 @@ pub struct SpectrumFrame {
 pub struct SpectrumAnalyser {
     fft_size: usize,
     band_count: usize,
-    sample_rate: u32,
     window: Vec<f32>,
     cos_table: Vec<f32>,
     sin_table: Vec<f32>,
@@ -52,7 +46,6 @@ pub struct SpectrumAnalyser {
     re: Vec<f32>,
     im: Vec<f32>,
     magnitudes: Vec<f32>,
-    edges: Vec<f32>,
     channel_ring: [[f32; SPECTRUM_BINS]; 2],
     channel_write: [usize; 2],
     channel_filled: [usize; 2],
@@ -62,8 +55,7 @@ impl SpectrumAnalyser {
     /// Creates an analyser with `fft_size` samples per transform and `bands` output bands.
     ///
     /// `fft_size` is clamped to `256..=4096` and rounded down to a power of two; `bands`
-    /// is clamped to `1..=256`. The sample rate defaults to 44.1 kHz; call
-    /// [`SpectrumAnalyser::set_sample_rate`] when the stream uses a different rate.
+    /// is clamped to `1..=256`.
     #[must_use]
     pub fn new(fft_size: usize, bands: usize) -> Self {
         let fft_size = clamp_fft_size(fft_size);
@@ -77,7 +69,6 @@ impl SpectrumAnalyser {
         Self {
             fft_size,
             band_count,
-            sample_rate: DEFAULT_SAMPLE_RATE,
             window,
             cos_table,
             sin_table,
@@ -87,26 +78,10 @@ impl SpectrumAnalyser {
             re: vec![0.0_f32; fft_size],
             im: vec![0.0_f32; fft_size],
             magnitudes: vec![0.0_f32; fft_size / 2],
-            edges: vec![0.0_f32; band_count + 1],
             channel_ring: [[0.0_f32; SPECTRUM_BINS]; 2],
             channel_write: [0; 2],
             channel_filled: [0; 2],
         }
-        .with_band_edges()
-    }
-
-    fn with_band_edges(mut self) -> Self {
-        self.recompute_edges();
-        self
-    }
-
-    /// Declares the sample rate of the samples being pushed.
-    pub fn set_sample_rate(&mut self, sample_rate: u32) {
-        if sample_rate == 0 || sample_rate == self.sample_rate {
-            return;
-        }
-        self.sample_rate = sample_rate;
-        self.recompute_edges();
     }
 
     /// Returns the transform size in samples.
@@ -116,23 +91,32 @@ impl SpectrumAnalyser {
     }
 
     /// Adds one mono sample, duplicated into both channels for [`SpectrumAnalyser::frame`].
+    ///
+    /// The classic analyser sums the two channel buffers before the FFT, so a
+    /// mono stream is doubled into the mono ring, as if both buffers had
+    /// received it.
     pub fn push(&mut self, sample: f32) {
-        self.push_mono(sample);
+        self.push_mono(2.0 * sample);
         self.push_channel(0, sample);
         self.push_channel(1, sample);
     }
 
-    /// Adds interleaved samples, downmixing them to mono for [`SpectrumAnalyser::bands`]
-    /// and keeping the first two channels separate for [`SpectrumAnalyser::frame`].
+    /// Adds interleaved samples, summing the first two channels into the mono
+    /// ring behind [`SpectrumAnalyser::bands`] and keeping the first two
+    /// channels separate for [`SpectrumAnalyser::frame`].
     pub fn push_interleaved(&mut self, samples: &[f32], channels: u16) {
         let channels = usize::from(channels);
         if channels == 0 {
             return;
         }
 
-        let scale = 1.0 / channels as f32;
         for frame in samples.chunks_exact(channels) {
-            let mono: f32 = frame.iter().sum::<f32>() * scale;
+            let mono = if channels == 1 {
+                // A mono stream is duplicated into both channel buffers.
+                2.0 * frame[0]
+            } else {
+                frame[0] + frame.get(1).copied().unwrap_or(0.0)
+            };
             self.push_mono(mono);
             if channels == 1 {
                 self.push_channel(0, frame[0]);
@@ -164,11 +148,61 @@ impl SpectrumAnalyser {
     pub fn bands(&mut self, out: &mut [f32]) {
         self.transform();
 
-        let reference = self.fft_size as f32 * 0.25;
+        // The semitone mapping: `bla` spreads the `band_count` semitones over
+        // the 255 bins above DC, exactly as the classic analyser does.
+        let bla = 255.0 / 2.0f32.powf(self.band_count as f32 / 12.0);
         let written = out.len().min(self.band_count);
         for (index, slot) in out.iter_mut().enumerate().take(written) {
-            *slot = self.band_level(index, reference);
+            *slot = self.semitone_level(index, bla);
         }
+    }
+
+    /// Level of semitone band `index`, from the magnitudes of the last transform.
+    ///
+    /// The band covers FFT bins `[warp(index) + 1, warp(index + 1) + 1]`; the
+    /// magnitudes inside the range are Hermite-interpolated at the fractional
+    /// edges and summed, then scaled by a half and clamped to 255.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    fn semitone_level(&self, index: usize, bla: f32) -> f32 {
+        let lo = warp(index, bla) + 1.0;
+        let hi = warp(index + 1, bla) + 1.0;
+        let mag = &self.magnitudes;
+        let last_bin = mag.len().saturating_sub(1);
+        let start = lo.floor() as usize;
+        if start > last_bin {
+            return 0.0;
+        }
+        let end = (hi.floor() as usize).min(255).min(last_bin);
+
+        let mut value = 0.0_f32;
+        let mut bin = start;
+        let mut first = true;
+        loop {
+            let mut mult = if first { (bin + 1) as f32 - lo } else { 0.0 };
+            if bin == end {
+                mult = hi - bin as f32;
+            }
+            if first || bin == end {
+                let x = if first { lo - bin as f32 } else { 0.0 };
+                let y0 = mag[bin.saturating_sub(1)];
+                let y1 = mag[bin];
+                let y2 = if bin < last_bin { mag[bin + 1] } else { 0.0 };
+                let y3 = if bin + 1 < last_bin {
+                    mag[bin + 2]
+                } else {
+                    0.0
+                };
+                value += hermite(x, y0, y1, y2, y3) * mult;
+            } else {
+                value += mag[bin];
+            }
+            first = false;
+            if bin == end {
+                break;
+            }
+            bin += 1;
+        }
+        (value * 0.5).min(255.0) / 255.0
     }
 
     /// Drops every buffered sample.
@@ -265,44 +299,21 @@ impl SpectrumAnalyser {
             *magnitude = self.re[index].hypot(self.im[index]);
         }
     }
+}
 
-    /// Highest magnitude inside band `index`, normalised to `0.0..=1.0`.
-    fn band_level(&self, index: usize, reference: f32) -> f32 {
-        let low = self.edges[index];
-        let high = self.edges[index + 1];
-        let limit = self.magnitudes.len();
+/// The semitone warp: `x` semitones above DC, scaled by `bla`.
+fn warp(index: usize, bla: f32) -> f32 {
+    (2.0f32.powf(index as f32 / 12.0) - 1.0) * bla
+}
 
-        let first = bin_index(low, limit);
-        let last = bin_index(high, limit);
-        let (first, last) = if last > first {
-            (first, last)
-        } else {
-            // Narrow bands cover less than one bin: use the bin nearest their centre.
-            let bin = bin_index(f32::midpoint(low, high), limit.saturating_sub(1));
-            (bin, bin + 1)
-        };
-
-        let peak = self.magnitudes[first..last]
-            .iter()
-            .copied()
-            .fold(0.0_f32, f32::max);
-        if peak <= 0.0 {
-            return 0.0;
-        }
-
-        let db = 20.0 * (peak / reference).log10();
-        ((db - FLOOR_DB) / -FLOOR_DB).clamp(0.0, 1.0)
-    }
-
-    fn recompute_edges(&mut self) {
-        let bins_per_hertz = self.fft_size as f32 / self.sample_rate as f32;
-        let ratio = MAX_BAND_HZ / MIN_BAND_HZ;
-        for (index, edge) in self.edges.iter_mut().enumerate() {
-            let position = index as f32 / self.band_count as f32;
-            let frequency = MIN_BAND_HZ * ratio.powf(position);
-            *edge = frequency * bins_per_hertz;
-        }
-    }
+/// Four-point, third-order Hermite interpolation, as the classic analyser uses
+/// to place a fractional bin edge between two magnitudes.
+fn hermite(x: f32, y0: f32, y1: f32, y2: f32, y3: f32) -> f32 {
+    let c0 = y1;
+    let c1 = 0.5 * (y2 - y0);
+    let c3 = 1.5 * (y1 - y2) + 0.5 * (y3 - y0);
+    let c2 = y0 - y1 + c1 - c3;
+    ((c3 * x + c2) * x + c1) * x + c0
 }
 
 /// Fills `out` with a Hann window of `out.len()` points.
@@ -359,15 +370,6 @@ pub fn magnitude_spectrum(input: &[f32], out: &mut [f32]) {
 fn clamp_fft_size(requested: usize) -> usize {
     let clamped = requested.clamp(256, 4_096);
     clamped.next_power_of_two().min(4_096)
-}
-
-/// Converts a band edge expressed in bins into an index, clamped to `limit`.
-fn bin_index(value: f32, limit: usize) -> usize {
-    // Band edges are derived from the transform size, so they always fit; the lint is
-    // about the general case, not this one.
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let index = value.round().max(0.0) as usize;
-    index.min(limit)
 }
 
 /// Cosine and sine tables for a transform of `size` points.
