@@ -6,7 +6,7 @@
 use std::ffi::c_void;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use wa_audio::{NullPump, NullSink};
@@ -326,8 +326,14 @@ fn wait_for_bands_to_rise(app: &mut UiApp, pump: &NullPump) {
     panic!("timed out waiting for the bands to rise");
 }
 
+/// The two spectrum tests below drive a manually paced sink; run them one at
+/// a time so their decode threads do not starve each other on a loaded
+/// runner.
+static SPECTRUM_TEST_LOCK: Mutex<()> = Mutex::new(());
+
 #[test]
 fn stopping_zeroes_the_spectrum_bands() {
+    let _guard = SPECTRUM_TEST_LOCK.lock().expect("spectrum test lock");
     let (mut app, pump) = app_manual();
     app.handle_action(UiAction::AddPaths(vec![fixture("chirp_44100_stereo.wav")]))
         .expect("add");
@@ -352,6 +358,7 @@ fn stopping_zeroes_the_spectrum_bands() {
 
 #[test]
 fn pausing_freezes_the_spectrum_bands() {
+    let _guard = SPECTRUM_TEST_LOCK.lock().expect("spectrum test lock");
     let (mut app, pump) = app_manual();
     app.handle_action(UiAction::AddPaths(vec![fixture("chirp_44100_stereo.wav")]))
         .expect("add");
