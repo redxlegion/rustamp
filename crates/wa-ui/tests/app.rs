@@ -144,6 +144,7 @@ fn wait_until(what: &str, mut condition: impl FnMut() -> bool) {
 
 #[test]
 fn focus_next_walks_the_widgets_in_layout_order_and_wraps() {
+    let _guard = APP_TEST_LOCK.lock().expect("app test lock");
     let mut app = app();
     assert_eq!(app.model().focus, None, "the focus starts nowhere");
 
@@ -165,6 +166,7 @@ fn focus_next_walks_the_widgets_in_layout_order_and_wraps() {
 
 #[test]
 fn focus_previous_walks_the_widgets_backwards() {
+    let _guard = APP_TEST_LOCK.lock().expect("app test lock");
     let mut app = app();
 
     // From nowhere, the focus wraps around to the last widget.
@@ -191,6 +193,7 @@ fn focus_previous_walks_the_widgets_backwards() {
 
 #[test]
 fn activating_the_play_button_plays_the_track() {
+    let _guard = APP_TEST_LOCK.lock().expect("app test lock");
     let mut app = app();
     app.handle_action(UiAction::AddPaths(vec![fixture("chirp_44100_stereo.wav")]))
         .expect("add");
@@ -208,6 +211,7 @@ fn activating_the_play_button_plays_the_track() {
 
 #[test]
 fn activating_the_shuffle_toggle_toggles_shuffle() {
+    let _guard = APP_TEST_LOCK.lock().expect("app test lock");
     let mut app = app();
 
     let shuffle = FocusTarget::ALL
@@ -226,6 +230,7 @@ fn activating_the_shuffle_toggle_toggles_shuffle() {
 
 #[test]
 fn activating_a_window_button_asks_the_host_to_open_the_window() {
+    let _guard = APP_TEST_LOCK.lock().expect("app test lock");
     let mut app = app();
 
     let equalizer = FocusTarget::ALL
@@ -253,6 +258,7 @@ fn activating_a_window_button_asks_the_host_to_open_the_window() {
 
 #[test]
 fn opening_files_is_the_hosts_work() {
+    let _guard = APP_TEST_LOCK.lock().expect("app test lock");
     let mut app = app();
     let error = app
         .handle_action(UiAction::OpenFiles)
@@ -265,6 +271,7 @@ fn opening_files_is_the_hosts_work() {
 
 #[test]
 fn the_marquee_scrolls_while_motion_is_allowed() {
+    let _guard = APP_TEST_LOCK.lock().expect("app test lock");
     let mut app = app_with(motion_settings(false));
     app.handle_action(UiAction::AddPaths(vec![fixture("chirp_44100_stereo.wav")]))
         .expect("add");
@@ -287,6 +294,7 @@ fn the_marquee_scrolls_while_motion_is_allowed() {
 
 #[test]
 fn reduced_motion_freezes_the_marquee_and_the_bands() {
+    let _guard = APP_TEST_LOCK.lock().expect("app test lock");
     let mut app = app_with(motion_settings(true));
     app.handle_action(UiAction::AddPaths(vec![fixture("chirp_44100_stereo.wav")]))
         .expect("add");
@@ -326,14 +334,14 @@ fn wait_for_bands_to_rise(app: &mut UiApp, pump: &NullPump) {
     panic!("timed out waiting for the bands to rise");
 }
 
-/// The two spectrum tests below drive a manually paced sink; run them one at
-/// a time so their decode threads do not starve each other on a loaded
+/// Every test in this file drives a real player with its own decode thread;
+/// run them one at a time so the decode threads are not starved on a loaded
 /// runner.
-static SPECTRUM_TEST_LOCK: Mutex<()> = Mutex::new(());
+static APP_TEST_LOCK: Mutex<()> = Mutex::new(());
 
 #[test]
 fn stopping_zeroes_the_spectrum_bands() {
-    let _guard = SPECTRUM_TEST_LOCK.lock().expect("spectrum test lock");
+    let _guard = APP_TEST_LOCK.lock().expect("app test lock");
     let (mut app, pump) = app_manual();
     app.handle_action(UiAction::AddPaths(vec![fixture("chirp_44100_stereo.wav")]))
         .expect("add");
@@ -358,7 +366,7 @@ fn stopping_zeroes_the_spectrum_bands() {
 
 #[test]
 fn pausing_freezes_the_spectrum_bands() {
-    let _guard = SPECTRUM_TEST_LOCK.lock().expect("spectrum test lock");
+    let _guard = APP_TEST_LOCK.lock().expect("app test lock");
     let (mut app, pump) = app_manual();
     app.handle_action(UiAction::AddPaths(vec![fixture("chirp_44100_stereo.wav")]))
         .expect("add");
@@ -384,6 +392,7 @@ fn pausing_freezes_the_spectrum_bands() {
 
 #[test]
 fn transport_actions_reach_the_player() {
+    let _guard = APP_TEST_LOCK.lock().expect("app test lock");
     let mut app = app();
     app.handle_action(UiAction::AddPaths(vec![fixture("chirp_44100_stereo.wav")]))
         .expect("add");
@@ -401,6 +410,7 @@ fn transport_actions_reach_the_player() {
 
 #[test]
 fn seek_actions_move_the_position() {
+    let _guard = APP_TEST_LOCK.lock().expect("app test lock");
     let mut app = app();
     app.handle_action(UiAction::AddPaths(vec![fixture("chirp_44100_stereo.wav")]))
         .expect("add");
@@ -417,6 +427,7 @@ fn seek_actions_move_the_position() {
 
 #[test]
 fn playlist_actions_update_the_model() {
+    let _guard = APP_TEST_LOCK.lock().expect("app test lock");
     let mut app = app();
     app.handle_action(UiAction::AddPaths(vec![
         fixture("chirp_44100_stereo.wav"),
@@ -438,6 +449,7 @@ fn playlist_actions_update_the_model() {
 
 #[test]
 fn player_events_update_the_model() {
+    let _guard = APP_TEST_LOCK.lock().expect("app test lock");
     let mut app = app();
     app.handle_action(UiAction::AddPaths(vec![fixture("chirp_44100_stereo.wav")]))
         .expect("add");
@@ -458,6 +470,7 @@ fn player_events_update_the_model() {
 
 #[test]
 fn equalizer_actions_update_the_shared_handle() {
+    let _guard = APP_TEST_LOCK.lock().expect("app test lock");
     let mut app = app();
     app.handle_action(UiAction::SetEqBand(4, 6.0))
         .expect("set band");
@@ -470,6 +483,7 @@ fn equalizer_actions_update_the_shared_handle() {
 
 #[test]
 fn volume_and_pan_actions_clamp_and_reach_the_player() {
+    let _guard = APP_TEST_LOCK.lock().expect("app test lock");
     let mut app = app();
     app.handle_action(UiAction::SetVolume(2.0)).expect("volume");
     wait_until("volume to clamp to unity", || {
@@ -484,6 +498,7 @@ fn volume_and_pan_actions_clamp_and_reach_the_player() {
 
 #[test]
 fn shuffle_and_repeat_actions_cycle_the_player_modes() {
+    let _guard = APP_TEST_LOCK.lock().expect("app test lock");
     let mut app = app();
 
     app.handle_action(UiAction::ToggleShuffle).expect("shuffle");
@@ -507,6 +522,7 @@ fn shuffle_and_repeat_actions_cycle_the_player_modes() {
 
 #[test]
 fn visualization_polling_fills_the_bands() {
+    let _guard = APP_TEST_LOCK.lock().expect("app test lock");
     let mut app = app();
     app.handle_action(UiAction::AddPaths(vec![fixture("chirp_44100_stereo.wav")]))
         .expect("add");
@@ -530,6 +546,7 @@ fn visualization_polling_fills_the_bands() {
 
 #[test]
 fn requested_skin_load_swaps_the_active_skin() {
+    let _guard = APP_TEST_LOCK.lock().expect("app test lock");
     let mut app = app();
     let dir = std::env::temp_dir().join(format!("winamp-rs-skin-test-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -562,6 +579,7 @@ fn two_concurrent_skin_loads_both_deliver_last_wins() {
         buffer.into_inner()
     }
 
+    let _guard = APP_TEST_LOCK.lock().expect("app test lock");
     let mut app = app();
     let dir = std::env::temp_dir().join(format!("winamp-rs-skin-test-two-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -607,6 +625,7 @@ fn two_concurrent_skin_loads_both_deliver_last_wins() {
 
 #[test]
 fn failed_skin_load_keeps_the_current_skin() {
+    let _guard = APP_TEST_LOCK.lock().expect("app test lock");
     let mut app = app();
     let before = app.active_skin();
     app.request_skin_load(PathBuf::from("/nonexistent/skin.wsz"));
@@ -675,6 +694,7 @@ fn fake_vis_table() -> VisPlugin {
 
 #[test]
 fn vis_plugin_renders_into_the_host_buffer() {
+    let _guard = APP_TEST_LOCK.lock().expect("app test lock");
     let app = app();
     let table = fake_vis_table();
     let plugin = PluginVis::new(&table).expect("fake vis plugin creates");
@@ -697,6 +717,7 @@ fn vis_plugin_renders_into_the_host_buffer() {
 
 #[test]
 fn without_a_vis_plugin_the_render_returns_none() {
+    let _guard = APP_TEST_LOCK.lock().expect("app test lock");
     let app = app();
     let frame = SpectrumFrame {
         spectrum: [[-90.0; 576]; 2],
