@@ -348,6 +348,10 @@ impl UiApp {
             UiAction::SetEqBand(_, _) | UiAction::SetEqPreamp(_) | UiAction::ToggleEq => {
                 self.handle_eq(action)
             }
+            UiAction::SetTimeMode(mode) => {
+                self.model.time_mode = mode;
+                Ok(())
+            }
             UiAction::ToggleTimeMode => {
                 self.model.time_mode = match self.model.time_mode {
                     TimeMode::Elapsed => TimeMode::Remaining,

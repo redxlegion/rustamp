@@ -15,7 +15,7 @@ use wa_dsp::{EqualizerHandle, GainStageHandle, SpectrumFrame};
 use wa_player::{Player, ReplayGainSettings, SymphoniaOpener};
 use wa_plugin_api::{ABI_VERSION, HostServices, PluginHeader, Str, VisPlugin};
 use wa_plugin_host::PluginVis;
-use wa_ui::{FocusTarget, SkinLoadEvent, UiAction, UiApp, UiSettings, WindowKind};
+use wa_ui::{FocusTarget, SkinLoadEvent, TimeMode, UiAction, UiApp, UiSettings, WindowKind};
 
 const TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -544,6 +544,22 @@ fn shuffle_and_repeat_actions_cycle_the_player_modes() {
     wait_until("repeat to become off", || {
         app.player_status().repeat == wa_player::RepeatMode::Off
     });
+}
+
+#[test]
+fn setting_the_time_mode_switches_the_clock() {
+    let _guard = APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut app = app();
+
+    app.handle_action(UiAction::SetTimeMode(TimeMode::Remaining))
+        .expect("set remaining");
+    assert_eq!(app.model().time_mode, TimeMode::Remaining);
+
+    app.handle_action(UiAction::SetTimeMode(TimeMode::Elapsed))
+        .expect("set elapsed");
+    assert_eq!(app.model().time_mode, TimeMode::Elapsed);
 }
 
 #[test]

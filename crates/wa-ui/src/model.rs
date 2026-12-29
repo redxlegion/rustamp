@@ -232,6 +232,8 @@ pub enum UiAction {
     ToggleEq,
     /// Switch between elapsed and remaining time.
     ToggleTimeMode,
+    /// Show the elapsed or the remaining time.
+    SetTimeMode(TimeMode),
     /// Add files to the playlist.
     AddPaths(Vec<PathBuf>),
     /// Scroll the playlist by a number of rows.
