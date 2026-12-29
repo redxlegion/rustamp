@@ -61,7 +61,9 @@ pub fn render_snapshot(model: &UiModel, skin: &ActiveSkin, scale: u32) -> Result
             u32::try_from(rect.height).unwrap_or(0),
         );
         match kind {
-            WindowKind::Main => render_main(&mut window_canvas, model, skin, scale, true, false),
+            WindowKind::Main => {
+                render_main(&mut window_canvas, model, skin, scale, true, false, None);
+            }
             WindowKind::Equalizer => render_equalizer(&mut window_canvas, model, skin, scale),
             WindowKind::Playlist => render_playlist(&mut window_canvas, model, skin, scale),
             WindowKind::Visualization => {

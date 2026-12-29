@@ -46,6 +46,7 @@ fn the_shade_bar_renders_at_classic_size() {
         &ActiveSkin::builtin(),
         1,
         true,
+        None,
     );
 
     assert_eq!(canvas.width(), 275);
@@ -70,6 +71,7 @@ fn the_shade_bar_draws_its_transport_buttons() {
         &ActiveSkin::builtin(),
         1,
         true,
+        None,
     );
 
     let skin = ActiveSkin::builtin();
@@ -163,7 +165,15 @@ fn model(position: Duration, duration: Option<Duration>) -> UiModel {
 
 fn rendered(model: &UiModel) -> SoftwareCanvas {
     let mut canvas = SoftwareCanvas::new(MAIN_WINDOW_SIZE.0, MAIN_WINDOW_SIZE.1);
-    render_main(&mut canvas, model, &ActiveSkin::builtin(), 1, true, false);
+    render_main(
+        &mut canvas,
+        model,
+        &ActiveSkin::builtin(),
+        1,
+        true,
+        false,
+        None,
+    );
     canvas
 }
 
@@ -372,7 +382,15 @@ fn rendering_at_scale_covers_the_whole_surface() {
     let model = model(Duration::from_secs(42), Some(Duration::from_secs(180)));
     let mut canvas = SoftwareCanvas::new(MAIN_WINDOW_SIZE.0 * 2, MAIN_WINDOW_SIZE.1 * 2);
 
-    render_main(&mut canvas, &model, &ActiveSkin::builtin(), 2, true, false);
+    render_main(
+        &mut canvas,
+        &model,
+        &ActiveSkin::builtin(),
+        2,
+        true,
+        false,
+        None,
+    );
 
     let transparent = canvas
         .pixels()

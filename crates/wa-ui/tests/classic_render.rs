@@ -135,6 +135,7 @@ fn builtin_active_skin_renders_the_main_window() {
         1,
         true,
         false,
+        None,
     );
     assert_eq!(canvas.width(), 275);
     assert_eq!(canvas.height(), 116);
@@ -159,7 +160,7 @@ fn classic_skin_main_bitmap_differs_from_palette_only() {
     )]);
 
     let mut canvas = SoftwareCanvas::new(275, 116);
-    render_main(&mut canvas, &model(), &skin, 1, true, false);
+    render_main(&mut canvas, &model(), &skin, 1, true, false, None);
     assert_eq!(canvas.pixel(100, 66), Some(Color::rgb(255, 0, 0)));
 }
 
@@ -168,7 +169,7 @@ fn missing_main_bitmap_falls_back_to_palette() {
     let skin = classic_skin(&[("titlebar.bmp".to_owned(), bmp24(275, 14, |_, _| (1, 2, 3)))]);
 
     let mut canvas = SoftwareCanvas::new(275, 116);
-    render_main(&mut canvas, &model(), &skin, 1, true, false);
+    render_main(&mut canvas, &model(), &skin, 1, true, false, None);
     let palette = Skin::builtin();
     assert_eq!(canvas.pixel(100, 60), Some(palette.background));
 }
@@ -180,7 +181,7 @@ fn wrong_geometry_main_bitmap_falls_back_to_palette() {
     let skin = classic_skin(&[("main.bmp".to_owned(), bmp24(10, 10, |_, _| (255, 0, 0)))]);
 
     let mut canvas = SoftwareCanvas::new(275, 116);
-    render_main(&mut canvas, &model(), &skin, 1, true, false);
+    render_main(&mut canvas, &model(), &skin, 1, true, false, None);
     // The 10x10 sprite was not blitted anywhere; the palette background
     // shows instead of the sprite colour.
     assert_ne!(canvas.pixel(5, 5), Some(Color::rgb(255, 0, 0)));
@@ -208,7 +209,7 @@ fn bmpskn_mask_makes_outside_pixels_transparent() {
     ]);
 
     let mut canvas = SoftwareCanvas::new(275, 116);
-    render_main(&mut canvas, &model(), &skin, 1, true, false);
+    render_main(&mut canvas, &model(), &skin, 1, true, false, None);
     // The mask is applied after drawing: outside the mask the pixel is
     // transparent, inside it the drawn sprite shows.
     assert_eq!(canvas.pixel(100, 66), Some(Color::rgb(255, 0, 0)));
@@ -220,7 +221,7 @@ fn window_smaller_than_layout_is_clipped() {
     let skin = classic_skin(&[("main.bmp".to_owned(), bmp24(275, 116, |_, _| (255, 0, 0)))]);
 
     let mut canvas = SoftwareCanvas::new(100, 50);
-    render_main(&mut canvas, &model(), &skin, 1, true, false);
+    render_main(&mut canvas, &model(), &skin, 1, true, false, None);
     assert_eq!(canvas.pixel(5, 5), Some(Color::rgb(255, 0, 0)));
 }
 

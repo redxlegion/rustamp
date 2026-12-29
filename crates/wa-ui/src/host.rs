@@ -530,6 +530,10 @@ struct WindowState {
     shaded: bool,
 }
 
+// The switches are unrelated: the window level, the zoom, the easy move and
+// the focus that left the menu. Grouping them into a struct of flags would
+// hide which switch a flag belongs to.
+#[allow(clippy::struct_excessive_bools)]
 struct Host {
     app: UiApp,
     options: HostOptions,
@@ -555,6 +559,13 @@ struct Host {
     modifiers: ModifiersState,
     /// The window that has the key focus, if any.
     focused: Option<WindowId>,
+    /// The title bar button that is held down, if any.
+    pressed: Option<HitTarget>,
+    /// Whether a popup of the menu lost the key focus.
+    ///
+    /// The focus may move to another popup of the same menu, so the menu is
+    /// closed once the event queue is empty and the focus is still outside it.
+    focus_left_menu: bool,
     gpu_context: Option<GpuContext>,
     backend: Backend,
     current_skin_path: Option<PathBuf>,
@@ -580,6 +591,8 @@ impl Host {
             last_tick: None,
             modifiers: ModifiersState::empty(),
             focused: None,
+            pressed: None,
+            focus_left_menu: false,
             gpu_context: None,
             backend: Backend::Software,
             current_skin_path: None,
@@ -619,6 +632,14 @@ impl Host {
     /// Closes every open menu level.
     fn close_menu(&mut self) {
         self.menu.clear();
+    }
+
+    /// Drops the popup of `window_id` from the stack, if it is one.
+    ///
+    /// A popup the window manager closed must not stay in the stack, or the
+    /// menu would keep a level whose window is gone.
+    fn drop_popup(&mut self, window_id: WindowId) {
+        self.menu.retain(|popup| popup.window.id() != window_id);
     }
 
     /// The index of the menu level the window `window_id` shows, if any.
@@ -691,7 +712,12 @@ impl Host {
                 u32::try_from(size.0.max(1)).unwrap_or(1),
                 u32::try_from(size.1.max(1)).unwrap_or(1),
             ))
-            .with_position(winit::dpi::PhysicalPosition::new(x, y));
+            .with_position(winit::dpi::PhysicalPosition::new(x, y))
+            .with_window_level(if self.always_on_top {
+                WindowLevel::AlwaysOnTop
+            } else {
+                WindowLevel::Normal
+            });
         if active {
             attributes = attributes.with_active(true);
         }
@@ -909,9 +935,17 @@ impl Host {
         match kind {
             WindowKind::Main => {
                 if shaded {
-                    render_main_shaded(&mut canvas, model, &skin, scale, active);
+                    render_main_shaded(&mut canvas, model, &skin, scale, active, self.pressed);
                 } else {
-                    render_main(&mut canvas, model, &skin, scale, active, false);
+                    render_main(
+                        &mut canvas,
+                        model,
+                        &skin,
+                        scale,
+                        active,
+                        false,
+                        self.pressed,
+                    );
                 }
             }
             WindowKind::Equalizer => render_equalizer(&mut canvas, model, &skin, scale),
@@ -978,9 +1012,17 @@ impl Host {
         match kind {
             WindowKind::Main => {
                 if shaded {
-                    render_main_shaded(&mut canvas, model, &skin, scale, active);
+                    render_main_shaded(&mut canvas, model, &skin, scale, active, self.pressed);
                 } else {
-                    render_main(&mut canvas, model, &skin, scale, active, false);
+                    render_main(
+                        &mut canvas,
+                        model,
+                        &skin,
+                        scale,
+                        active,
+                        false,
+                        self.pressed,
+                    );
                 }
             }
             WindowKind::Equalizer => render_equalizer(&mut canvas, model, &skin, scale),
@@ -1093,6 +1135,7 @@ impl Host {
         state: ElementState,
     ) {
         if state == ElementState::Released {
+            self.pressed = None;
             if self.drag.is_some_and(|(id, _)| id == window_id) {
                 self.drag = None;
             }
@@ -1119,6 +1162,14 @@ impl Host {
                 let _ = state.window.drag_window();
             }
             return;
+        };
+
+        self.pressed = match target {
+            HitTarget::MenuButton
+            | HitTarget::MinimizeButton
+            | HitTarget::ShadeButton
+            | HitTarget::CloseButton => Some(target),
+            _ => None,
         };
 
         if self.handle_title_bar_button(event_loop, window_id, target) {
@@ -1540,6 +1591,9 @@ impl Host {
         for state in &self.windows {
             state.window.set_window_level(level);
         }
+        for popup in &self.menu {
+            popup.window.set_window_level(level);
+        }
     }
 
     /// Draws the windows at twice the size, or at the user's zoom.
@@ -1928,7 +1982,10 @@ impl ApplicationHandler for Host {
                     // new window belongs to.
                     self.focused = None;
                     if self.menu_level(window_id).is_some() {
-                        self.close_menu();
+                        // The focus may move to another popup of the same
+                        // menu, so the menu is closed once the event queue is
+                        // empty and the focus is still outside the menu.
+                        self.focus_left_menu = true;
                     }
                 }
             }
@@ -1970,10 +2027,13 @@ impl ApplicationHandler for Host {
                 phase: _,
             } => self.handle_mouse_wheel(window_id, delta),
             WindowEvent::KeyboardInput { event, .. } => {
-                if let Some(level) = self.menu_level(window_id) {
-                    self.handle_menu_key(event_loop, level, &event);
-                } else {
+                // The keys go to the root popup, but they belong to the
+                // deepest open level, the one the pointer is in.
+                if self.menu.is_empty() {
                     self.handle_keyboard(event_loop, window_id, &event);
+                } else {
+                    let level = self.menu.len() - 1;
+                    self.handle_menu_key(event_loop, level, &event);
                 }
             }
             WindowEvent::ModifiersChanged(modifiers) => {
@@ -1991,9 +2051,11 @@ impl ApplicationHandler for Host {
                 } else {
                     self.windows.retain(|state| state.window.id() != window_id);
                 }
+                self.drop_popup(window_id);
             }
             WindowEvent::Destroyed => {
                 self.windows.retain(|state| state.window.id() != window_id);
+                self.drop_popup(window_id);
             }
             WindowEvent::DroppedFile(path) => {
                 let _ = self.app.handle_action(UiAction::AddPaths(vec![path]));
@@ -2039,6 +2101,18 @@ impl ApplicationHandler for Host {
         // pointer and the keyboard.
         for popup in &self.menu {
             popup.window.request_redraw();
+        }
+
+        // A popup that lost the key focus closes the menu, unless the focus
+        // moved to another popup of the same menu.
+        if self.focus_left_menu {
+            self.focus_left_menu = false;
+            let focus_in_menu = self
+                .focused
+                .is_some_and(|window_id| self.menu_level(window_id).is_some());
+            if !focus_in_menu {
+                self.close_menu();
+            }
         }
 
         event_loop.set_control_flow(ControlFlow::WaitUntil(now + Duration::from_millis(16)));

@@ -311,15 +311,16 @@ pub fn render_main(
     scale: u32,
     active: bool,
     shaded: bool,
+    pressed: Option<HitTarget>,
 ) {
     let scale = scale.max(1);
     if scale == 1 {
-        draw_main(canvas, model, skin, active, shaded);
+        draw_main(canvas, model, skin, active, shaded, pressed);
         return;
     }
 
     let mut scaled = ScaledCanvas::new(canvas, scale);
-    draw_main(&mut scaled, model, skin, active, shaded);
+    draw_main(&mut scaled, model, skin, active, shaded, pressed);
 }
 
 /// Renders the main window in windowshade mode into `canvas`, which must be
@@ -333,19 +334,26 @@ pub fn render_main_shaded(
     skin: &ActiveSkin,
     scale: u32,
     active: bool,
+    pressed: Option<HitTarget>,
 ) {
     let scale = scale.max(1);
     if scale == 1 {
-        draw_main_shaded(canvas, model, skin, active);
+        draw_main_shaded(canvas, model, skin, active, pressed);
         return;
     }
 
     let mut scaled = ScaledCanvas::new(canvas, scale);
-    draw_main_shaded(&mut scaled, model, skin, active);
+    draw_main_shaded(&mut scaled, model, skin, active, pressed);
 }
 
 /// Draws the windowshade bar at logical scale.
-fn draw_main_shaded(canvas: &mut impl Canvas, model: &UiModel, skin: &ActiveSkin, active: bool) {
+fn draw_main_shaded(
+    canvas: &mut impl Canvas,
+    model: &UiModel,
+    skin: &ActiveSkin,
+    active: bool,
+    pressed: Option<HitTarget>,
+) {
     let layout = shade_layout();
     canvas.clear(skin.palette.background);
 
@@ -365,8 +373,18 @@ fn draw_main_shaded(canvas: &mut impl Canvas, model: &UiModel, skin: &ActiveSkin
     // The shade and close buttons; the strip carries the rest of the bar's art.
     let art = skin.title_bar_art();
     if let Some(art) = &art {
-        canvas.blit(&art.shade_shaded, layout.shade_button);
-        canvas.blit(&art.close, layout.close_button);
+        let shade = if pressed == Some(HitTarget::ShadeButton) {
+            &art.shade_shaded_pressed
+        } else {
+            &art.shade_shaded
+        };
+        let close = if pressed == Some(HitTarget::CloseButton) {
+            &art.close_pressed
+        } else {
+            &art.close
+        };
+        canvas.blit(shade, layout.shade_button);
+        canvas.blit(close, layout.close_button);
     } else {
         draw_centred_text(canvas, layout.shade_button, "^", skin.palette.button_text);
         draw_centred_text(canvas, layout.close_button, "X", skin.palette.button_text);
@@ -388,6 +406,10 @@ fn draw_shade_transport_buttons(
     skin: &ActiveSkin,
     layout: &ShadeLayout,
 ) {
+    if skin.title_bar_art().is_some() {
+        // The strip carries the buttons' art, and nothing is drawn over it.
+        return;
+    }
     for (button, rect) in layout.buttons {
         let active = match button {
             TransportButton::Play => model.status.state == PlaybackState::Playing,
@@ -462,19 +484,29 @@ fn draw_shade_clock(
     layout: &ShadeLayout,
 ) {
     let text = model.time_text();
-    match skin.sprite_font(FontKind::Text) {
-        Some(font) => {
-            draw_sprite_text(canvas, &font, layout.clock.x + 4, layout.clock.y, &text);
+    // The original draws the sign of the remaining time before the digits,
+    // and the digits where the elapsed time starts.
+    let (sign, digits) = match text.strip_prefix('-') {
+        Some(digits) => ("-", digits),
+        None => ("", text.as_str()),
+    };
+    let digits_x = layout.clock.x + 4;
+    if let Some(font) = skin.sprite_font(FontKind::Text) {
+        if !sign.is_empty() {
+            draw_sprite_text(canvas, &font, layout.clock.x, layout.clock.y, sign);
         }
-        None => {
+        draw_sprite_text(canvas, &font, digits_x, layout.clock.y, digits);
+    } else {
+        if !sign.is_empty() {
             canvas.draw_text(
-                layout.clock.x + 4,
+                layout.clock.x,
                 layout.clock.y,
-                &text,
+                sign,
                 skin.palette.panel_text,
                 1,
             );
         }
+        canvas.draw_text(digits_x, layout.clock.y, digits, skin.palette.panel_text, 1);
     }
 }
 
@@ -530,7 +562,10 @@ fn draw_shade_position(
 ) {
     let rect = layout.position;
     let fraction = model.position_fraction().unwrap_or(0.0);
-    let offset = round_to_i32(fraction * 12.0).clamp(1, 13);
+    // The original's knob: the position in the 248 pixel wide bar, times 12
+    // over 256, plus one, and never past the end of the track.
+    let position = round_to_i32(fraction * 248.0);
+    let offset = (position * 12 / 256 + 1).clamp(1, 13);
 
     // The classic has three knob shapes; the position picks one.
     let shape = if offset < 6 {
@@ -561,6 +596,7 @@ fn draw_main(
     skin: &ActiveSkin,
     active: bool,
     shaded: bool,
+    pressed: Option<HitTarget>,
 ) {
     let layout = main_layout(skin.palette);
     canvas.clear(skin.palette.background);
@@ -620,7 +656,7 @@ fn draw_main(
             skin.palette.title_text,
         );
     }
-    draw_title_bar_buttons(canvas, skin, &layout, shaded);
+    draw_title_bar_buttons(canvas, skin, &layout, shaded, pressed);
 
     canvas.fill_rect(layout.time_display, skin.palette.panel);
     let time_text = model.time_text();
@@ -687,6 +723,7 @@ fn draw_title_bar_buttons(
     skin: &ActiveSkin,
     layout: &MainLayout,
     shaded: bool,
+    pressed: Option<HitTarget>,
 ) {
     let Some(art) = skin.title_bar_art() else {
         canvas.fill_rect(layout.menu_button, skin.palette.button);
@@ -701,15 +738,38 @@ fn draw_title_bar_buttons(
         return;
     };
 
-    canvas.blit(&art.icon, layout.menu_button);
-    canvas.blit(&art.minimize, layout.minimize_button);
-    let shade = if shaded {
-        &art.shade_shaded
+    let icon = if pressed == Some(HitTarget::MenuButton) {
+        &art.icon_pressed
     } else {
-        &art.shade
+        &art.icon
     };
-    canvas.blit(shade, layout.shade_button);
-    canvas.blit(&art.close, layout.close_button);
+    let minimize = if pressed == Some(HitTarget::MinimizeButton) {
+        &art.minimize_pressed
+    } else {
+        &art.minimize
+    };
+    let (shade, shade_pressed) = if shaded {
+        (&art.shade_shaded, &art.shade_shaded_pressed)
+    } else {
+        (&art.shade, &art.shade_pressed)
+    };
+    let close = if pressed == Some(HitTarget::CloseButton) {
+        &art.close_pressed
+    } else {
+        &art.close
+    };
+
+    canvas.blit(icon, layout.menu_button);
+    canvas.blit(minimize, layout.minimize_button);
+    canvas.blit(
+        if pressed == Some(HitTarget::ShadeButton) {
+            shade_pressed
+        } else {
+            shade
+        },
+        layout.shade_button,
+    );
+    canvas.blit(close, layout.close_button);
 }
 
 /// Draws the transport buttons, sliders, and toggles over the main window.
