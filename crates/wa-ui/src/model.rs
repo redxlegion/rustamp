@@ -163,6 +163,14 @@ pub enum TransportButton {
 pub enum HitTarget {
     /// The window title bar.
     TitleBar,
+    /// The menu button in the title bar's top-left corner.
+    MenuButton,
+    /// The minimize button in the title bar's top-right corner.
+    MinimizeButton,
+    /// The shade button in the title bar's top-right corner.
+    ShadeButton,
+    /// The close button in the title bar's top-right corner.
+    CloseButton,
     /// The elapsed/remaining time display.
     TimeDisplay,
     /// The track title marquee.

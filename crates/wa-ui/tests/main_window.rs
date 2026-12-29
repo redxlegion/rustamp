@@ -10,6 +10,44 @@ use wa_ui::{
     TransportButton, UiAction, UiModel, main_action, main_hit_test, main_layout, render_main,
 };
 
+mod support;
+
+#[test]
+fn the_title_bar_buttons_are_at_the_classic_positions() {
+    let skin = Skin::builtin();
+
+    assert_eq!(main_hit_test(6, 3, skin), Some(HitTarget::MenuButton));
+    assert_eq!(main_hit_test(244, 3, skin), Some(HitTarget::MinimizeButton));
+    assert_eq!(main_hit_test(254, 3, skin), Some(HitTarget::ShadeButton));
+    assert_eq!(main_hit_test(264, 3, skin), Some(HitTarget::CloseButton));
+}
+
+#[test]
+fn the_buttons_win_over_the_title_bar() {
+    let skin = Skin::builtin();
+    assert_eq!(main_hit_test(20, 3, skin), Some(HitTarget::TitleBar));
+}
+
+#[test]
+fn a_classic_skin_has_the_title_bar_button_art() {
+    let bytes = support::make_zip(&[(
+        "titlebar.bmp".to_owned(),
+        support::bmp24(344, 87, |_, _| (10, 20, 30)),
+    )]);
+    let skin = wa_skin::load(&bytes).expect("a classic skin");
+    let active = ActiveSkin::from_skin(skin);
+
+    assert!(active.title_bar_art().is_some());
+    assert!(active.title_bar_strip(true, false).is_some());
+}
+
+#[test]
+fn a_modern_skin_has_no_title_bar_button_art() {
+    let skin = ActiveSkin::builtin();
+    assert!(skin.title_bar_art().is_none());
+    assert!(skin.title_bar_strip(true, false).is_none());
+}
+
 fn status(position: Duration, duration: Option<Duration>) -> PlayerStatus {
     PlayerStatus {
         state: PlaybackState::Playing,
@@ -35,7 +73,7 @@ fn model(position: Duration, duration: Option<Duration>) -> UiModel {
 
 fn rendered(model: &UiModel) -> SoftwareCanvas {
     let mut canvas = SoftwareCanvas::new(MAIN_WINDOW_SIZE.0, MAIN_WINDOW_SIZE.1);
-    render_main(&mut canvas, model, &ActiveSkin::builtin(), 1);
+    render_main(&mut canvas, model, &ActiveSkin::builtin(), 1, true, false);
     canvas
 }
 
@@ -244,7 +282,7 @@ fn rendering_at_scale_covers_the_whole_surface() {
     let model = model(Duration::from_secs(42), Some(Duration::from_secs(180)));
     let mut canvas = SoftwareCanvas::new(MAIN_WINDOW_SIZE.0 * 2, MAIN_WINDOW_SIZE.1 * 2);
 
-    render_main(&mut canvas, &model, &ActiveSkin::builtin(), 2);
+    render_main(&mut canvas, &model, &ActiveSkin::builtin(), 2, true, false);
 
     let transparent = canvas
         .pixels()

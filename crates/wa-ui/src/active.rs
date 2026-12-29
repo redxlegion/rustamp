@@ -89,6 +89,51 @@ impl ActiveSkin {
         self.classic.as_deref().and_then(|skin| skin.font(kind))
     }
 
+    /// The classic title bar button art, when the skin has it.
+    ///
+    /// The classic skin's `titlebar.bmp` is 344×87: the button art sits in the
+    /// first 27 columns and the title bar strip follows it. A skin with a
+    /// smaller `titlebar.bmp` — the Winamp 5 default skin's plain 275×14 bar —
+    /// has no button art, and the window draws the buttons with the palette.
+    pub fn title_bar_art(&self) -> Option<TitleBarArt> {
+        let icon = self.cut("titlebar.bmp", 0, 0, 9, 9)?;
+        let icon_pressed = self.cut("titlebar.bmp", 0, 9, 9, 9)?;
+        let minimize = self.cut("titlebar.bmp", 9, 0, 9, 9)?;
+        let minimize_pressed = self.cut("titlebar.bmp", 9, 9, 9, 9)?;
+        let shade = self.cut("titlebar.bmp", 0, 18, 9, 9)?;
+        let shade_pressed = self.cut("titlebar.bmp", 9, 18, 9, 9)?;
+        let shade_shaded = self.cut("titlebar.bmp", 0, 27, 9, 9)?;
+        let shade_shaded_pressed = self.cut("titlebar.bmp", 9, 27, 9, 9)?;
+        let close = self.cut("titlebar.bmp", 18, 0, 9, 9)?;
+        let close_pressed = self.cut("titlebar.bmp", 18, 9, 9, 9)?;
+        Some(TitleBarArt {
+            icon,
+            icon_pressed,
+            minimize,
+            minimize_pressed,
+            shade,
+            shade_pressed,
+            shade_shaded,
+            shade_shaded_pressed,
+            close,
+            close_pressed,
+        })
+    }
+
+    /// The classic 275×14 title bar strip, when the skin has it.
+    ///
+    /// The strip sits at column 27 of `titlebar.bmp`; its row depends on the
+    /// window's state: active, inactive, or one of the two shade-mode rows.
+    pub fn title_bar_strip(&self, active: bool, shaded: bool) -> Option<Sprite> {
+        let row = match (active, shaded) {
+            (true, false) => 0,
+            (false, false) => 15,
+            (true, true) => 29,
+            (false, true) => 42,
+        };
+        self.cut("titlebar.bmp", 27, row, 275, 14)
+    }
+
     /// The `*.bmpskn` window shape for `window` (e.g. `"main"`), as a
     /// [`Shape::Mask`]. `None` when the skin has no mask for the window.
     pub fn mask(&self, window: &str) -> Option<Shape> {
@@ -144,6 +189,31 @@ impl ActiveSkin {
             canvas.blit(&sprite, rect);
         }
     }
+}
+
+/// The classic title bar button art, when the skin has it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TitleBarArt {
+    /// The app-icon button, drawn as the menu button.
+    pub icon: Sprite,
+    /// The app-icon button, pressed.
+    pub icon_pressed: Sprite,
+    /// The minimize button.
+    pub minimize: Sprite,
+    /// The minimize button, pressed.
+    pub minimize_pressed: Sprite,
+    /// The shade button.
+    pub shade: Sprite,
+    /// The shade button, pressed.
+    pub shade_pressed: Sprite,
+    /// The shade button, in shade mode.
+    pub shade_shaded: Sprite,
+    /// The shade button, in shade mode, pressed.
+    pub shade_shaded_pressed: Sprite,
+    /// The close button.
+    pub close: Sprite,
+    /// The close button, pressed.
+    pub close_pressed: Sprite,
 }
 
 /// Converts a wa-skin [`Bitmap`] to a wa-ui [`Sprite`].

@@ -29,6 +29,14 @@ pub const MAIN_WINDOW_SIZE: (u32, u32) = (275, 116);
 pub struct MainLayout {
     /// Title bar.
     pub title_bar: Rect,
+    /// The menu button in the title bar's top-left corner.
+    pub menu_button: Rect,
+    /// The minimize button in the title bar's top-right corner.
+    pub minimize_button: Rect,
+    /// The shade button in the title bar's top-right corner.
+    pub shade_button: Rect,
+    /// The close button in the title bar's top-right corner.
+    pub close_button: Rect,
     /// Time display.
     pub time_display: Rect,
     /// Track title marquee.
@@ -60,6 +68,10 @@ pub struct MainLayout {
 pub fn main_layout(skin: &Skin) -> MainLayout {
     MainLayout {
         title_bar: Rect::new(0, 0, 275, skin.title_bar_height),
+        menu_button: Rect::new(6, 3, 9, 9),
+        minimize_button: Rect::new(244, 3, 9, 9),
+        shade_button: Rect::new(254, 3, 9, 9),
+        close_button: Rect::new(264, 3, 9, 9),
         time_display: Rect::new(8, 18, 88, 20),
         title: Rect::new(104, 18, 163, 20),
         info: Rect::new(8, 42, 88, 14),
@@ -107,6 +119,20 @@ pub fn focus_rect(target: FocusTarget, layout: &MainLayout) -> Option<Rect> {
 pub fn main_hit_test(x: i32, y: i32, skin: &Skin) -> Option<HitTarget> {
     let layout = main_layout(skin);
 
+    // The title bar's buttons win over the title bar itself, which is the
+    // window's drag handle.
+    if layout.menu_button.contains(x, y) {
+        return Some(HitTarget::MenuButton);
+    }
+    if layout.minimize_button.contains(x, y) {
+        return Some(HitTarget::MinimizeButton);
+    }
+    if layout.shade_button.contains(x, y) {
+        return Some(HitTarget::ShadeButton);
+    }
+    if layout.close_button.contains(x, y) {
+        return Some(HitTarget::CloseButton);
+    }
     if layout.title_bar.contains(x, y) {
         return Some(HitTarget::TitleBar);
     }
@@ -175,6 +201,10 @@ pub fn main_action(target: HitTarget, x: i32, skin: &Skin) -> Option<UiAction> {
         HitTarget::RepeatToggle => Some(UiAction::CycleRepeat),
         HitTarget::TimeDisplay => Some(UiAction::ToggleTimeMode),
         HitTarget::TitleBar
+        | HitTarget::MenuButton
+        | HitTarget::MinimizeButton
+        | HitTarget::ShadeButton
+        | HitTarget::CloseButton
         | HitTarget::Title
         | HitTarget::Info
         | HitTarget::Visualizer
@@ -188,19 +218,35 @@ pub fn main_action(target: HitTarget, x: i32, skin: &Skin) -> Option<UiAction> {
 
 /// Renders the main window into `canvas`, which must be [`MAIN_WINDOW_SIZE`] times
 /// `scale`.
-pub fn render_main(canvas: &mut impl Canvas, model: &UiModel, skin: &ActiveSkin, scale: u32) {
+///
+/// `active` says whether the window has the focus, and `shaded` whether it is
+/// drawn as the windowshade bar.
+pub fn render_main(
+    canvas: &mut impl Canvas,
+    model: &UiModel,
+    skin: &ActiveSkin,
+    scale: u32,
+    active: bool,
+    shaded: bool,
+) {
     let scale = scale.max(1);
     if scale == 1 {
-        draw_main(canvas, model, skin);
+        draw_main(canvas, model, skin, active, shaded);
         return;
     }
 
     let mut scaled = ScaledCanvas::new(canvas, scale);
-    draw_main(&mut scaled, model, skin);
+    draw_main(&mut scaled, model, skin, active, shaded);
 }
 
 /// Draws the window at logical scale.
-fn draw_main(canvas: &mut impl Canvas, model: &UiModel, skin: &ActiveSkin) {
+fn draw_main(
+    canvas: &mut impl Canvas,
+    model: &UiModel,
+    skin: &ActiveSkin,
+    active: bool,
+    shaded: bool,
+) {
     let layout = main_layout(skin.palette);
     canvas.clear(skin.palette.background);
     draw_backdrop(canvas, skin);
@@ -223,17 +269,30 @@ fn draw_main(canvas: &mut impl Canvas, model: &UiModel, skin: &ActiveSkin) {
             ),
         );
     }
-    if let Some(titlebar) = skin
+    // The classic skin's title bar strip carries the button art and the
+    // window's state; a skin with a plain 275×14 bar is drawn whole.
+    let strip = skin.title_bar_strip(active, shaded);
+    let plain = skin
         .sprite("titlebar.bmp")
-        .filter(|sprite| (sprite.width, sprite.height) == (MAIN_WINDOW_WIDTH, TITLEBAR_HEIGHT))
-    {
+        .filter(|sprite| (sprite.width, sprite.height) == (MAIN_WINDOW_WIDTH, TITLEBAR_HEIGHT));
+    if let Some(strip) = &strip {
         canvas.blit(
-            &titlebar,
+            strip,
             Rect::new(
                 0,
                 0,
-                i32::try_from(titlebar.width).unwrap_or(i32::MAX),
-                i32::try_from(titlebar.height).unwrap_or(i32::MAX),
+                i32::try_from(strip.width).unwrap_or(i32::MAX),
+                i32::try_from(strip.height).unwrap_or(i32::MAX),
+            ),
+        );
+    } else if let Some(plain) = &plain {
+        canvas.blit(
+            plain,
+            Rect::new(
+                0,
+                0,
+                i32::try_from(plain.width).unwrap_or(i32::MAX),
+                i32::try_from(plain.height).unwrap_or(i32::MAX),
             ),
         );
     }
@@ -246,6 +305,7 @@ fn draw_main(canvas: &mut impl Canvas, model: &UiModel, skin: &ActiveSkin) {
             skin.palette.title_text,
         );
     }
+    draw_title_bar_buttons(canvas, skin, &layout, shaded);
 
     canvas.fill_rect(layout.time_display, skin.palette.panel);
     let time_text = model.time_text();
@@ -301,6 +361,40 @@ fn draw_main(canvas: &mut impl Canvas, model: &UiModel, skin: &ActiveSkin) {
     if let Some(shape) = skin.mask("main") {
         canvas.apply_shape(&shape);
     }
+}
+
+/// Draws the title bar's four buttons.
+///
+/// A classic skin's button art is cut from `titlebar.bmp`; a skin without it
+/// gets the buttons drawn with the built-in palette.
+fn draw_title_bar_buttons(
+    canvas: &mut impl Canvas,
+    skin: &ActiveSkin,
+    layout: &MainLayout,
+    shaded: bool,
+) {
+    let Some(art) = skin.title_bar_art() else {
+        canvas.fill_rect(layout.menu_button, skin.palette.button);
+        draw_centred_text(
+            canvas,
+            layout.minimize_button,
+            "_",
+            skin.palette.button_text,
+        );
+        draw_centred_text(canvas, layout.shade_button, "^", skin.palette.button_text);
+        draw_centred_text(canvas, layout.close_button, "X", skin.palette.button_text);
+        return;
+    };
+
+    canvas.blit(&art.icon, layout.menu_button);
+    canvas.blit(&art.minimize, layout.minimize_button);
+    let shade = if shaded {
+        &art.shade_shaded
+    } else {
+        &art.shade
+    };
+    canvas.blit(shade, layout.shade_button);
+    canvas.blit(&art.close, layout.close_button);
 }
 
 /// Draws the transport buttons, sliders, and toggles over the main window.

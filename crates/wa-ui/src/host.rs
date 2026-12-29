@@ -573,7 +573,7 @@ impl Host {
         let mut canvas = SoftwareCanvas::new(width.get(), height.get());
         let model = self.app.model();
         match kind {
-            WindowKind::Main => render_main(&mut canvas, model, &skin, scale),
+            WindowKind::Main => render_main(&mut canvas, model, &skin, scale, true, false),
             WindowKind::Equalizer => render_equalizer(&mut canvas, model, &skin, scale),
             WindowKind::Playlist => render_playlist(&mut canvas, model, &skin, scale),
             WindowKind::Visualization => {
@@ -631,7 +631,7 @@ impl Host {
         let model = self.app.model();
         let skin = self.app.active_skin();
         match kind {
-            WindowKind::Main => render_main(&mut canvas, model, &skin, scale),
+            WindowKind::Main => render_main(&mut canvas, model, &skin, scale, true, false),
             WindowKind::Equalizer => render_equalizer(&mut canvas, model, &skin, scale),
             WindowKind::Playlist => render_playlist(&mut canvas, model, &skin, scale),
             WindowKind::Visualization => {
