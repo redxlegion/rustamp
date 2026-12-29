@@ -113,7 +113,7 @@ fn draw_playlist(canvas: &mut impl Canvas, model: &UiModel, skin: &ActiveSkin) {
             break;
         };
 
-        let selected = model.selected == Some(row.index);
+        let selected = model.selected.contains(&row.index);
         let fill = if selected {
             skin.palette.button_active
         } else if row.playing {
@@ -160,6 +160,9 @@ fn draw_playlist(canvas: &mut impl Canvas, model: &UiModel, skin: &ActiveSkin) {
 
         y += PLAYLIST_ROW_HEIGHT;
     }
+
+    // The classic draws the buttons over the bottom left of the track list.
+    crate::windows::playlist_buttons::draw_playlist_buttons(canvas, skin, None);
 
     canvas.fill_rect(layout.footer, skin.palette.title_bar);
     let count = model.playlist.len().to_string();
@@ -222,6 +225,9 @@ pub fn playlist_hit_test(x: i32, y: i32, model: &UiModel, skin: &Skin) -> Option
 
     if let Some(button) = crate::windows::chrome::title_button_at(&layout.buttons, x, y) {
         return Some(button);
+    }
+    if let Some(button) = crate::windows::playlist_buttons::playlist_button_at(x, y) {
+        return Some(HitTarget::PlaylistButton(button));
     }
     if layout.title_bar.contains(x, y) {
         return Some(HitTarget::TitleBar);

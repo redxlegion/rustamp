@@ -649,10 +649,46 @@ impl Host {
             .position(|popup| popup.window.id() == window_id)
     }
 
+    /// Handles a press on a window's title bar.
+    ///
+    /// The title bar drags the window, and a double click on it folds the
+    /// window away or brings it back.
+    fn handle_title_bar_press(&mut self, window_id: WindowId) {
+        let now = Instant::now();
+        if let Some((id, when)) = self.last_title_click
+            && id == window_id
+            && now.duration_since(when) < Duration::from_millis(400)
+        {
+            self.toggle_shade(window_id);
+            self.last_title_click = None;
+            return;
+        }
+        self.last_title_click = Some((window_id, now));
+        // The windows have no decorations, so the window manager never
+        // starts a drag; the title bar is the only handle.
+        if let Some(state) = self
+            .windows
+            .iter()
+            .find(|state| state.window.id() == window_id)
+        {
+            let _ = state.window.drag_window();
+        }
+    }
+
     /// Opens the main menu below the menu button.
     fn open_menu(&mut self, event_loop: &ActiveEventLoop, window_id: WindowId) {
+        self.open_menu_tree(event_loop, window_id, MenuTree::Main);
+    }
+
+    /// Opens a menu below a button of a window.
+    fn open_menu_tree(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        window_id: WindowId,
+        tree: MenuTree,
+    ) {
         self.close_menu();
-        let items = crate::menu::main_menu(&self.menu_context());
+        let items = tree.items(self.menu_context());
         let Some(state) = self
             .windows
             .iter()
@@ -665,7 +701,7 @@ impl Host {
         };
         let scale = i32::try_from(self.logical_scale()).unwrap_or(1);
         // The menu opens under the button it belongs to.
-        let position = (origin.x + 6 * scale, origin.y + 12 * scale);
+        let position = (origin.x + tree.x() * scale, origin.y + tree.y() * scale);
         self.create_menu_popup(event_loop, items, Vec::new(), position, true);
     }
 
@@ -1153,6 +1189,17 @@ impl Host {
         button: MouseButton,
         state: ElementState,
     ) {
+        self.handle_mouse_press(event_loop, window_id, button, state);
+    }
+
+    /// Handles a press of the mouse.
+    fn handle_mouse_press(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        window_id: WindowId,
+        button: MouseButton,
+        state: ElementState,
+    ) {
         if state == ElementState::Released {
             self.pressed = None;
             if self.drag.is_some_and(|(id, _)| id == window_id) {
@@ -1195,26 +1242,14 @@ impl Host {
             return;
         }
 
+        // The playlist's buttons open the menus of the classic.
+        if let HitTarget::PlaylistButton(button) = target {
+            self.open_menu_tree(event_loop, window_id, MenuTree::of(button));
+            return;
+        }
+
         if matches!(target, HitTarget::TitleBar) {
-            let now = Instant::now();
-            if let Some((id, when)) = self.last_title_click
-                && id == window_id
-                && now.duration_since(when) < Duration::from_millis(400)
-            {
-                self.toggle_shade(window_id);
-                self.last_title_click = None;
-                return;
-            }
-            self.last_title_click = Some((window_id, now));
-            // The windows have no decorations, so the window manager never
-            // starts a drag; the title bar is the only handle.
-            if let Some(state) = self
-                .windows
-                .iter()
-                .find(|state| state.window.id() == window_id)
-            {
-                let _ = state.window.drag_window();
-            }
+            self.handle_title_bar_press(window_id);
             return;
         }
 
@@ -1283,6 +1318,7 @@ impl Host {
     fn perform_host_command(&mut self, event_loop: &ActiveEventLoop, command: HostCommand) {
         match command {
             HostCommand::OpenFilesAndPlay => self.open_files_dialog_and_play(),
+            HostCommand::AddFilesToPlaylist => self.open_files_dialog_and_add(),
             HostCommand::OpenSkinDialog => self.open_skin_dialog(),
             HostCommand::LoadBuiltinSkin => self.load_builtin_skin(),
             HostCommand::SetAlwaysOnTop(on) => self.set_always_on_top(on),
@@ -1307,6 +1343,17 @@ impl Host {
         }
         let _ = self.app.handle_action(UiAction::AddPaths(paths));
         let _ = self.app.handle_action(UiAction::PlayIndex(0));
+    }
+
+    /// Opens the file dialog and adds the chosen files to the playlist.
+    fn open_files_dialog_and_add(&mut self) {
+        let Some(paths) = rfd::FileDialog::new().pick_files() else {
+            return;
+        };
+        if paths.is_empty() {
+            return;
+        }
+        let _ = self.app.handle_action(UiAction::AddPaths(paths));
     }
 
     /// Opens the skin dialog and loads the chosen skin.

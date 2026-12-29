@@ -631,9 +631,9 @@ fn render_snapshot_from_files(
     });
     model.playlist = rows;
     model.selected = if model.playlist.is_empty() {
-        None
+        Vec::new()
     } else {
-        Some(0)
+        vec![0]
     };
     model.bands = (0..32).map(|i| ((i * 7 % 5) as f32) / 4.0).collect();
 

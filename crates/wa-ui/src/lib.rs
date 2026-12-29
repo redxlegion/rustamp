@@ -43,7 +43,8 @@ pub use menu::{
     MenuItem, MenuKey, MenuModifiers, MenuOutcome, MenuState, main_menu, menu_outcome,
 };
 pub use model::{
-    FocusTarget, HitTarget, PlaylistRow, TimeMode, TransportButton, UiAction, UiModel, WindowKind,
+    FocusTarget, HitTarget, PlaylistButton, PlaylistRow, TimeMode, TransportButton, UiAction,
+    UiModel, WindowKind,
 };
 pub use scale::ScaledCanvas;
 pub use skin::Skin;

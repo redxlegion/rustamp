@@ -50,7 +50,7 @@ fn fixed_model() -> UiModel {
             playing: false,
         },
     ];
-    model.selected = Some(0);
+    model.selected = vec![0];
     model.bands = (0..32).map(|i| ((i * 7 % 5) as f32) / 4.0).collect();
     model
 }

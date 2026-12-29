@@ -343,6 +343,12 @@ impl UiApp {
             UiAction::PlayIndex(_)
             | UiAction::SelectIndex(_)
             | UiAction::RemoveIndex(_)
+            | UiAction::RemoveSelected
+            | UiAction::RemoveAll
+            | UiAction::SelectAll
+            | UiAction::SelectNone
+            | UiAction::InvertSelection
+            | UiAction::SortPlaylist
             | UiAction::AddPaths(_)
             | UiAction::Scroll(_) => self.handle_playlist(action),
             UiAction::SetEqBand(_, _) | UiAction::SetEqPreamp(_) | UiAction::ToggleEq => {
@@ -488,7 +494,7 @@ impl UiApp {
         match action {
             UiAction::SelectIndex(index) => {
                 if index < self.playlist.len() {
-                    self.model.selected = Some(index);
+                    self.model.selected = vec![index];
                 }
             }
             UiAction::PlayIndex(index) => {
@@ -501,6 +507,48 @@ impl UiApp {
                     .send(PlayerRequest::RemoveTrack { index })
                     .map_err(player_error)?;
                 let _ = self.playlist.remove(index);
+                self.sync_from_player();
+            }
+            UiAction::RemoveSelected => {
+                // The selected entries go last first, so the indices of the
+                // ones before them stay valid.
+                let mut selected = self.model.selected.clone();
+                selected.sort_unstable();
+                selected.reverse();
+                for index in selected {
+                    if index < self.playlist.len() {
+                        self.player
+                            .send(PlayerRequest::RemoveTrack { index })
+                            .map_err(player_error)?;
+                        let _ = self.playlist.remove(index);
+                    }
+                }
+                self.model.selected.clear();
+                self.sync_from_player();
+            }
+            UiAction::RemoveAll => {
+                self.player
+                    .send(PlayerRequest::ClearPlaylist)
+                    .map_err(player_error)?;
+                self.playlist.clear();
+                self.model.selected.clear();
+                self.model.scroll = 0;
+                self.sync_from_player();
+            }
+            UiAction::SelectAll => {
+                self.model.selected = (0..self.playlist.len()).collect();
+            }
+            UiAction::SelectNone => {
+                self.model.selected.clear();
+            }
+            UiAction::InvertSelection => {
+                let selected = self.model.selected.clone();
+                self.model.selected = (0..self.playlist.len())
+                    .filter(|index| !selected.contains(index))
+                    .collect();
+            }
+            UiAction::SortPlaylist => {
+                self.playlist.sort_by(wa_playlist::SortKey::Title);
                 self.sync_from_player();
             }
             UiAction::AddPaths(paths) => {

@@ -173,6 +173,34 @@ pub enum StringId {
     MenuHelp,
     /// Menu label "Exit".
     MenuExit,
+    /// Menu label "Add file(s)...".
+    PlaylistAddFile,
+    /// Menu label "Add directory...".
+    PlaylistAddDirectory,
+    /// Menu label "Add URL...".
+    PlaylistAddUrl,
+    /// Menu label "Remove selected".
+    PlaylistRemoveSelected,
+    /// Menu label "Crop".
+    PlaylistCrop,
+    /// Menu label "Remove all".
+    PlaylistRemoveAll,
+    /// Menu label "Select all".
+    PlaylistSelectAll,
+    /// Menu label "Select none".
+    PlaylistSelectNone,
+    /// Menu label "Invert selection".
+    PlaylistInvertSelection,
+    /// Menu label "File info".
+    PlaylistFileInfo,
+    /// Menu label "Sort by title".
+    PlaylistSort,
+    /// Menu label "Misc options...".
+    PlaylistMiscOptions,
+    /// Menu label "Save playlist...".
+    PlaylistSaveList,
+    /// Menu label "Load playlist...".
+    PlaylistLoadList,
 }
 
 impl StringId {
@@ -253,6 +281,20 @@ impl StringId {
         Self::MenuSelectPlugIn,
         Self::MenuHelp,
         Self::MenuExit,
+        Self::PlaylistAddFile,
+        Self::PlaylistAddDirectory,
+        Self::PlaylistAddUrl,
+        Self::PlaylistRemoveSelected,
+        Self::PlaylistCrop,
+        Self::PlaylistRemoveAll,
+        Self::PlaylistSelectAll,
+        Self::PlaylistSelectNone,
+        Self::PlaylistInvertSelection,
+        Self::PlaylistFileInfo,
+        Self::PlaylistSort,
+        Self::PlaylistMiscOptions,
+        Self::PlaylistSaveList,
+        Self::PlaylistLoadList,
     ];
 
     /// The key of this string in a locale file.
@@ -286,6 +328,20 @@ impl StringId {
     /// | `ErrorWindowCreate` | `error_window_create` |
     /// | `ErrorSkinLoad` | `error_skin_load` |
     /// | `ErrorSkinLoadFile` | `error_skin_load_file` |
+    /// | `PlaylistAddFile` | `playlist_add_file` |
+    /// | `PlaylistAddDirectory` | `playlist_add_directory` |
+    /// | `PlaylistAddUrl` | `playlist_add_url` |
+    /// | `PlaylistRemoveSelected` | `playlist_remove_selected` |
+    /// | `PlaylistCrop` | `playlist_crop` |
+    /// | `PlaylistRemoveAll` | `playlist_remove_all` |
+    /// | `PlaylistSelectAll` | `playlist_select_all` |
+    /// | `PlaylistSelectNone` | `playlist_select_none` |
+    /// | `PlaylistInvertSelection` | `playlist_invert_selection` |
+    /// | `PlaylistFileInfo` | `playlist_file_info` |
+    /// | `PlaylistSort` | `playlist_sort` |
+    /// | `PlaylistMiscOptions` | `playlist_misc_options` |
+    /// | `PlaylistSaveList` | `playlist_save_list` |
+    /// | `PlaylistLoadList` | `playlist_load_list` |
     /// | `MenuAbout` | `menu_about` |
     /// | `MenuPlay` | `menu_play` |
     /// | `MenuFile` | `menu_file` |
@@ -339,6 +395,20 @@ impl StringId {
     #[must_use]
     pub const fn key(self) -> &'static str {
         match self {
+            Self::PlaylistAddFile => "playlist_add_file",
+            Self::PlaylistAddDirectory => "playlist_add_directory",
+            Self::PlaylistAddUrl => "playlist_add_url",
+            Self::PlaylistRemoveSelected => "playlist_remove_selected",
+            Self::PlaylistCrop => "playlist_crop",
+            Self::PlaylistRemoveAll => "playlist_remove_all",
+            Self::PlaylistSelectAll => "playlist_select_all",
+            Self::PlaylistSelectNone => "playlist_select_none",
+            Self::PlaylistInvertSelection => "playlist_invert_selection",
+            Self::PlaylistFileInfo => "playlist_file_info",
+            Self::PlaylistSort => "playlist_sort",
+            Self::PlaylistMiscOptions => "playlist_misc_options",
+            Self::PlaylistSaveList => "playlist_save_list",
+            Self::PlaylistLoadList => "playlist_load_list",
             Self::AppTitle => "app_title",
             Self::WindowTitleMain => "window_title_main",
             Self::WindowTitleEqualizer => "window_title_equalizer",

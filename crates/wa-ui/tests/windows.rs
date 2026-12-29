@@ -58,7 +58,7 @@ fn playlist_model() -> UiModel {
             playing: true,
         },
     ];
-    model.selected = Some(1);
+    model.selected = vec![1];
     model
 }
 
@@ -267,6 +267,49 @@ fn equalizer_sliders_clamp_to_plus_minus_twelve_db() {
             Some(UiAction::SetEqBand(i, db)) if i == index && (db + 12.0).abs() < 1e-3
         ));
     }
+}
+
+#[test]
+fn the_playlist_has_the_originals_buttons() {
+    let skin = Skin::builtin();
+    let model = playlist_model();
+
+    // The classic draws add, remove, select and misc at the bottom left of
+    // the window, and the list button at the bottom right.
+    for (button, x) in [
+        (PlaylistButton::Add, 14),
+        (PlaylistButton::Remove, 43),
+        (PlaylistButton::Select, 72),
+        (PlaylistButton::Misc, 101),
+    ] {
+        assert_eq!(
+            playlist_hit_test(x, 232 - 66 + 9, &model, skin),
+            Some(HitTarget::PlaylistButton(button)),
+            "the {button:?} button"
+        );
+    }
+    assert_eq!(
+        playlist_hit_test(231, 232 - 66 + 9, &model, skin),
+        Some(HitTarget::PlaylistButton(PlaylistButton::List)),
+        "the list button"
+    );
+}
+
+#[test]
+fn the_equalizer_has_its_on_and_auto_buttons() {
+    let skin = Skin::builtin();
+    let layout = equalizer_layout(skin);
+
+    assert_eq!(
+        equalizer_hit_test(layout.on_button.x + 2, layout.on_button.y + 2, skin),
+        Some(HitTarget::EqOn),
+        "the on button"
+    );
+    assert_eq!(
+        equalizer_hit_test(layout.auto_button.x + 2, layout.auto_button.y + 2, skin),
+        Some(HitTarget::EqAuto),
+        "the auto button"
+    );
 }
 
 #[test]

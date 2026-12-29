@@ -25,6 +25,8 @@ pub struct EqualizerLayout {
     pub buttons: crate::windows::chrome::TitleButtons,
     /// The equalizer's on button.
     pub on_button: Rect,
+    /// The equalizer's auto button.
+    pub auto_button: Rect,
     /// Preamp slider.
     pub preamp: Rect,
     /// Band sliders, in band order.
@@ -47,8 +49,10 @@ pub fn equalizer_layout(skin: &Skin) -> EqualizerLayout {
         title_bar,
         menu_button: Rect::new(6, 3, 9, 9),
         buttons: crate::windows::chrome::title_buttons(),
-        // The classic's on button, at the top of the preamp column.
+        // The classic's on and auto buttons, at the top of the preamp
+        // column.
         on_button: Rect::new(14, 18, 25, 12),
+        auto_button: Rect::new(39, 18, 33, 12),
         preamp: Rect::new(8, 30, 28, 58),
         bands,
         preamp_label: Rect::new(8, 92, 28, 10),
@@ -94,15 +98,9 @@ fn draw_equalizer(canvas: &mut impl Canvas, model: &UiModel, skin: &ActiveSkin) 
     );
 
     // The on button shows whether the equalizer is in the chain.
-    canvas.fill_rect(
-        layout.on_button,
-        if model.eq.enabled {
-            skin.palette.toggle_on
-        } else {
-            skin.palette.button
-        },
-    );
-    draw_centred_text(canvas, layout.on_button, "ON", skin.palette.button_text);
+    draw_eq_on_button(canvas, skin, &layout.on_button, model.eq.enabled);
+    // The auto button picks a preset, which rustamp has none of.
+    draw_eq_auto_button(canvas, skin, &layout.auto_button);
 
     crate::windows::chrome::draw_title_buttons(canvas, skin, &layout.buttons, false, None);
 
@@ -151,6 +149,9 @@ pub fn equalizer_hit_test(x: i32, y: i32, skin: &Skin) -> Option<HitTarget> {
     if layout.on_button.contains(x, y) {
         return Some(HitTarget::EqOn);
     }
+    if layout.auto_button.contains(x, y) {
+        return Some(HitTarget::EqAuto);
+    }
     if layout.preamp.contains(x, y) {
         return Some(HitTarget::EqPreamp);
     }
@@ -180,6 +181,8 @@ pub fn equalizer_action(target: HitTarget, _x: i32, y: i32, skin: &Skin) -> Opti
             Some(UiAction::SetEqBand(index, fraction_to_db(fraction)))
         }
         HitTarget::EqOn => Some(UiAction::ToggleEq),
+        // Rustamp has no presets, so the auto button does nothing, like the
+        // rest of the parts that are not there.
         _ => None,
     }
 }

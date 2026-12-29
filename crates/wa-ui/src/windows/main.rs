@@ -301,7 +301,9 @@ pub fn main_action(target: HitTarget, x: i32, skin: &Skin) -> Option<UiAction> {
         | HitTarget::PlaylistRow(_)
         | HitTarget::EqPreamp
         | HitTarget::EqBand(_)
-        | HitTarget::EqOn => None,
+        | HitTarget::EqOn
+        | HitTarget::EqAuto
+        | HitTarget::PlaylistButton(_) => None,
     }
 }
 

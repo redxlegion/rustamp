@@ -36,8 +36,8 @@ pub struct UiModel {
     pub status: PlayerStatus,
     /// Playlist rows, in playlist order.
     pub playlist: Vec<PlaylistRow>,
-    /// Selected playlist row.
-    pub selected: Option<usize>,
+    /// The selected playlist rows.
+    pub selected: Vec<usize>,
     /// First visible playlist row.
     pub scroll: usize,
     /// Equalizer settings.
@@ -62,7 +62,7 @@ impl UiModel {
         Self {
             status,
             playlist: Vec::new(),
-            selected: None,
+            selected: Vec::new(),
             scroll: 0,
             eq: EqualizerSettings::default(),
             time_mode: TimeMode::default(),
@@ -203,6 +203,39 @@ pub enum HitTarget {
     EqBand(usize),
     /// The equalizer's on button.
     EqOn,
+    /// The equalizer's auto button.
+    EqAuto,
+    /// One of the playlist window's buttons.
+    PlaylistButton(PlaylistButton),
+}
+
+/// The playlist window's buttons.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PlaylistButton {
+    /// Adds files, folders or addresses to the playlist.
+    Add,
+    /// Removes entries from the playlist.
+    Remove,
+    /// Selects entries.
+    Select,
+    /// The other commands.
+    Misc,
+    /// Saves and loads the playlist.
+    List,
+}
+
+impl PlaylistButton {
+    /// The name the button carries, the way the classic labels it.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Add => "ADD",
+            Self::Remove => "REM",
+            Self::Select => "SEL",
+            Self::Misc => "MISC",
+            Self::List => "LIST",
+        }
+    }
 }
 
 /// A user intent the application turns into player requests.
@@ -234,6 +267,18 @@ pub enum UiAction {
     SelectIndex(usize),
     /// Remove the playlist entry at an index.
     RemoveIndex(usize),
+    /// Remove the selected playlist entries.
+    RemoveSelected,
+    /// Remove every playlist entry.
+    RemoveAll,
+    /// Select every playlist entry.
+    SelectAll,
+    /// Select no playlist entry.
+    SelectNone,
+    /// Invert the playlist's selection.
+    InvertSelection,
+    /// Sort the playlist by title.
+    SortPlaylist,
     /// Set one equalizer band, in decibels.
     SetEqBand(usize, f32),
     /// Set the equalizer preamp, in decibels.

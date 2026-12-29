@@ -120,6 +120,34 @@ pub enum MenuCommand {
     Help,
     /// Quit the application.
     Exit,
+    /// Add files to the playlist.
+    PlaylistAddFile,
+    /// Add a directory to the playlist.
+    PlaylistAddDirectory,
+    /// Add a stream to the playlist.
+    PlaylistAddUrl,
+    /// Remove the selected tracks.
+    PlaylistRemoveSelected,
+    /// Keep only the selected tracks.
+    PlaylistCrop,
+    /// Remove every track.
+    PlaylistRemoveAll,
+    /// Select every track.
+    PlaylistSelectAll,
+    /// Select no track.
+    PlaylistSelectNone,
+    /// Invert the selection.
+    PlaylistInvertSelection,
+    /// Show the file information of the selected track.
+    PlaylistFileInfo,
+    /// Sort the playlist by title.
+    PlaylistSort,
+    /// The playlist's other options.
+    PlaylistMiscOptions,
+    /// Save the playlist to a file.
+    PlaylistSaveList,
+    /// Load a playlist from a file.
+    PlaylistLoadList,
 }
 
 /// One entry of a menu level.
@@ -501,6 +529,8 @@ pub enum MenuOutcome {
 pub enum HostCommand {
     /// Open the file dialog and play the chosen files.
     OpenFilesAndPlay,
+    /// Open the file dialog and add the chosen files to the playlist.
+    AddFilesToPlaylist,
     /// Open the skin dialog and load the chosen skin.
     OpenSkinDialog,
     /// Load the built-in skin.
@@ -717,6 +747,20 @@ impl MenuCommand {
     pub const fn label(self) -> StringId {
         match self {
             Self::About => StringId::MenuAbout,
+            Self::PlaylistAddFile => StringId::PlaylistAddFile,
+            Self::PlaylistAddDirectory => StringId::PlaylistAddDirectory,
+            Self::PlaylistAddUrl => StringId::PlaylistAddUrl,
+            Self::PlaylistRemoveSelected => StringId::PlaylistRemoveSelected,
+            Self::PlaylistCrop => StringId::PlaylistCrop,
+            Self::PlaylistRemoveAll => StringId::PlaylistRemoveAll,
+            Self::PlaylistSelectAll => StringId::PlaylistSelectAll,
+            Self::PlaylistSelectNone => StringId::PlaylistSelectNone,
+            Self::PlaylistInvertSelection => StringId::PlaylistInvertSelection,
+            Self::PlaylistFileInfo => StringId::PlaylistFileInfo,
+            Self::PlaylistSort => StringId::PlaylistSort,
+            Self::PlaylistMiscOptions => StringId::PlaylistMiscOptions,
+            Self::PlaylistSaveList => StringId::PlaylistSaveList,
+            Self::PlaylistLoadList => StringId::PlaylistLoadList,
             Self::Play => StringId::MenuPlay,
             Self::File => StringId::MenuFile,
             Self::Url => StringId::MenuUrl,
@@ -824,7 +868,21 @@ impl MenuCommand {
             | Self::GetMoreSkins
             | Self::WinampClassic
             | Self::Playback
-            | Self::Visualization => None,
+            | Self::Visualization
+            | Self::PlaylistAddFile
+            | Self::PlaylistAddDirectory
+            | Self::PlaylistAddUrl
+            | Self::PlaylistRemoveSelected
+            | Self::PlaylistCrop
+            | Self::PlaylistRemoveAll
+            | Self::PlaylistSelectAll
+            | Self::PlaylistSelectNone
+            | Self::PlaylistInvertSelection
+            | Self::PlaylistFileInfo
+            | Self::PlaylistSort
+            | Self::PlaylistMiscOptions
+            | Self::PlaylistSaveList
+            | Self::PlaylistLoadList => None,
         }
     }
 
@@ -867,6 +925,13 @@ impl MenuCommand {
                 | Self::ConfigurePlugIn
                 | Self::SelectPlugIn
                 | Self::Help
+                | Self::PlaylistAddDirectory
+                | Self::PlaylistAddUrl
+                | Self::PlaylistCrop
+                | Self::PlaylistFileInfo
+                | Self::PlaylistMiscOptions
+                | Self::PlaylistSaveList
+                | Self::PlaylistLoadList
         )
     }
 
@@ -901,6 +966,57 @@ fn skins_submenu() -> Vec<MenuItem> {
         MenuItem::Command(MenuCommand::GetMoreSkins),
         MenuItem::Separator,
         MenuItem::Command(MenuCommand::WinampClassic),
+    ]
+}
+
+/// The menu the playlist's add button opens.
+#[must_use]
+pub fn playlist_add_menu() -> Vec<MenuItem> {
+    vec![
+        MenuItem::Command(MenuCommand::PlaylistAddFile),
+        MenuItem::Command(MenuCommand::PlaylistAddDirectory),
+        MenuItem::Command(MenuCommand::PlaylistAddUrl),
+    ]
+}
+
+/// The menu the playlist's remove button opens.
+#[must_use]
+pub fn playlist_remove_menu() -> Vec<MenuItem> {
+    vec![
+        MenuItem::Command(MenuCommand::PlaylistRemoveSelected),
+        MenuItem::Command(MenuCommand::PlaylistCrop),
+        MenuItem::Separator,
+        MenuItem::Command(MenuCommand::PlaylistRemoveAll),
+    ]
+}
+
+/// The menu the playlist's select button opens.
+#[must_use]
+pub fn playlist_select_menu() -> Vec<MenuItem> {
+    vec![
+        MenuItem::Command(MenuCommand::PlaylistSelectAll),
+        MenuItem::Command(MenuCommand::PlaylistSelectNone),
+        MenuItem::Command(MenuCommand::PlaylistInvertSelection),
+    ]
+}
+
+/// The menu the playlist's misc button opens.
+#[must_use]
+pub fn playlist_misc_menu() -> Vec<MenuItem> {
+    vec![
+        MenuItem::Command(MenuCommand::PlaylistFileInfo),
+        MenuItem::Command(MenuCommand::PlaylistSort),
+        MenuItem::Separator,
+        MenuItem::Command(MenuCommand::PlaylistMiscOptions),
+    ]
+}
+
+/// The menu the playlist's list button opens.
+#[must_use]
+pub fn playlist_list_menu() -> Vec<MenuItem> {
+    vec![
+        MenuItem::Command(MenuCommand::PlaylistSaveList),
+        MenuItem::Command(MenuCommand::PlaylistLoadList),
     ]
 }
 
@@ -1023,6 +1139,12 @@ fn application_action(command: MenuCommand) -> Option<UiAction> {
         MenuCommand::Next => UiAction::Next,
         MenuCommand::Repeat => UiAction::CycleRepeat,
         MenuCommand::Shuffle => UiAction::ToggleShuffle,
+        MenuCommand::PlaylistRemoveSelected => UiAction::RemoveSelected,
+        MenuCommand::PlaylistRemoveAll => UiAction::RemoveAll,
+        MenuCommand::PlaylistSelectAll => UiAction::SelectAll,
+        MenuCommand::PlaylistSelectNone => UiAction::SelectNone,
+        MenuCommand::PlaylistInvertSelection => UiAction::InvertSelection,
+        MenuCommand::PlaylistSort => UiAction::SortPlaylist,
         _ => return None,
     };
     Some(action)
@@ -1032,6 +1154,7 @@ fn application_action(command: MenuCommand) -> Option<UiAction> {
 fn host_action(command: MenuCommand, context: MenuContext) -> Option<HostCommand> {
     let host = match command {
         MenuCommand::File => HostCommand::OpenFilesAndPlay,
+        MenuCommand::PlaylistAddFile => HostCommand::AddFilesToPlaylist,
         MenuCommand::SkinBrowser => HostCommand::OpenSkinDialog,
         MenuCommand::WinampClassic => HostCommand::LoadBuiltinSkin,
         MenuCommand::AlwaysOnTop => HostCommand::SetAlwaysOnTop(!context.always_on_top),
