@@ -7,10 +7,73 @@ use wa_core::{Pan, PlaybackState, StreamFormat, Volume};
 use wa_player::{PlayerStatus, RepeatMode};
 use wa_ui::{
     ActiveSkin, Color, FocusTarget, HitTarget, MAIN_WINDOW_SIZE, Rect, Skin, SoftwareCanvas,
-    TransportButton, UiAction, UiModel, main_action, main_hit_test, main_layout, render_main,
+    TransportButton, UiAction, UiModel, main_action, main_hit_test, main_layout,
+    main_shade_hit_test, render_main, render_main_shaded, shade_layout,
 };
 
 mod support;
+
+#[test]
+fn the_shade_bar_has_the_classic_geometry() {
+    let layout = shade_layout();
+
+    assert_eq!(layout.clock, Rect::new(126, 4, 40, 6));
+    assert_eq!(layout.analyser, Rect::new(78, 4, 39, 8));
+    assert_eq!(layout.position, Rect::new(226, 4, 17, 7));
+    assert_eq!(layout.shade_button, Rect::new(254, 3, 9, 9));
+    assert_eq!(layout.close_button, Rect::new(264, 3, 9, 9));
+}
+
+#[test]
+fn the_shade_bar_has_six_transport_buttons() {
+    let layout = shade_layout();
+    let buttons: Vec<Rect> = layout.buttons.iter().map(|(_, rect)| *rect).collect();
+
+    assert_eq!(buttons[0], Rect::new(168, 2, 8, 10));
+    assert_eq!(buttons[1], Rect::new(176, 2, 10, 10));
+    assert_eq!(buttons[2], Rect::new(186, 2, 9, 10));
+    assert_eq!(buttons[3], Rect::new(195, 2, 9, 10));
+    assert_eq!(buttons[4], Rect::new(204, 2, 11, 10));
+    assert_eq!(buttons[5], Rect::new(215, 2, 10, 10));
+}
+
+#[test]
+fn the_shade_bar_renders_at_classic_size() {
+    let mut canvas = SoftwareCanvas::new(275, 14);
+    render_main_shaded(
+        &mut canvas,
+        &model(Duration::from_secs(65), Some(Duration::from_secs(180))),
+        &ActiveSkin::builtin(),
+        1,
+        true,
+    );
+
+    assert_eq!(canvas.width(), 275);
+    assert_eq!(canvas.height(), 14);
+    // The clock is drawn inside its box.
+    let layout = shade_layout();
+    let pixel = canvas
+        .pixel(
+            u32::try_from(layout.clock.x).expect("x"),
+            u32::try_from(layout.clock.y).expect("y"),
+        )
+        .expect("a pixel");
+    assert_eq!(pixel.a, 255);
+}
+
+#[test]
+fn the_shade_bar_buttons_are_clickable() {
+    assert_eq!(
+        main_shade_hit_test(170, 5),
+        Some(HitTarget::Button(TransportButton::Previous))
+    );
+    assert_eq!(
+        main_shade_hit_test(180, 5),
+        Some(HitTarget::Button(TransportButton::Play))
+    );
+    assert_eq!(main_shade_hit_test(230, 5), Some(HitTarget::PositionBar));
+    assert_eq!(main_shade_hit_test(256, 5), Some(HitTarget::ShadeButton));
+}
 
 #[test]
 fn the_title_bar_buttons_are_at_the_classic_positions() {

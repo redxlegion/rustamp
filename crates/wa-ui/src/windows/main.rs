@@ -7,7 +7,7 @@
 
 use wa_core::PlaybackState;
 use wa_player::RepeatMode;
-use wa_skin::{MAIN_WINDOW_WIDTH, TITLEBAR_HEIGHT};
+use wa_skin::{FontKind, MAIN_WINDOW_WIDTH, TITLEBAR_HEIGHT};
 
 use super::draw_backdrop;
 use crate::active::ActiveSkin;
@@ -15,14 +15,97 @@ use crate::canvas::{Canvas, Rect};
 use crate::model::{FocusTarget, HitTarget, TransportButton, UiAction, UiModel};
 use crate::scale::ScaledCanvas;
 use crate::skin::Skin;
+use crate::sprite_font::draw_sprite_text;
 use crate::strings::{StringId, current, current_format};
 use crate::widgets::{
     draw_button, draw_centred_text, draw_focus_ring, draw_marquee, draw_slider, draw_toggle,
-    draw_visualizer_bands, fraction_at, text_width,
+    draw_visualizer_bands, fraction_at, round_to_i32, text_width,
 };
 
 /// Size of the main window in logical pixels.
 pub const MAIN_WINDOW_SIZE: (u32, u32) = (275, 116);
+
+/// Size of the main window in windowshade mode, in logical pixels.
+pub const SHADE_WINDOW_SIZE: (u32, u32) = (275, 14);
+
+/// Geometry of every part of the windowshade bar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ShadeLayout {
+    /// The title bar strip.
+    pub title_bar: Rect,
+    /// The small clock.
+    pub clock: Rect,
+    /// The analyser box.
+    pub analyser: Rect,
+    /// The mini transport buttons, in order.
+    pub buttons: [(TransportButton, Rect); 6],
+    /// The mini position slider.
+    pub position: Rect,
+    /// The shade button.
+    pub shade_button: Rect,
+    /// The close button.
+    pub close_button: Rect,
+}
+
+/// Returns the geometry of the windowshade bar.
+#[must_use]
+pub fn shade_layout() -> ShadeLayout {
+    ShadeLayout {
+        title_bar: Rect::new(0, 0, 275, 14),
+        clock: Rect::new(126, 4, 40, 6),
+        analyser: Rect::new(78, 4, 39, 8),
+        buttons: [
+            (TransportButton::Previous, Rect::new(168, 2, 8, 10)),
+            (TransportButton::Play, Rect::new(176, 2, 10, 10)),
+            (TransportButton::Pause, Rect::new(186, 2, 9, 10)),
+            (TransportButton::Stop, Rect::new(195, 2, 9, 10)),
+            (TransportButton::Next, Rect::new(204, 2, 11, 10)),
+            (TransportButton::Eject, Rect::new(215, 2, 10, 10)),
+        ],
+        position: Rect::new(226, 4, 17, 7),
+        shade_button: Rect::new(254, 3, 9, 9),
+        close_button: Rect::new(264, 3, 9, 9),
+    }
+}
+
+/// Returns the part of the windowshade bar at `(x, y)`, in logical pixels.
+#[must_use]
+pub fn main_shade_hit_test(x: i32, y: i32) -> Option<HitTarget> {
+    let layout = shade_layout();
+
+    if layout.shade_button.contains(x, y) {
+        return Some(HitTarget::ShadeButton);
+    }
+    if layout.close_button.contains(x, y) {
+        return Some(HitTarget::CloseButton);
+    }
+    for (button, rect) in layout.buttons {
+        if rect.contains(x, y) {
+            return Some(HitTarget::Button(button));
+        }
+    }
+    if layout.position.contains(x, y) {
+        return Some(HitTarget::PositionBar);
+    }
+    None
+}
+
+/// Returns the action a click on `target` at `x` produces in windowshade mode.
+#[must_use]
+pub fn main_shade_action(target: HitTarget, x: i32) -> Option<UiAction> {
+    let layout = shade_layout();
+
+    match target {
+        HitTarget::Button(TransportButton::Previous) => Some(UiAction::Previous),
+        HitTarget::Button(TransportButton::Play) => Some(UiAction::Play),
+        HitTarget::Button(TransportButton::Pause) => Some(UiAction::Pause),
+        HitTarget::Button(TransportButton::Stop) => Some(UiAction::Stop),
+        HitTarget::Button(TransportButton::Next) => Some(UiAction::Next),
+        HitTarget::Button(TransportButton::Eject) => Some(UiAction::OpenFiles),
+        HitTarget::PositionBar => Some(UiAction::Seek(fraction_at(layout.position, x))),
+        _ => None,
+    }
+}
 
 /// Geometry of every part of the main window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -237,6 +320,161 @@ pub fn render_main(
 
     let mut scaled = ScaledCanvas::new(canvas, scale);
     draw_main(&mut scaled, model, skin, active, shaded);
+}
+
+/// Renders the main window in windowshade mode into `canvas`, which must be
+/// [`SHADE_WINDOW_SIZE`] times `scale`.
+///
+/// The bar carries the classic's small clock, the analyser box, the six mini
+/// transport buttons and the mini position slider.
+pub fn render_main_shaded(
+    canvas: &mut impl Canvas,
+    model: &UiModel,
+    skin: &ActiveSkin,
+    scale: u32,
+    active: bool,
+) {
+    let scale = scale.max(1);
+    if scale == 1 {
+        draw_main_shaded(canvas, model, skin, active);
+        return;
+    }
+
+    let mut scaled = ScaledCanvas::new(canvas, scale);
+    draw_main_shaded(&mut scaled, model, skin, active);
+}
+
+/// Draws the windowshade bar at logical scale.
+fn draw_main_shaded(canvas: &mut impl Canvas, model: &UiModel, skin: &ActiveSkin, active: bool) {
+    let layout = shade_layout();
+    canvas.clear(skin.palette.background);
+
+    match skin.title_bar_strip(active, true) {
+        Some(strip) => canvas.blit(
+            &strip,
+            Rect::new(
+                0,
+                0,
+                i32::try_from(strip.width).unwrap_or(i32::MAX),
+                i32::try_from(strip.height).unwrap_or(i32::MAX),
+            ),
+        ),
+        None => canvas.fill_rect(layout.title_bar, skin.palette.title_bar),
+    }
+
+    // The shade and close buttons; the strip carries the rest of the bar's art.
+    let art = skin.title_bar_art();
+    if let Some(art) = &art {
+        canvas.blit(&art.shade_shaded, layout.shade_button);
+        canvas.blit(&art.close, layout.close_button);
+    } else {
+        draw_centred_text(canvas, layout.shade_button, "^", skin.palette.button_text);
+        draw_centred_text(canvas, layout.close_button, "X", skin.palette.button_text);
+    }
+
+    draw_shade_clock(canvas, model, skin, &layout);
+    draw_shade_analyser(canvas, model, skin, &layout);
+    draw_shade_position(canvas, model, skin, &layout);
+}
+
+/// Draws the small clock of the windowshade bar.
+fn draw_shade_clock(
+    canvas: &mut impl Canvas,
+    model: &UiModel,
+    skin: &ActiveSkin,
+    layout: &ShadeLayout,
+) {
+    let text = model.time_text();
+    match skin.sprite_font(FontKind::Text) {
+        Some(font) => {
+            draw_sprite_text(canvas, &font, layout.clock.x + 4, layout.clock.y, &text);
+        }
+        None => {
+            canvas.draw_text(
+                layout.clock.x + 4,
+                layout.clock.y,
+                &text,
+                skin.palette.panel_text,
+                1,
+            );
+        }
+    }
+}
+
+/// Draws the analyser box of the windowshade bar.
+///
+/// The bands are gathered into the box's columns, so the whole spectrum shows
+/// in the few pixels the box has.
+fn draw_shade_analyser(
+    canvas: &mut impl Canvas,
+    model: &UiModel,
+    skin: &ActiveSkin,
+    layout: &ShadeLayout,
+) {
+    let rect = layout.analyser;
+    let columns = rect.width.max(1);
+    if model.bands.is_empty() || rect.width <= 0 || rect.height <= 0 {
+        return;
+    }
+    let per_column = model
+        .bands
+        .len()
+        .div_ceil(usize::try_from(columns).unwrap_or(1))
+        .max(1);
+
+    for column in 0..columns {
+        let start = usize::try_from(column).unwrap_or(0) * per_column;
+        let end = (start + per_column).min(model.bands.len());
+        if start >= end {
+            break;
+        }
+        let level = model.bands[start..end]
+            .iter()
+            .copied()
+            .fold(0.0_f32, f32::max)
+            .clamp(0.0, 1.0);
+        let height = round_to_i32(rect.height as f32 * level);
+        if height <= 0 {
+            continue;
+        }
+        canvas.fill_rect(
+            Rect::new(rect.x + column, rect.bottom() - height, 1, height),
+            skin.palette.visualizer_bar,
+        );
+    }
+}
+
+/// Draws the mini position slider of the windowshade bar.
+fn draw_shade_position(
+    canvas: &mut impl Canvas,
+    model: &UiModel,
+    skin: &ActiveSkin,
+    layout: &ShadeLayout,
+) {
+    let rect = layout.position;
+    let fraction = model.position_fraction().unwrap_or(0.0);
+    let offset = round_to_i32(fraction * 12.0).clamp(1, 13);
+
+    // The classic has three knob shapes; the position picks one.
+    let shape = if offset < 6 {
+        0
+    } else if offset < 9 {
+        1
+    } else {
+        2
+    };
+    let art = skin.cut("titlebar.bmp", 0, 36, 17, 7);
+    let knob = skin.cut("titlebar.bmp", 17 + shape * 3, 36, 3, 7);
+    if let (Some(track), Some(knob)) = (art, knob) {
+        canvas.blit(&track, rect);
+        canvas.blit(&knob, Rect::new(rect.x + offset, rect.y, 3, rect.height));
+    } else {
+        canvas.fill_rect(rect, skin.palette.slider_track);
+        canvas.fill_rect(
+            Rect::new(rect.x + offset, rect.y, 3, rect.height),
+            skin.palette.slider_knob,
+        );
+    }
 }
 
 /// Draws the window at logical scale.
