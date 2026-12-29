@@ -300,7 +300,8 @@ pub fn main_action(target: HitTarget, x: i32, skin: &Skin) -> Option<UiAction> {
         | HitTarget::PlaylistToggle
         | HitTarget::PlaylistRow(_)
         | HitTarget::EqPreamp
-        | HitTarget::EqBand(_) => None,
+        | HitTarget::EqBand(_)
+        | HitTarget::EqOn => None,
     }
 }
 
@@ -765,51 +766,21 @@ fn draw_title_bar_buttons(
     shaded: bool,
     pressed: Option<HitTarget>,
 ) {
-    let Some(art) = skin.title_bar_art() else {
+    let buttons = super::chrome::title_buttons();
+    if skin.title_bar_art().is_none() {
+        // Without the classic's art the menu button is a palette button too.
         canvas.fill_rect(layout.menu_button, skin.palette.button);
-        draw_centred_text(
-            canvas,
-            layout.minimize_button,
-            "_",
-            skin.palette.button_text,
-        );
-        draw_centred_text(canvas, layout.shade_button, "^", skin.palette.button_text);
-        draw_centred_text(canvas, layout.close_button, "X", skin.palette.button_text);
-        return;
-    };
-
-    let icon = if pressed == Some(HitTarget::MenuButton) {
-        &art.icon_pressed
-    } else {
-        &art.icon
-    };
-    let minimize = if pressed == Some(HitTarget::MinimizeButton) {
-        &art.minimize_pressed
-    } else {
-        &art.minimize
-    };
-    let (shade, shade_pressed) = if shaded {
-        (&art.shade_shaded, &art.shade_shaded_pressed)
-    } else {
-        (&art.shade, &art.shade_pressed)
-    };
-    let close = if pressed == Some(HitTarget::CloseButton) {
-        &art.close_pressed
-    } else {
-        &art.close
-    };
-
-    canvas.blit(icon, layout.menu_button);
-    canvas.blit(minimize, layout.minimize_button);
-    canvas.blit(
-        if pressed == Some(HitTarget::ShadeButton) {
-            shade_pressed
+        draw_centred_text(canvas, layout.menu_button, "=", skin.palette.button_text);
+    }
+    super::chrome::draw_title_buttons(canvas, skin, &buttons, shaded, pressed);
+    if let Some(art) = skin.title_bar_art() {
+        let icon = if pressed == Some(HitTarget::MenuButton) {
+            &art.icon_pressed
         } else {
-            shade
-        },
-        layout.shade_button,
-    );
-    canvas.blit(close, layout.close_button);
+            &art.icon
+        };
+        canvas.blit(icon, layout.menu_button);
+    }
 }
 
 /// Draws the transport buttons, sliders, and toggles over the main window.

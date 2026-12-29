@@ -18,6 +18,8 @@ pub const VIS_WINDOW_SIZE: (u32, u32) = (275, 116);
 pub struct VisualizationLayout {
     /// Title bar.
     pub title_bar: Rect,
+    /// The title bar's minimize, shade and close buttons.
+    pub buttons: crate::windows::chrome::TitleButtons,
     /// Area the spectrum bars are drawn in.
     pub area: Rect,
 }
@@ -30,7 +32,11 @@ pub fn visualization_layout(skin: &Skin) -> VisualizationLayout {
     let bottom = i32::try_from(VIS_WINDOW_SIZE.1).unwrap_or(116) - 10;
     let area = Rect::new(8, top, 275 - 16, (bottom - top).max(0));
 
-    VisualizationLayout { title_bar, area }
+    VisualizationLayout {
+        title_bar,
+        buttons: crate::windows::chrome::title_buttons(),
+        area,
+    }
 }
 
 /// Renders the visualisation window into `canvas`, which must be [`VIS_WINDOW_SIZE`] times
@@ -72,6 +78,8 @@ fn draw_visualization(
         skin.palette.title_text,
     );
 
+    crate::windows::chrome::draw_title_buttons(canvas, skin, &layout.buttons, false, None);
+
     canvas.fill_rect(layout.area, skin.palette.panel);
     match vis {
         Some(buffer) => draw_plugin_buffer(canvas, layout.area, buffer),
@@ -103,6 +111,9 @@ fn draw_visualization(
 pub fn visualization_hit_test(x: i32, y: i32, skin: &Skin) -> Option<HitTarget> {
     let layout = visualization_layout(skin);
 
+    if let Some(button) = crate::windows::chrome::title_button_at(&layout.buttons, x, y) {
+        return Some(button);
+    }
     if layout.title_bar.contains(x, y) {
         return Some(HitTarget::TitleBar);
     }

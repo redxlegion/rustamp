@@ -22,6 +22,8 @@ pub const PLAYLIST_WINDOW_SIZE: (u32, u32) = (275, 232);
 pub struct PlaylistLayout {
     /// Title bar.
     pub title_bar: Rect,
+    /// The title bar's minimize, shade and close buttons.
+    pub buttons: crate::windows::chrome::TitleButtons,
     /// The track list.
     pub list: Rect,
     /// Footer showing how many tracks are in the playlist.
@@ -42,6 +44,7 @@ pub fn playlist_layout(skin: &Skin) -> PlaylistLayout {
 
     PlaylistLayout {
         title_bar,
+        buttons: crate::windows::chrome::title_buttons(),
         list,
         footer,
     }
@@ -96,6 +99,8 @@ fn draw_playlist(canvas: &mut impl Canvas, model: &UiModel, skin: &ActiveSkin) {
             skin.palette.title_text,
         );
     }
+
+    crate::windows::chrome::draw_title_buttons(canvas, skin, &layout.buttons, false, None);
 
     canvas.fill_rect(layout.list, skin.palette.panel);
 
@@ -215,6 +220,9 @@ fn truncate_to_width(text: &str, width: i32) -> String {
 pub fn playlist_hit_test(x: i32, y: i32, model: &UiModel, skin: &Skin) -> Option<HitTarget> {
     let layout = playlist_layout(skin);
 
+    if let Some(button) = crate::windows::chrome::title_button_at(&layout.buttons, x, y) {
+        return Some(button);
+    }
     if layout.title_bar.contains(x, y) {
         return Some(HitTarget::TitleBar);
     }

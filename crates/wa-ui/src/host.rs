@@ -650,13 +650,13 @@ impl Host {
     }
 
     /// Opens the main menu below the menu button.
-    fn open_menu(&mut self, event_loop: &ActiveEventLoop) {
+    fn open_menu(&mut self, event_loop: &ActiveEventLoop, window_id: WindowId) {
         self.close_menu();
         let items = crate::menu::main_menu(&self.menu_context());
         let Some(state) = self
             .windows
             .iter()
-            .find(|state| state.kind == WindowKind::Main)
+            .find(|state| state.window.id() == window_id)
         else {
             return;
         };
@@ -664,6 +664,7 @@ impl Host {
             return;
         };
         let scale = i32::try_from(self.logical_scale()).unwrap_or(1);
+        // The menu opens under the button it belongs to.
         let position = (origin.x + 6 * scale, origin.y + 12 * scale);
         self.create_menu_popup(event_loop, items, Vec::new(), position, true);
     }
@@ -1373,7 +1374,7 @@ impl Host {
         match target {
             HitTarget::MenuButton => {
                 if menu_should_open(!self.menu.is_empty()) {
-                    self.open_menu(event_loop);
+                    self.open_menu(event_loop, window_id);
                 } else {
                     self.close_menu();
                 }
@@ -1384,7 +1385,7 @@ impl Host {
                 if let Some(state) = self
                     .windows
                     .iter()
-                    .find(|state| state.kind == WindowKind::Main)
+                    .find(|state| state.window.id() == window_id)
                 {
                     state.window.set_minimized(true);
                 }
@@ -1397,11 +1398,33 @@ impl Host {
             }
             HitTarget::CloseButton => {
                 self.close_menu();
-                event_loop.exit();
+                self.close_window(event_loop, window_id);
                 true
             }
             _ => false,
         }
+    }
+
+    /// Closes the window of `window_id`.
+    ///
+    /// The main window's close button ends the application; the other
+    /// windows' close buttons hide them, and the main window's toggles bring
+    /// them back.
+    fn close_window(&mut self, event_loop: &ActiveEventLoop, window_id: WindowId) {
+        let Some(state) = self
+            .windows
+            .iter()
+            .find(|state| state.window.id() == window_id)
+        else {
+            return;
+        };
+        if state.kind == WindowKind::Main {
+            event_loop.exit();
+            return;
+        }
+        let id = state.window.id();
+        self.hidden.insert(id);
+        state.window.set_visible(false);
     }
 
     /// Handles the pointer moving over a menu level.

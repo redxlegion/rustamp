@@ -201,6 +201,8 @@ pub enum HitTarget {
     EqPreamp,
     /// One equalizer band slider.
     EqBand(usize),
+    /// The equalizer's on button.
+    EqOn,
 }
 
 /// A user intent the application turns into player requests.

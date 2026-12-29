@@ -19,6 +19,12 @@ pub const EQ_WINDOW_SIZE: (u32, u32) = (275, 116);
 pub struct EqualizerLayout {
     /// Title bar.
     pub title_bar: Rect,
+    /// The menu button in the title bar's top-left corner.
+    pub menu_button: Rect,
+    /// The title bar's minimize, shade and close buttons.
+    pub buttons: crate::windows::chrome::TitleButtons,
+    /// The equalizer's on button.
+    pub on_button: Rect,
     /// Preamp slider.
     pub preamp: Rect,
     /// Band sliders, in band order.
@@ -39,6 +45,10 @@ pub fn equalizer_layout(skin: &Skin) -> EqualizerLayout {
 
     EqualizerLayout {
         title_bar,
+        menu_button: Rect::new(6, 3, 9, 9),
+        buttons: crate::windows::chrome::title_buttons(),
+        // The classic's on button, at the top of the preamp column.
+        on_button: Rect::new(14, 18, 25, 12),
         preamp: Rect::new(8, 30, 28, 58),
         bands,
         preamp_label: Rect::new(8, 92, 28, 10),
@@ -83,6 +93,19 @@ fn draw_equalizer(canvas: &mut impl Canvas, model: &UiModel, skin: &ActiveSkin) 
         skin.palette.title_text,
     );
 
+    // The on button shows whether the equalizer is in the chain.
+    canvas.fill_rect(
+        layout.on_button,
+        if model.eq.enabled {
+            skin.palette.toggle_on
+        } else {
+            skin.palette.button
+        },
+    );
+    draw_centred_text(canvas, layout.on_button, "ON", skin.palette.button_text);
+
+    crate::windows::chrome::draw_title_buttons(canvas, skin, &layout.buttons, false, None);
+
     draw_vertical_slider(
         canvas,
         layout.preamp,
@@ -116,8 +139,17 @@ fn draw_equalizer(canvas: &mut impl Canvas, model: &UiModel, skin: &ActiveSkin) 
 pub fn equalizer_hit_test(x: i32, y: i32, skin: &Skin) -> Option<HitTarget> {
     let layout = equalizer_layout(skin);
 
+    if let Some(button) = crate::windows::chrome::title_button_at(&layout.buttons, x, y) {
+        return Some(button);
+    }
+    if layout.menu_button.contains(x, y) {
+        return Some(HitTarget::MenuButton);
+    }
     if layout.title_bar.contains(x, y) {
         return Some(HitTarget::TitleBar);
+    }
+    if layout.on_button.contains(x, y) {
+        return Some(HitTarget::EqOn);
     }
     if layout.preamp.contains(x, y) {
         return Some(HitTarget::EqPreamp);
@@ -147,6 +179,7 @@ pub fn equalizer_action(target: HitTarget, _x: i32, y: i32, skin: &Skin) -> Opti
             let fraction = vertical_fraction_at(rect, y);
             Some(UiAction::SetEqBand(index, fraction_to_db(fraction)))
         }
+        HitTarget::EqOn => Some(UiAction::ToggleEq),
         _ => None,
     }
 }
