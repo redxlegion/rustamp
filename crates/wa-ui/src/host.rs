@@ -7,6 +7,72 @@
 //! The one unsafe boundary in this module is the pair of raw-handle interop impls at the
 //! top of the file. Each is justified in its own doc comment; everything else is safe.
 
+/// Which menu a button opens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MenuTree {
+    /// The main window's menu.
+    Main,
+    /// The playlist's add menu.
+    PlaylistAdd,
+    /// The playlist's remove menu.
+    PlaylistRemove,
+    /// The playlist's select menu.
+    PlaylistSelect,
+    /// The playlist's misc menu.
+    PlaylistMisc,
+    /// The playlist's list menu.
+    PlaylistList,
+}
+
+impl MenuTree {
+    /// The menu the playlist's `button` opens.
+    fn of(button: crate::model::PlaylistButton) -> Self {
+        match button {
+            crate::model::PlaylistButton::Add => Self::PlaylistAdd,
+            crate::model::PlaylistButton::Remove => Self::PlaylistRemove,
+            crate::model::PlaylistButton::Select => Self::PlaylistSelect,
+            crate::model::PlaylistButton::Misc => Self::PlaylistMisc,
+            crate::model::PlaylistButton::List => Self::PlaylistList,
+        }
+    }
+
+    /// The menu's entries.
+    fn items(self, context: MenuContext) -> Vec<crate::menu::MenuItem> {
+        match self {
+            Self::Main => crate::menu::main_menu(&context),
+            Self::PlaylistAdd => crate::menu::playlist_add_menu(),
+            Self::PlaylistRemove => crate::menu::playlist_remove_menu(),
+            Self::PlaylistSelect => crate::menu::playlist_select_menu(),
+            Self::PlaylistMisc => crate::menu::playlist_misc_menu(),
+            Self::PlaylistList => crate::menu::playlist_list_menu(),
+        }
+    }
+
+    /// Where the menu opens, in the window's own pixels.
+    fn x(self) -> i32 {
+        match self {
+            Self::Main => 6,
+            Self::PlaylistAdd => 14,
+            Self::PlaylistRemove => 43,
+            Self::PlaylistSelect => 72,
+            Self::PlaylistMisc => 101,
+            Self::PlaylistList => 231,
+        }
+    }
+
+    /// Where the menu opens, in the window's own pixels.
+    fn y(self) -> i32 {
+        match self {
+            Self::Main => 12,
+            Self::PlaylistAdd
+            | Self::PlaylistRemove
+            | Self::PlaylistSelect
+            | Self::PlaylistMisc
+            | Self::PlaylistList => 232 - 48,
+        }
+    }
+}
+
 use std::collections::HashMap;
 use std::num::NonZeroU32;
 use std::time::{Duration, Instant};

@@ -8,8 +8,8 @@ use wa_player::{PlayerStatus, RepeatMode};
 use wa_plugin_host::VisBuffer;
 use wa_ui::widgets::grouped_bands;
 use wa_ui::{
-    ActiveSkin, EQ_WINDOW_SIZE, HitTarget, PLAYLIST_WINDOW_SIZE, PlaylistRow, Rect, Skin,
-    SoftwareCanvas, UiAction, UiModel, VIS_WINDOW_SIZE, equalizer_action, equalizer_hit_test,
+    ActiveSkin, EQ_WINDOW_SIZE, HitTarget, PLAYLIST_WINDOW_SIZE, PlaylistButton, PlaylistRow, Rect,
+    Skin, SoftwareCanvas, UiAction, UiModel, VIS_WINDOW_SIZE, equalizer_action, equalizer_hit_test,
     equalizer_layout, playlist_action, playlist_hit_test, playlist_layout, render_equalizer,
     render_playlist, render_visualization, visualization_hit_test, visualization_layout,
 };

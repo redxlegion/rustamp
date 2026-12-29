@@ -21,6 +21,7 @@ pub mod chrome;
 pub mod equalizer;
 pub mod main;
 pub mod playlist;
+pub mod playlist_buttons;
 pub mod visualization;
 
 pub use chrome::{TitleButtons, draw_title_buttons, title_button_at, title_buttons};

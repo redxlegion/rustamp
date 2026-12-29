@@ -132,6 +132,39 @@ fn draw_equalizer(canvas: &mut impl Canvas, model: &UiModel, skin: &ActiveSkin) 
     }
 }
 
+/// Draws the equalizer's on button.
+///
+/// The classic draws it from its own `eqmain.bmp`, and the skin's own
+/// button is used when the skin has none.
+fn draw_eq_on_button(canvas: &mut impl Canvas, skin: &ActiveSkin, rect: &Rect, enabled: bool) {
+    if let Some(art) = skin.cut("eqmain.bmp", if enabled { 69 } else { 10 }, 119, 25, 12) {
+        canvas.blit(&art, *rect);
+        return;
+    }
+    canvas.fill_rect(
+        *rect,
+        if enabled {
+            skin.palette.toggle_on
+        } else {
+            skin.palette.button
+        },
+    );
+    draw_centred_text(canvas, *rect, "ON", skin.palette.button_text);
+}
+
+/// Draws the equalizer's auto button.
+///
+/// Rustamp has no presets, so the button is drawn as the classic's does
+/// when the preset list is empty.
+fn draw_eq_auto_button(canvas: &mut impl Canvas, skin: &ActiveSkin, rect: &Rect) {
+    if let Some(art) = skin.cut("eqmain.bmp", 35, 119, 33, 12) {
+        canvas.blit(&art, *rect);
+        return;
+    }
+    canvas.fill_rect(*rect, skin.palette.button);
+    draw_centred_text(canvas, *rect, "AUTO", skin.palette.button_text);
+}
+
 /// Returns the part of the equalizer window at `(x, y)`, in logical pixels.
 #[must_use]
 pub fn equalizer_hit_test(x: i32, y: i32, skin: &Skin) -> Option<HitTarget> {
