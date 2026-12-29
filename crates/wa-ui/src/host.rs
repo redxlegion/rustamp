@@ -930,7 +930,10 @@ impl Host {
         let mut canvas = SoftwareCanvas::new(width.get(), height.get());
         let model = self.app.model();
         let shaded = self.windows[index].shaded;
-        let active = self.focused == Some(window_id) || !self.menu.is_empty();
+        // The main window keeps the highlight while its menu is open, the way
+        // the original keeps the owner of a popup highlighted.
+        let active =
+            self.focused == Some(window_id) || (kind == WindowKind::Main && !self.menu.is_empty());
         match kind {
             WindowKind::Main => {
                 if shaded {
@@ -996,7 +999,10 @@ impl Host {
         };
         let model = self.app.model();
         let skin = self.app.active_skin();
-        let active = self.focused == Some(window_id) || !self.menu.is_empty();
+        // The main window keeps the highlight while its menu is open, the way
+        // the original keeps the owner of a popup highlighted.
+        let active =
+            self.focused == Some(window_id) || (kind == WindowKind::Main && !self.menu.is_empty());
         match kind {
             WindowKind::Main => {
                 if shaded {
