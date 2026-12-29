@@ -16,6 +16,7 @@ pub mod gpu;
 // is allowed, and only inside the two documented raw-handle interop impls.
 #[allow(unsafe_code)]
 pub mod host;
+pub mod menu;
 pub mod model;
 pub mod scale;
 pub mod skin;
@@ -35,6 +36,10 @@ pub use host::reduced_motion;
 pub use host::{
     HostOptions, SkinSource, WindowLayout, docked_layout, focus_key_action, run, shade_height,
     skins_in_dir, snap_position,
+};
+pub use menu::{
+    Accelerator, BINDINGS, HostCommand, MenuBinding, MenuBindingAction, MenuCommand, MenuContext,
+    MenuItem, MenuKey, MenuModifiers, MenuOutcome, MenuState, main_menu, menu_outcome,
 };
 pub use model::{
     FocusTarget, HitTarget, PlaylistRow, TimeMode, TransportButton, UiAction, UiModel, WindowKind,
