@@ -29,7 +29,12 @@ use crate::app::{SkinLoadEvent, UiApp};
 use crate::canvas::Rect;
 use crate::error::UiError;
 use crate::gpu::{Backend, GpuCanvas, GpuContext, choose_backend};
+use crate::menu::{
+    HostCommand, MenuContext, MenuItem, MenuLayout, MenuMetrics, MenuOutcome, draw_menu,
+    hit_test_menu, layout_menu, menu_outcome,
+};
 use crate::model::{HitTarget, UiAction};
+use crate::scale::ScaledCanvas;
 // The window vocabulary lives in the model, but the host has always owned it.
 pub use crate::model::WindowKind;
 use crate::skin::Skin;
@@ -220,6 +225,66 @@ pub fn shade_height(_window: WindowKind) -> u32 {
     u32::try_from(Skin::builtin().title_bar_height).unwrap_or(14)
 }
 
+/// The top-left of a popup of `size` at `origin`, clamped to the `screen`.
+///
+/// The screen size is the monitor's size in physical pixels; a popup that would
+/// hang off the right or the bottom edge is moved back onto it.
+#[must_use]
+pub fn menu_popup_position(origin: (i32, i32), size: (i32, i32), screen: (i32, i32)) -> (i32, i32) {
+    let x = origin.0.clamp(0, (screen.0 - size.0).max(0));
+    let y = origin.1.clamp(0, (screen.1 - size.1).max(0));
+    (x, y)
+}
+
+/// The rectangle of an open menu popup, in physical pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MenuPopupRect {
+    /// Left edge.
+    pub x: i32,
+    /// Top edge.
+    pub y: i32,
+    /// Width.
+    pub width: i32,
+    /// Height.
+    pub height: i32,
+}
+
+/// The index of the popup under `point`, the deepest one first.
+#[must_use]
+pub fn popup_target(popups: &[MenuPopupRect], point: (i32, i32)) -> Option<usize> {
+    popups
+        .iter()
+        .enumerate()
+        .rev()
+        .find(|(_, rect)| {
+            point.0 >= rect.x
+                && point.0 < rect.x + rect.width
+                && point.1 >= rect.y
+                && point.1 < rect.y + rect.height
+        })
+        .map(|(index, _)| index)
+}
+
+/// Whether clicking the menu button should open the menu.
+#[must_use]
+pub fn menu_should_open(is_open: bool) -> bool {
+    !is_open
+}
+
+/// The playlist index an offset reaches, clamped into the playlist.
+///
+/// `current` is the index of the playing entry, `length` the playlist's length and
+/// `offset` the number of entries to move. A playlist with no entries has no index.
+#[must_use]
+pub fn clamped_index(current: usize, length: usize, offset: i32) -> Option<usize> {
+    if length == 0 {
+        return None;
+    }
+    let target = i64::try_from(current).unwrap_or(0) + i64::from(offset);
+    let target = target.clamp(0, i64::try_from(length - 1).unwrap_or(0));
+    usize::try_from(target).ok()
+}
+
 /// Whether the platform has a "Reduce motion" setting.
 ///
 /// Only macOS has one; the other platforms never reduce motion.
@@ -380,6 +445,35 @@ pub fn run(app: UiApp, options: HostOptions) -> Result<(), UiError> {
     Ok(())
 }
 
+/// One open menu level.
+struct MenuPopup {
+    /// The popup's window.
+    window: Window,
+    /// The popup's surface.
+    surface: Surface<OwnedDisplayHandle, OwnedWindowHandle>,
+    /// The items of this level.
+    items: Vec<MenuItem>,
+    /// The item indices from the root to this level.
+    path: Vec<usize>,
+    /// The highlighted item of this level.
+    hovered: Option<usize>,
+    /// The level this popup shows.
+    kind: MenuLevel,
+    /// The menu's layout, in logical pixels.
+    layout: MenuLayout,
+    /// The popup's rectangle, in physical pixels.
+    rect: MenuPopupRect,
+}
+
+/// What a menu popup shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MenuLevel {
+    /// The root menu.
+    Root,
+    /// The submenu of the item at this index of the parent level.
+    Submenu { parent: usize },
+}
+
 /// Per-window state owned by the host.
 struct WindowState {
     kind: WindowKind,
@@ -391,6 +485,14 @@ struct WindowState {
 struct Host {
     app: UiApp,
     options: HostOptions,
+    /// The open menu levels, the deepest last.
+    menu: Vec<MenuPopup>,
+    /// Whether the windows stay above the other applications.
+    always_on_top: bool,
+    /// Whether the windows are drawn at twice the size.
+    double_size: bool,
+    /// Whether the window can be dragged from its background.
+    easy_move: bool,
     /// The display's scale factor, rounded to a whole number, as set when
     /// the windows are created. `1` until then.
     display_scale: u32,
@@ -410,9 +512,14 @@ struct Host {
 
 impl Host {
     fn new(app: UiApp, options: HostOptions) -> Self {
+        let always_on_top = options.always_on_top;
         Self {
             app,
             options,
+            menu: Vec::new(),
+            always_on_top,
+            double_size: false,
+            easy_move: false,
             display_scale: 1,
             windows: Vec::new(),
             drag: None,
@@ -433,10 +540,195 @@ impl Host {
         self.options.scale.max(1)
     }
 
-    /// The total zoom: the user's scale times the display's scale factor,
+    /// The layout scale: the user's zoom, doubled when the double size option
+    /// is on.
+    fn layout_scale(&self) -> u32 {
+        self.user_scale() * if self.double_size { 2 } else { 1 }
+    }
+
+    /// The total zoom: the layout scale times the display's scale factor,
     /// so the skin is drawn large enough to fill a physical-pixel buffer.
     fn logical_scale(&self) -> u32 {
-        self.user_scale() * self.display_scale
+        self.layout_scale() * self.display_scale
+    }
+
+    /// The state the menu is built from.
+    fn menu_context(&self) -> MenuContext {
+        let status = self.app.player_status();
+        MenuContext {
+            time_mode: self.app.model().time_mode,
+            always_on_top: self.always_on_top,
+            double_size: self.double_size,
+            easy_move: self.easy_move,
+            repeat: status.repeat,
+            shuffle: status.shuffle,
+        }
+    }
+
+    /// Closes every open menu level.
+    fn close_menu(&mut self) {
+        self.menu.clear();
+    }
+
+    /// The index of the menu level the window `window_id` shows, if any.
+    fn menu_level(&self, window_id: WindowId) -> Option<usize> {
+        self.menu
+            .iter()
+            .position(|popup| popup.window.id() == window_id)
+    }
+
+    /// Opens the main menu below the menu button.
+    fn open_menu(&mut self, event_loop: &ActiveEventLoop) {
+        self.close_menu();
+        let items = crate::menu::main_menu(&self.menu_context());
+        let Some(state) = self
+            .windows
+            .iter()
+            .find(|state| state.kind == WindowKind::Main)
+        else {
+            return;
+        };
+        let Ok(origin) = state.window.outer_position() else {
+            return;
+        };
+        let scale = i32::try_from(self.logical_scale()).unwrap_or(1);
+        let position = (origin.x + 6 * scale, origin.y + 12 * scale);
+        self.create_menu_popup(
+            event_loop,
+            items,
+            MenuLevel::Root,
+            Vec::new(),
+            position,
+            true,
+        );
+    }
+
+    /// Opens the submenu of the item at `index` of the level `level`.
+    fn open_submenu(&mut self, event_loop: &ActiveEventLoop, level: usize, index: usize) {
+        let Some(popup) = self.menu.get(level) else {
+            return;
+        };
+        let Some(MenuItem::Submenu { items, .. }) = popup.items.get(index) else {
+            return;
+        };
+        let items = items.clone();
+        let item_rect = popup.layout.items[index];
+        let parent = popup.rect;
+        let scale = i32::try_from(self.logical_scale()).unwrap_or(1);
+        let position = (parent.x + parent.width, parent.y + item_rect.y * scale);
+        let mut path = popup.path.clone();
+        path.push(index);
+        self.create_menu_popup(
+            event_loop,
+            items,
+            MenuLevel::Submenu { parent: level },
+            path,
+            position,
+            false,
+        );
+    }
+
+    /// Creates the window of a menu level.
+    #[allow(clippy::too_many_arguments)]
+    fn create_menu_popup(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        items: Vec<MenuItem>,
+        kind: MenuLevel,
+        path: Vec<usize>,
+        position: (i32, i32),
+        active: bool,
+    ) {
+        let layout = layout_menu(&items, &MenuMetrics::default());
+        let scale = i32::try_from(self.logical_scale()).unwrap_or(1);
+        let size = (layout.width * scale, layout.height * scale);
+        let screen = self.screen_size();
+        let (x, y) = menu_popup_position(position, size, screen);
+
+        let mut attributes = Window::default_attributes()
+            .with_title("rustamp")
+            .with_decorations(false)
+            .with_resizable(false)
+            .with_inner_size(winit::dpi::PhysicalSize::new(
+                u32::try_from(size.0.max(1)).unwrap_or(1),
+                u32::try_from(size.1.max(1)).unwrap_or(1),
+            ))
+            .with_position(winit::dpi::PhysicalPosition::new(x, y));
+        if active {
+            attributes = attributes.with_active(true);
+        }
+
+        let Ok(window) = event_loop.create_window(attributes) else {
+            return;
+        };
+        let Some(surface) = self.popup_surface(&window) else {
+            return;
+        };
+
+        self.menu.push(MenuPopup {
+            window,
+            surface,
+            items,
+            path,
+            hovered: None,
+            kind,
+            layout,
+            rect: MenuPopupRect {
+                x,
+                y,
+                width: size.0,
+                height: size.1,
+            },
+        });
+    }
+
+    /// The size of the monitor the main window is on, in physical pixels.
+    fn screen_size(&self) -> (i32, i32) {
+        let Some(state) = self
+            .windows
+            .iter()
+            .find(|state| state.kind == WindowKind::Main)
+        else {
+            return (1920, 1080);
+        };
+        if let Some(monitor) = state.window.current_monitor() {
+            let size = monitor.size();
+            return (
+                i32::try_from(size.width).unwrap_or(1920),
+                i32::try_from(size.height).unwrap_or(1080),
+            );
+        }
+        let size = state.window.inner_size();
+        (
+            i32::try_from(size.width).unwrap_or(1920),
+            i32::try_from(size.height).unwrap_or(1080),
+        )
+    }
+
+    /// Creates the drawing surface of a menu popup.
+    ///
+    /// The popup needs its own softbuffer context, because the one
+    /// `create_windows` builds is dropped when it returns.
+    fn popup_surface(
+        &self,
+        window: &Window,
+    ) -> Option<Surface<OwnedDisplayHandle, OwnedWindowHandle>> {
+        let display_handle = OwnedDisplayHandle(
+            self.windows
+                .first()
+                .and_then(|state| state.window.display_handle().ok())
+                .map(|handle| handle.as_raw())?,
+        );
+        let context = Context::new(display_handle).ok()?;
+        let window_handle = OwnedWindowHandle(window.window_handle().ok()?.as_raw());
+        let mut surface = Surface::new(&context, window_handle).ok()?;
+        let size = window.inner_size();
+        if let (Some(width), Some(height)) =
+            (NonZeroU32::new(size.width), NonZeroU32::new(size.height))
+        {
+            let _ = surface.resize(width, height);
+        }
+        Some(surface)
     }
 
     fn create_windows(&mut self, event_loop: &ActiveEventLoop) -> Result<(), UiError> {
@@ -724,6 +1016,7 @@ impl Host {
 
     fn handle_mouse_input(
         &mut self,
+        event_loop: &ActiveEventLoop,
         window_id: WindowId,
         button: MouseButton,
         state: ElementState,
@@ -746,6 +1039,15 @@ impl Host {
             self.drag = None;
             return;
         };
+
+        if matches!(target, HitTarget::MenuButton) {
+            if menu_should_open(self.menu.is_empty()) {
+                self.open_menu(event_loop);
+            } else {
+                self.close_menu();
+            }
+            return;
+        }
 
         if matches!(target, HitTarget::TitleBar) {
             let now = Instant::now();
@@ -819,6 +1121,355 @@ impl Host {
                 }
             }
         }
+    }
+
+    /// Carries out what a menu entry asks for.
+    fn perform(&mut self, event_loop: &ActiveEventLoop, outcome: MenuOutcome) {
+        match outcome {
+            MenuOutcome::Action(action) => {
+                let _ = self.app.handle_action(action);
+            }
+            MenuOutcome::Host(command) => self.perform_host_command(event_loop, command),
+        }
+    }
+
+    /// Carries out a command only the host can perform.
+    fn perform_host_command(&mut self, event_loop: &ActiveEventLoop, command: HostCommand) {
+        match command {
+            HostCommand::OpenFilesAndPlay => self.open_files_dialog_and_play(),
+            HostCommand::OpenSkinDialog => self.open_skin_dialog(),
+            HostCommand::LoadBuiltinSkin => self.load_builtin_skin(),
+            HostCommand::SetAlwaysOnTop(on) => self.set_always_on_top(on),
+            HostCommand::SetDoubleSize(on) => self.set_double_size(on),
+            HostCommand::SetEasyMove(on) => self.set_easy_move(on),
+            HostCommand::ToggleWindow(kind) => self.toggle_window_visible(kind),
+            HostCommand::SeekRelative(seconds) => self.seek_relative(seconds),
+            HostCommand::PlayOffset(offset) => self.play_offset(offset),
+            HostCommand::PlayFirst => self.play_index(0),
+            HostCommand::PlayLast => self.play_last(),
+            HostCommand::Quit => event_loop.exit(),
+        }
+    }
+
+    /// Opens the file dialog and plays the chosen files.
+    fn open_files_dialog_and_play(&mut self) {
+        let Some(paths) = rfd::FileDialog::new().pick_files() else {
+            return;
+        };
+        if paths.is_empty() {
+            return;
+        }
+        let _ = self.app.handle_action(UiAction::AddPaths(paths));
+        let _ = self.app.handle_action(UiAction::PlayIndex(0));
+    }
+
+    /// Opens the skin dialog and loads the chosen skin.
+    fn open_skin_dialog(&mut self) {
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter("Winamp skin", &["wsz", "wal", "zip"])
+            .pick_file()
+        else {
+            return;
+        };
+        self.app.request_skin_load(path);
+    }
+
+    /// Loads the skin that ships with the application.
+    fn load_builtin_skin(&mut self) {
+        let Ok(skin) = wa_skin::embedded_default() else {
+            return;
+        };
+        self.app.set_active_skin(ActiveSkin::from_skin(skin));
+    }
+
+    /// The pointer's position in a menu popup, in logical pixels.
+    ///
+    /// The popups live on the same monitor as the main window, so the
+    /// display's scale factor is the same.
+    fn menu_position(&self, position: winit::dpi::PhysicalPosition<f64>) -> (f32, f32) {
+        let factor = f64::from(self.display_scale);
+        let scale = self.user_scale() as f32;
+        // The pointer's position in a whole pixel is exact for any position a
+        // window can have.
+        #[allow(clippy::cast_possible_truncation)]
+        let x = (position.x / factor) as f32 / scale;
+        #[allow(clippy::cast_possible_truncation)]
+        let y = (position.y / factor) as f32 / scale;
+        (x, y)
+    }
+
+    /// Handles the pointer moving over a menu level.
+    fn handle_menu_hover(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        level: usize,
+        position: (f32, f32),
+    ) {
+        let Some(popup) = self.menu.get(level) else {
+            return;
+        };
+        let index = hit_test_menu(
+            &popup.layout,
+            round_to_i32(position.0),
+            round_to_i32(position.1),
+        );
+        let submenu = index.and_then(|index| match &popup.items[index] {
+            MenuItem::Submenu { .. } => Some(index),
+            _ => None,
+        });
+        if let Some(popup) = self.menu.get_mut(level) {
+            popup.hovered = index;
+        }
+        // The pointer left the deeper levels.
+        self.menu.truncate(level + 1);
+        if let Some(index) = submenu {
+            self.open_submenu(event_loop, level, index);
+        }
+    }
+
+    /// Handles a click in a menu level.
+    fn handle_menu_click(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        level: usize,
+        position: (f32, f32),
+    ) {
+        let Some(popup) = self.menu.get(level) else {
+            return;
+        };
+        let Some(index) = hit_test_menu(
+            &popup.layout,
+            round_to_i32(position.0),
+            round_to_i32(position.1),
+        ) else {
+            return;
+        };
+        let Some(item) = popup.items.get(index).cloned() else {
+            return;
+        };
+        match item {
+            MenuItem::Separator => {}
+            MenuItem::Command(command) => {
+                let Some(outcome) = menu_outcome(command, &self.menu_context()) else {
+                    return;
+                };
+                self.close_menu();
+                self.perform(event_loop, outcome);
+            }
+            MenuItem::Submenu { .. } => self.open_submenu(event_loop, level, index),
+        }
+    }
+
+    /// Handles a key in a menu level.
+    fn handle_menu_key(&mut self, event_loop: &ActiveEventLoop, level: usize, event: &KeyEvent) {
+        match event.logical_key {
+            Key::Named(NamedKey::Escape) => {
+                // Escape closes the whole menu from the root, and only the
+                // submenu it is in from a submenu.
+                let root = matches!(
+                    self.menu.get(level).map(|popup| popup.kind),
+                    Some(MenuLevel::Root)
+                );
+                if root {
+                    self.close_menu();
+                } else {
+                    self.menu.truncate(level);
+                }
+            }
+            Key::Named(NamedKey::ArrowDown) => self.move_highlight(level, 1),
+            Key::Named(NamedKey::ArrowUp) => self.move_highlight(level, -1),
+            Key::Named(NamedKey::Enter) => self.activate_highlighted(event_loop, level),
+            _ => {}
+        }
+    }
+
+    /// Performs the highlighted entry of a menu level.
+    fn activate_highlighted(&mut self, event_loop: &ActiveEventLoop, level: usize) {
+        let Some(popup) = self.menu.get(level) else {
+            return;
+        };
+        let Some(index) = popup.hovered else {
+            return;
+        };
+        let Some(item) = popup.items.get(index).cloned() else {
+            return;
+        };
+        match item {
+            MenuItem::Separator => {}
+            MenuItem::Command(command) => {
+                let Some(outcome) = menu_outcome(command, &self.menu_context()) else {
+                    return;
+                };
+                self.close_menu();
+                self.perform(event_loop, outcome);
+            }
+            MenuItem::Submenu { .. } => self.open_submenu(event_loop, level, index),
+        }
+    }
+
+    /// Moves the highlight of a menu level to the next entry.
+    fn move_highlight(&mut self, level: usize, delta: i32) {
+        let Some(popup) = self.menu.get(level) else {
+            return;
+        };
+        let count = i64::try_from(popup.items.len()).unwrap_or(0);
+        if count == 0 {
+            return;
+        }
+        let mut index = i64::try_from(popup.hovered.unwrap_or(0)).unwrap_or(0);
+        for _ in 0..count {
+            index = (index + i64::from(delta)).rem_euclid(count);
+            let Some(item) = popup.items.get(usize::try_from(index).unwrap_or(0)) else {
+                continue;
+            };
+            if matches!(item, MenuItem::Separator) {
+                continue;
+            }
+            if let Some(popup) = self.menu.get_mut(level) {
+                popup.hovered = Some(usize::try_from(index).unwrap_or(0));
+            }
+            return;
+        }
+    }
+
+    /// Draws a menu level into its popup's surface.
+    fn draw_menu_popup(&mut self, index: usize) {
+        let Some(popup) = self.menu.get(index) else {
+            return;
+        };
+        let size = popup.window.inner_size();
+        let Some(width) = NonZeroU32::new(size.width) else {
+            return;
+        };
+        let Some(height) = NonZeroU32::new(size.height) else {
+            return;
+        };
+
+        let items = popup.items.clone();
+        let layout = popup.layout.clone();
+        let hovered = popup.hovered;
+        let context = self.menu_context();
+        let skin = self.app.active_skin();
+        let scale = self.logical_scale();
+
+        let mut canvas = SoftwareCanvas::new(width.get(), height.get());
+        {
+            let mut scaled = ScaledCanvas::new(&mut canvas, scale);
+            draw_menu(
+                &mut scaled,
+                &items,
+                &layout,
+                &context,
+                hovered,
+                skin.palette,
+            );
+        }
+
+        let popup = &mut self.menu[index];
+        if popup.surface.resize(width, height).is_err() {
+            return;
+        }
+        let Ok(mut buffer) = popup.surface.buffer_mut() else {
+            return;
+        };
+        for (slot, chunk) in buffer.iter_mut().zip(canvas.pixels().as_chunks::<4>().0) {
+            let (r, g, b, a) = (chunk[0], chunk[1], chunk[2], chunk[3]);
+            *slot =
+                (u32::from(a) << 24) | (u32::from(b) << 16) | (u32::from(g) << 8) | u32::from(r);
+        }
+        let _ = buffer.present();
+    }
+
+    /// Keeps the windows above the other applications, or not.
+    fn set_always_on_top(&mut self, on: bool) {
+        self.always_on_top = on;
+        let level = if on {
+            WindowLevel::AlwaysOnTop
+        } else {
+            WindowLevel::Normal
+        };
+        for state in &self.windows {
+            state.window.set_window_level(level);
+        }
+    }
+
+    /// Draws the windows at twice the size, or at the user's zoom.
+    fn set_double_size(&mut self, on: bool) {
+        self.double_size = on;
+        self.relayout_windows();
+    }
+
+    /// Lets the window be dragged from its background, or not.
+    fn set_easy_move(&mut self, on: bool) {
+        self.easy_move = on;
+    }
+
+    /// Stacks the windows again at the current scale, keeping the main
+    /// window's place.
+    fn relayout_windows(&mut self) {
+        let Some(main) = self
+            .windows
+            .iter()
+            .find(|state| state.kind == WindowKind::Main)
+        else {
+            return;
+        };
+        let Ok(position) = main.window.outer_position() else {
+            return;
+        };
+        let display = i32::try_from(self.display_scale).unwrap_or(1);
+        let origin = (position.x / display, position.y / display);
+        let layout = docked_layout(origin, self.layout_scale());
+
+        for state in &self.windows {
+            let rect = match state.kind {
+                WindowKind::Main => layout.main,
+                WindowKind::Equalizer => layout.eq,
+                WindowKind::Playlist => layout.playlist,
+                WindowKind::Visualization => layout.vis,
+            };
+            let _ = state
+                .window
+                .request_inner_size(winit::dpi::PhysicalSize::new(
+                    u32::try_from(rect.width.max(1)).unwrap_or(1)
+                        * u32::try_from(display).unwrap_or(1),
+                    u32::try_from(rect.height.max(1)).unwrap_or(1)
+                        * u32::try_from(display).unwrap_or(1),
+                ));
+            state
+                .window
+                .set_outer_position(winit::dpi::PhysicalPosition::new(
+                    rect.x * display,
+                    rect.y * display,
+                ));
+        }
+    }
+
+    /// Plays the playlist entry an offset away from the playing one.
+    fn play_offset(&mut self, offset: i32) {
+        let status = self.app.player_status();
+        let Some(current) = status.current_index else {
+            self.play_index(0);
+            return;
+        };
+        let Some(index) = clamped_index(current, status.playlist_length, offset) else {
+            return;
+        };
+        self.play_index(index);
+    }
+
+    /// Plays the last playlist entry.
+    fn play_last(&mut self) {
+        let length = self.app.player_status().playlist_length;
+        if length == 0 {
+            return;
+        }
+        self.play_index(length - 1);
+    }
+
+    /// Plays the playlist entry at `index`.
+    fn play_index(&mut self, index: usize) {
+        let _ = self.app.handle_action(UiAction::PlayIndex(index));
     }
 
     /// Opens the platform file dialog and adds the chosen files to the playlist.
@@ -1088,22 +1739,62 @@ impl ApplicationHandler for Host {
                     let _ = state.surface.resize(width, height);
                 }
             }
-            WindowEvent::RedrawRequested => self.draw_window(window_id),
+            WindowEvent::RedrawRequested => {
+                if let Some(level) = self.menu_level(window_id) {
+                    self.draw_menu_popup(level);
+                } else {
+                    self.draw_window(window_id);
+                }
+            }
+            WindowEvent::Focused(focused) => {
+                if !focused && self.menu_level(window_id).is_some() {
+                    self.close_menu();
+                }
+            }
             WindowEvent::CursorMoved {
                 position,
                 device_id: _,
-            } => self.handle_cursor_moved(window_id, position),
+            } => {
+                if let Some(level) = self.menu_level(window_id) {
+                    let logical = self.menu_position(position);
+                    self.cursor.insert(window_id, logical);
+                    self.handle_menu_hover(event_loop, level, logical);
+                } else {
+                    self.handle_cursor_moved(window_id, position);
+                }
+            }
             WindowEvent::MouseInput {
                 button,
                 state,
                 device_id: _,
-            } => self.handle_mouse_input(window_id, button, state),
+            } => {
+                if let Some(level) = self.menu_level(window_id) {
+                    if button == MouseButton::Left
+                        && state == ElementState::Pressed
+                        && let Some(position) = self.cursor.get(&window_id).copied()
+                    {
+                        self.handle_menu_click(event_loop, level, position);
+                    }
+                } else if !self.menu.is_empty() {
+                    // A click outside the menu closes it and does not press the
+                    // widget underneath.
+                    self.close_menu();
+                } else {
+                    self.handle_mouse_input(event_loop, window_id, button, state);
+                }
+            }
             WindowEvent::MouseWheel {
                 delta,
                 device_id: _,
                 phase: _,
             } => self.handle_mouse_wheel(window_id, delta),
-            WindowEvent::KeyboardInput { event, .. } => self.handle_keyboard(window_id, &event),
+            WindowEvent::KeyboardInput { event, .. } => {
+                if let Some(level) = self.menu_level(window_id) {
+                    self.handle_menu_key(event_loop, level, &event);
+                } else {
+                    self.handle_keyboard(window_id, &event);
+                }
+            }
             WindowEvent::ModifiersChanged(modifiers) => {
                 self.modifiers = modifiers.state();
             }

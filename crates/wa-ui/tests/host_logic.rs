@@ -2,7 +2,59 @@
 //!
 //! No window is created; these tests exercise the geometry decisions the host makes.
 
-use wa_ui::{Rect, WindowKind, docked_layout, shade_height, snap_position};
+use wa_ui::{
+    MenuPopupRect, Rect, WindowKind, clamped_index, docked_layout, menu_popup_position,
+    menu_should_open, popup_target, shade_height, snap_position,
+};
+
+#[test]
+fn a_menu_near_the_edge_stays_on_the_screen() {
+    // The menu is 100 wide and 200 high on an 800x600 screen.
+    assert_eq!(
+        menu_popup_position((750, 500), (100, 200), (800, 600)),
+        (700, 400)
+    );
+    assert_eq!(
+        menu_popup_position((10, 10), (100, 200), (800, 600)),
+        (10, 10)
+    );
+}
+
+#[test]
+fn the_deepest_popup_under_the_point_wins() {
+    let popups = vec![
+        MenuPopupRect {
+            x: 0,
+            y: 0,
+            width: 100,
+            height: 100,
+        },
+        MenuPopupRect {
+            x: 100,
+            y: 0,
+            width: 80,
+            height: 60,
+        },
+    ];
+    assert_eq!(popup_target(&popups, (110, 10)), Some(1));
+    assert_eq!(popup_target(&popups, (10, 10)), Some(0));
+    assert_eq!(popup_target(&popups, (500, 500)), None);
+}
+
+#[test]
+fn the_menu_button_toggles_the_menu() {
+    assert!(menu_should_open(false));
+    assert!(!menu_should_open(true));
+}
+
+#[test]
+fn a_playlist_offset_is_clamped_to_the_playlist() {
+    assert_eq!(clamped_index(0, 1, -10), Some(0));
+    assert_eq!(clamped_index(2, 5, -10), Some(0));
+    assert_eq!(clamped_index(2, 5, 10), Some(4));
+    assert_eq!(clamped_index(2, 5, 1), Some(3));
+    assert_eq!(clamped_index(0, 0, 1), None);
+}
 
 #[test]
 fn docked_windows_stack_vertically_without_gaps() {

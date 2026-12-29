@@ -34,7 +34,8 @@ pub use error::UiError;
 pub use gpu::{Backend, GpuCanvas, GpuContext, choose_backend};
 pub use host::reduced_motion;
 pub use host::{
-    HostOptions, SkinSource, WindowLayout, docked_layout, focus_key_action, run, shade_height,
+    HostOptions, MenuPopupRect, SkinSource, WindowLayout, clamped_index, docked_layout,
+    focus_key_action, menu_popup_position, menu_should_open, popup_target, run, shade_height,
     skins_in_dir, snap_position,
 };
 pub use menu::{
