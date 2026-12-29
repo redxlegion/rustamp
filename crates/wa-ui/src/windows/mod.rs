@@ -27,7 +27,9 @@ pub use equalizer::{
     render_equalizer,
 };
 pub use main::{
-    MAIN_WINDOW_SIZE, MainLayout, main_action, main_hit_test, main_layout, render_main,
+    MAIN_WINDOW_SIZE, MainLayout, SHADE_WINDOW_SIZE, ShadeLayout, main_action, main_hit_test,
+    main_layout, main_shade_action, main_shade_hit_test, render_main, render_main_shaded,
+    shade_layout,
 };
 pub use playlist::{
     PLAYLIST_ROW_HEIGHT, PLAYLIST_WINDOW_SIZE, PlaylistLayout, playlist_action, playlist_hit_test,

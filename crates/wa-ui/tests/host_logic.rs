@@ -3,9 +3,52 @@
 //! No window is created; these tests exercise the geometry decisions the host makes.
 
 use wa_ui::{
-    MenuPopupRect, Rect, WindowKind, clamped_index, docked_layout, menu_popup_position,
-    menu_should_open, popup_target, shade_height, snap_position,
+    MenuBindingAction, MenuCommand, MenuPopupRect, Rect, WindowKind, binding_for, clamped_index,
+    docked_layout, menu_popup_position, menu_should_open, popup_target, shade_height,
+    snap_position,
 };
+
+#[test]
+fn the_bindings_cover_the_originals_shortcuts() {
+    use winit::keyboard::{Key, ModifiersState};
+
+    let cases = [
+        (
+            "l",
+            ModifiersState::empty(),
+            MenuBindingAction::Command(MenuCommand::File),
+        ),
+        (
+            "a",
+            ModifiersState::CONTROL,
+            MenuBindingAction::Command(MenuCommand::AlwaysOnTop),
+        ),
+        (
+            "t",
+            ModifiersState::CONTROL,
+            MenuBindingAction::ToggleTimeMode,
+        ),
+        (
+            "z",
+            ModifiersState::empty(),
+            MenuBindingAction::Command(MenuCommand::Previous),
+        ),
+    ];
+
+    for (character, modifiers, expected) in cases {
+        let key = Key::Character(character.into());
+        assert_eq!(binding_for(&key, modifiers), Some(expected));
+    }
+}
+
+#[test]
+fn a_disabled_shortcut_is_not_bound() {
+    use winit::keyboard::{Key, ModifiersState};
+
+    // Ctrl+L is the URL entry, which rustamp cannot perform, so it is free.
+    let key = Key::Character("l".into());
+    assert_eq!(binding_for(&key, ModifiersState::CONTROL), None);
+}
 
 #[test]
 fn a_menu_near_the_edge_stays_on_the_screen() {

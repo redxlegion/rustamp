@@ -30,8 +30,8 @@ use crate::canvas::Rect;
 use crate::error::UiError;
 use crate::gpu::{Backend, GpuCanvas, GpuContext, choose_backend};
 use crate::menu::{
-    HostCommand, MenuContext, MenuItem, MenuLayout, MenuMetrics, MenuOutcome, draw_menu,
-    hit_test_menu, layout_menu, menu_outcome,
+    BINDINGS, HostCommand, MenuBinding, MenuBindingAction, MenuContext, MenuItem, MenuKey,
+    MenuLayout, MenuMetrics, MenuOutcome, draw_menu, hit_test_menu, layout_menu, menu_outcome,
 };
 use crate::model::{HitTarget, UiAction};
 use crate::scale::ScaledCanvas;
@@ -42,8 +42,9 @@ use crate::software::SoftwareCanvas;
 use crate::strings::{StringId, current, current_format};
 use crate::widgets::round_to_i32;
 use crate::windows::{
-    EQ_WINDOW_SIZE, MAIN_WINDOW_SIZE, PLAYLIST_WINDOW_SIZE, VIS_WINDOW_SIZE, render_equalizer,
-    render_main, render_playlist, render_visualization,
+    EQ_WINDOW_SIZE, MAIN_WINDOW_SIZE, PLAYLIST_WINDOW_SIZE, VIS_WINDOW_SIZE, main_shade_action,
+    main_shade_hit_test, render_equalizer, render_main, render_main_shaded, render_playlist,
+    render_visualization,
 };
 
 /// A display handle that outlives the borrow.
@@ -269,6 +270,45 @@ pub fn popup_target(popups: &[MenuPopupRect], point: (i32, i32)) -> Option<usize
 #[must_use]
 pub fn menu_should_open(is_open: bool) -> bool {
     !is_open
+}
+
+/// The menu binding a key combination performs, if any.
+///
+/// The binding table is the only place the combinations live, so a hint in
+/// the menu and a key that works can never drift apart.
+#[must_use]
+pub fn binding_for(key: &Key, modifiers: ModifiersState) -> Option<MenuBindingAction> {
+    BINDINGS
+        .iter()
+        .find(|binding| binding_matches(binding, key, modifiers))
+        .map(|binding| binding.action)
+}
+
+/// Whether the key combination performs the binding.
+fn binding_matches(binding: &MenuBinding, key: &Key, modifiers: ModifiersState) -> bool {
+    let expected = binding.accelerator.modifiers;
+    if modifiers.control_key() != expected.control
+        || modifiers.shift_key() != expected.shift
+        || modifiers.alt_key() != expected.alt
+    {
+        return false;
+    }
+    match binding.accelerator.key {
+        MenuKey::Character(expected) => match key {
+            // The binding is a single character, so the pressed text must be
+            // one character too.
+            Key::Character(pressed) => {
+                pressed.len() == 1
+                    && pressed
+                        .chars()
+                        .next()
+                        .is_some_and(|pressed| pressed.eq_ignore_ascii_case(&expected))
+            }
+            _ => false,
+        },
+        MenuKey::Left => matches!(key, Key::Named(NamedKey::ArrowLeft)),
+        MenuKey::Right => matches!(key, Key::Named(NamedKey::ArrowRight)),
+    }
 }
 
 /// The playlist index an offset reaches, clamped into the playlist.
@@ -505,6 +545,8 @@ struct Host {
     last_tick: Option<Instant>,
     /// The last modifier state the window manager reported.
     modifiers: ModifiersState,
+    /// The window that has the key focus, if any.
+    focused: Option<WindowId>,
     gpu_context: Option<GpuContext>,
     backend: Backend,
     current_skin_path: Option<PathBuf>,
@@ -529,6 +571,7 @@ impl Host {
             cursor: HashMap::new(),
             last_tick: None,
             modifiers: ModifiersState::empty(),
+            focused: None,
             gpu_context: None,
             backend: Backend::Software,
             current_skin_path: None,
@@ -864,8 +907,16 @@ impl Host {
 
         let mut canvas = SoftwareCanvas::new(width.get(), height.get());
         let model = self.app.model();
+        let shaded = self.windows[index].shaded;
+        let active = self.focused == Some(window_id) || !self.menu.is_empty();
         match kind {
-            WindowKind::Main => render_main(&mut canvas, model, &skin, scale, true, false),
+            WindowKind::Main => {
+                if shaded {
+                    render_main_shaded(&mut canvas, model, &skin, scale, active);
+                } else {
+                    render_main(&mut canvas, model, &skin, scale, active, false);
+                }
+            }
             WindowKind::Equalizer => render_equalizer(&mut canvas, model, &skin, scale),
             WindowKind::Playlist => render_playlist(&mut canvas, model, &skin, scale),
             WindowKind::Visualization => {
@@ -913,6 +964,7 @@ impl Host {
         else {
             return false;
         };
+        let shaded = state.shaded;
         let mut canvas = match GpuCanvas::new(&state.window, context, (width.get(), height.get())) {
             Ok(canvas) => canvas,
             Err(err) => {
@@ -922,8 +974,15 @@ impl Host {
         };
         let model = self.app.model();
         let skin = self.app.active_skin();
+        let active = self.focused == Some(window_id) || !self.menu.is_empty();
         match kind {
-            WindowKind::Main => render_main(&mut canvas, model, &skin, scale, true, false),
+            WindowKind::Main => {
+                if shaded {
+                    render_main_shaded(&mut canvas, model, &skin, scale, active);
+                } else {
+                    render_main(&mut canvas, model, &skin, scale, active, false);
+                }
+            }
             WindowKind::Equalizer => render_equalizer(&mut canvas, model, &skin, scale),
             WindowKind::Playlist => render_playlist(&mut canvas, model, &skin, scale),
             WindowKind::Visualization => {
@@ -987,7 +1046,13 @@ impl Host {
         let (x, y) = (round_to_i32(position.0), round_to_i32(position.1));
         let skin = Skin::builtin();
         match state.kind {
-            WindowKind::Main => crate::windows::main_hit_test(x, y, skin),
+            WindowKind::Main => {
+                if state.shaded {
+                    main_shade_hit_test(x, y)
+                } else {
+                    crate::windows::main_hit_test(x, y, skin)
+                }
+            }
             WindowKind::Equalizer => crate::windows::equalizer_hit_test(x, y, skin),
             WindowKind::Playlist => crate::windows::playlist_hit_test(x, y, self.app.model(), skin),
             WindowKind::Visualization => crate::windows::visualization_hit_test(x, y, skin),
@@ -1007,7 +1072,13 @@ impl Host {
         let (x, y) = (round_to_i32(position.0), round_to_i32(position.1));
         let skin = Skin::builtin();
         match state.kind {
-            WindowKind::Main => crate::windows::main_action(target, x, skin),
+            WindowKind::Main => {
+                if state.shaded {
+                    main_shade_action(target, x)
+                } else {
+                    crate::windows::main_action(target, x, skin)
+                }
+            }
             WindowKind::Equalizer => crate::windows::equalizer_action(target, x, y, skin),
             WindowKind::Playlist => crate::windows::playlist_action(target, x, y, skin),
             WindowKind::Visualization => crate::windows::visualization_action(target, x, y, skin),
@@ -1037,15 +1108,20 @@ impl Host {
 
         let Some(target) = self.hit_test(window_id, position) else {
             self.drag = None;
+            // Easy move lets the window be dragged from its background.
+            if self.easy_move
+                && self.window_kind(window_id) == Some(WindowKind::Main)
+                && let Some(state) = self
+                    .windows
+                    .iter()
+                    .find(|state| state.window.id() == window_id)
+            {
+                let _ = state.window.drag_window();
+            }
             return;
         };
 
-        if matches!(target, HitTarget::MenuButton) {
-            if menu_should_open(self.menu.is_empty()) {
-                self.open_menu(event_loop);
-            } else {
-                self.close_menu();
-            }
+        if self.handle_title_bar_button(event_loop, window_id, target) {
             return;
         }
 
@@ -1196,6 +1272,49 @@ impl Host {
         #[allow(clippy::cast_possible_truncation)]
         let y = (position.y / factor) as f32 / scale;
         (x, y)
+    }
+
+    /// Handles a click on one of the title bar's buttons.
+    ///
+    /// Returns `true` when the click was one of them.
+    fn handle_title_bar_button(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        window_id: WindowId,
+        target: HitTarget,
+    ) -> bool {
+        match target {
+            HitTarget::MenuButton => {
+                if menu_should_open(self.menu.is_empty()) {
+                    self.open_menu(event_loop);
+                } else {
+                    self.close_menu();
+                }
+                true
+            }
+            HitTarget::MinimizeButton => {
+                self.close_menu();
+                if let Some(state) = self
+                    .windows
+                    .iter()
+                    .find(|state| state.kind == WindowKind::Main)
+                {
+                    state.window.set_minimized(true);
+                }
+                true
+            }
+            HitTarget::ShadeButton => {
+                self.close_menu();
+                self.toggle_shade(window_id);
+                true
+            }
+            HitTarget::CloseButton => {
+                self.close_menu();
+                event_loop.exit();
+                true
+            }
+            _ => false,
+        }
     }
 
     /// Handles the pointer moving over a menu level.
@@ -1526,7 +1645,12 @@ impl Host {
         let _ = self.app.handle_action(UiAction::Scroll(lines));
     }
 
-    fn handle_keyboard(&mut self, window_id: WindowId, event: &KeyEvent) {
+    fn handle_keyboard(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        window_id: WindowId,
+        event: &KeyEvent,
+    ) {
         if event.state != ElementState::Pressed || event.repeat {
             return;
         }
@@ -1554,6 +1678,12 @@ impl Host {
             return;
         }
 
+        // The shortcuts the menu advertises.
+        if let Some(action) = binding_for(&event.logical_key, self.modifiers) {
+            self.perform_binding(event_loop, action);
+            return;
+        }
+
         match event.logical_key.clone() {
             Key::Named(NamedKey::Space) => {
                 let action = match self.app.player_status().state {
@@ -1562,26 +1692,24 @@ impl Host {
                 };
                 let _ = self.app.handle_action(action);
             }
-            Key::Named(NamedKey::ArrowLeft) => self.seek_relative(-10.0),
-            Key::Named(NamedKey::ArrowRight) => self.seek_relative(10.0),
             Key::Named(NamedKey::ArrowUp) => self.adjust_volume(0.05),
             Key::Named(NamedKey::ArrowDown) => self.adjust_volume(-0.05),
-            Key::Character(c) => {
-                let action = match c.to_ascii_lowercase().as_str() {
-                    "z" => Some(UiAction::Previous),
-                    "x" => Some(UiAction::Play),
-                    "c" => Some(UiAction::Pause),
-                    "v" => Some(UiAction::Stop),
-                    "b" => Some(UiAction::Next),
-                    "s" => Some(UiAction::ToggleShuffle),
-                    "r" => Some(UiAction::CycleRepeat),
-                    _ => None,
-                };
-                if let Some(action) = action {
-                    let _ = self.app.handle_action(action);
-                }
-            }
             _ => {}
+        }
+    }
+
+    /// Performs what a key combination asks for.
+    fn perform_binding(&mut self, event_loop: &ActiveEventLoop, action: MenuBindingAction) {
+        match action {
+            MenuBindingAction::Command(command) => {
+                let Some(outcome) = menu_outcome(command, &self.menu_context()) else {
+                    return;
+                };
+                self.perform(event_loop, outcome);
+            }
+            MenuBindingAction::ToggleTimeMode => {
+                let _ = self.app.handle_action(UiAction::ToggleTimeMode);
+            }
         }
     }
 
@@ -1792,7 +1920,7 @@ impl ApplicationHandler for Host {
                 if let Some(level) = self.menu_level(window_id) {
                     self.handle_menu_key(event_loop, level, &event);
                 } else {
-                    self.handle_keyboard(window_id, &event);
+                    self.handle_keyboard(event_loop, window_id, &event);
                 }
             }
             WindowEvent::ModifiersChanged(modifiers) => {
