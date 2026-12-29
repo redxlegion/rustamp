@@ -2,10 +2,11 @@
 
 use wa_player::RepeatMode;
 use wa_ui::menu::{
-    BINDINGS, MenuBindingAction, MenuCommand, MenuContext, MenuItem, MenuState, main_menu,
-    menu_outcome,
+    BINDINGS, MenuBindingAction, MenuCommand, MenuContext, MenuItem, MenuMetrics, MenuState,
+    draw_menu, hit_test_menu, layout_menu, main_menu, menu_outcome,
 };
 use wa_ui::model::TimeMode;
+use wa_ui::{Skin, SoftwareCanvas};
 
 fn context() -> MenuContext {
     MenuContext {
@@ -203,6 +204,87 @@ fn the_state_follows_the_application() {
 fn a_disabled_leaf_has_no_outcome() {
     assert!(menu_outcome(MenuCommand::About, &context()).is_none());
     assert!(menu_outcome(MenuCommand::Exit, &context()).is_some());
+}
+
+#[test]
+fn the_menu_is_as_wide_as_its_longest_label() {
+    let items = main_menu(&context());
+    let metrics = MenuMetrics::default();
+    let layout = layout_menu(&items, &metrics);
+
+    let longest = items
+        .iter()
+        .filter_map(|item| match item {
+            MenuItem::Command(command) | MenuItem::Submenu { command, .. } => Some(*command),
+            MenuItem::Separator => None,
+        })
+        .map(|command| {
+            let label = wa_ui::strings::current(command.label());
+            let accelerator = command.accelerator_text().unwrap_or_default();
+            wa_ui::widgets::text_width(label) + wa_ui::widgets::text_width(accelerator)
+        })
+        .max()
+        .expect("a label");
+
+    assert!(layout.width >= longest, "the menu is too narrow");
+    assert!(layout.width >= metrics.min_width);
+}
+
+#[test]
+fn a_click_finds_the_item_under_it() {
+    let items = main_menu(&context());
+    let layout = layout_menu(&items, &MenuMetrics::default());
+
+    assert_eq!(hit_test_menu(&layout, 0, 0), None);
+    assert_eq!(
+        hit_test_menu(&layout, layout.width - 1, layout.height - 1),
+        None
+    );
+
+    let first = layout.items.first().expect("the first item");
+    assert_eq!(hit_test_menu(&layout, first.x + 1, first.y + 1), Some(0));
+}
+
+#[test]
+fn a_separator_cannot_be_clicked() {
+    let items = main_menu(&context());
+    let layout = layout_menu(&items, &MenuMetrics::default());
+
+    let separator = items
+        .iter()
+        .position(|item| matches!(item, MenuItem::Separator))
+        .expect("a separator");
+    let rect = layout.items[separator];
+
+    assert_eq!(hit_test_menu(&layout, rect.x, rect.y), None);
+}
+
+#[test]
+fn the_hovered_item_is_highlighted() {
+    let items = main_menu(&context());
+    let layout = layout_menu(&items, &MenuMetrics::default());
+    let mut canvas = SoftwareCanvas::new(
+        u32::try_from(layout.width).expect("width"),
+        u32::try_from(layout.height).expect("height"),
+    );
+
+    draw_menu(
+        &mut canvas,
+        &items,
+        &layout,
+        &context(),
+        Some(0),
+        Skin::builtin(),
+    );
+
+    let hovered = layout.items[0];
+    let pixel = canvas
+        .pixel(
+            u32::try_from(hovered.x).expect("x"),
+            u32::try_from(hovered.y).expect("y"),
+        )
+        .expect("a pixel");
+    assert_eq!(pixel, Skin::builtin().button_active);
 }
 
 #[test]

@@ -9,8 +9,11 @@
 
 use wa_player::RepeatMode;
 
+use crate::canvas::{Canvas, Rect};
 use crate::model::{TimeMode, UiAction, WindowKind};
-use crate::strings::StringId;
+use crate::skin::Skin;
+use crate::strings::{StringId, current};
+use crate::widgets::text_width;
 
 /// A command of the main menu.
 ///
@@ -144,6 +147,239 @@ pub enum MenuState {
     Checked,
     /// The entry is drawn, but does nothing.
     Disabled,
+}
+
+/// The metrics of a menu, in logical pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MenuMetrics {
+    /// The frame around the menu.
+    pub border: i32,
+    /// The height of an entry.
+    pub item_height: i32,
+    /// The height of a separator.
+    pub separator_height: i32,
+    /// The space between the frame and the entries.
+    pub padding: i32,
+    /// The width of the column the tick is drawn in.
+    pub check_width: i32,
+    /// The width of the column the submenu arrow is drawn in.
+    pub arrow_width: i32,
+    /// The narrowest a menu may be.
+    pub min_width: i32,
+}
+
+impl Default for MenuMetrics {
+    fn default() -> Self {
+        Self {
+            border: 1,
+            item_height: 11,
+            separator_height: 3,
+            padding: 3,
+            check_width: 7,
+            arrow_width: 5,
+            min_width: 60,
+        }
+    }
+}
+
+/// The computed layout of one menu level.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MenuLayout {
+    /// The width of the menu, in logical pixels.
+    pub width: i32,
+    /// The height of the menu, in logical pixels.
+    pub height: i32,
+    /// The rectangle of every entry, in order.
+    ///
+    /// A separator's rectangle has no width, so it can never be clicked.
+    pub items: Vec<Rect>,
+    /// The rectangle of every submenu arrow, in order.
+    pub arrows: Vec<Rect>,
+}
+
+/// The gap between an entry's label and its accelerator.
+const ACCELERATOR_GAP: i32 = 4;
+
+/// The label of an entry, if it has one.
+fn item_command(item: &MenuItem) -> Option<MenuCommand> {
+    match item {
+        MenuItem::Separator => None,
+        MenuItem::Command(command) | MenuItem::Submenu { command, .. } => Some(*command),
+    }
+}
+
+/// The width the entries need: the tick column, the widest label, the gap, the
+/// widest accelerator and the arrow column.
+fn content_width(items: &[MenuItem], metrics: &MenuMetrics) -> i32 {
+    let label = items
+        .iter()
+        .filter_map(item_command)
+        .map(|command| text_width(current(command.label())))
+        .max()
+        .unwrap_or(0);
+    let accelerator = items
+        .iter()
+        .filter_map(item_command)
+        .map(|command| command.accelerator_text().map_or(0, text_width))
+        .max()
+        .unwrap_or(0);
+    metrics.check_width + label + ACCELERATOR_GAP + accelerator + metrics.arrow_width
+}
+
+/// Computes the layout of a menu level.
+#[must_use]
+pub fn layout_menu(items: &[MenuItem], metrics: &MenuMetrics) -> MenuLayout {
+    let content = content_width(items, metrics);
+    let width = (metrics.border + metrics.padding) * 2 + content;
+    let width = width.max(metrics.min_width);
+
+    let inner_left = metrics.border + metrics.padding;
+    let inner_right = width - metrics.border - metrics.padding;
+    let content = inner_right - inner_left;
+
+    let mut item_rects = Vec::with_capacity(items.len());
+    let mut arrows = Vec::new();
+    let mut y = metrics.border;
+    for item in items {
+        let rect = match item {
+            MenuItem::Separator => Rect::new(inner_left, y, 0, metrics.separator_height),
+            MenuItem::Command(_) => Rect::new(inner_left, y, content, metrics.item_height),
+            MenuItem::Submenu { .. } => {
+                arrows.push(Rect::new(
+                    inner_right - metrics.arrow_width,
+                    y,
+                    metrics.arrow_width,
+                    metrics.item_height,
+                ));
+                Rect::new(inner_left, y, content, metrics.item_height)
+            }
+        };
+        y += rect.height;
+        item_rects.push(rect);
+    }
+
+    MenuLayout {
+        width,
+        height: y + metrics.border,
+        items: item_rects,
+        arrows,
+    }
+}
+
+/// Returns the index of the entry at `(x, y)`, if there is one.
+///
+/// A separator has no width, so it is never returned.
+#[must_use]
+pub fn hit_test_menu(layout: &MenuLayout, x: i32, y: i32) -> Option<usize> {
+    layout.items.iter().position(|rect| rect.contains(x, y))
+}
+
+/// Draws a right-pointing triangle at `(x, y)`, three pixels wide and high.
+fn draw_arrow(canvas: &mut impl Canvas, x: i32, y: i32, color: crate::canvas::Color) {
+    for row in 0..3 {
+        canvas.fill_rect(Rect::new(x, y + row, row + 1, 1), color);
+    }
+}
+
+/// Draws a menu level into `canvas`.
+pub fn draw_menu(
+    canvas: &mut impl Canvas,
+    items: &[MenuItem],
+    layout: &MenuLayout,
+    context: &MenuContext,
+    hovered: Option<usize>,
+    skin: &Skin,
+) {
+    let metrics = MenuMetrics::default();
+    let whole = Rect::new(0, 0, layout.width, layout.height);
+    canvas.fill_rect(whole, skin.panel);
+
+    // The frame and the separators share the background colour.
+    canvas.fill_rect(
+        Rect::new(0, 0, layout.width, metrics.border),
+        skin.background,
+    );
+    canvas.fill_rect(
+        Rect::new(
+            0,
+            layout.height - metrics.border,
+            layout.width,
+            metrics.border,
+        ),
+        skin.background,
+    );
+    canvas.fill_rect(
+        Rect::new(0, 0, metrics.border, layout.height),
+        skin.background,
+    );
+    canvas.fill_rect(
+        Rect::new(
+            layout.width - metrics.border,
+            0,
+            metrics.border,
+            layout.height,
+        ),
+        skin.background,
+    );
+
+    for (index, item) in items.iter().enumerate() {
+        let rect = layout.items[index];
+        if matches!(item, MenuItem::Separator) {
+            canvas.fill_rect(
+                Rect::new(
+                    metrics.border,
+                    rect.y,
+                    layout.width - 2 * metrics.border,
+                    rect.height,
+                ),
+                skin.background,
+            );
+            continue;
+        }
+        let Some(command) = item_command(item) else {
+            continue;
+        };
+        let state = command.state(context);
+        let hovered_item = hovered == Some(index);
+
+        if hovered_item {
+            canvas.fill_rect(rect, skin.button_active);
+        }
+
+        let text = if hovered_item {
+            skin.button_text
+        } else if state == MenuState::Disabled {
+            skin.dim_text
+        } else {
+            skin.text
+        };
+
+        let label = current(command.label());
+        let label_x = rect.x + metrics.check_width;
+        canvas.draw_text(label_x, rect.y + 2, label, text, 1);
+
+        if let Some(accelerator) = command.accelerator_text() {
+            let width = text_width(accelerator);
+            let right = rect.right() - metrics.arrow_width;
+            canvas.draw_text(right - width, rect.y + 2, accelerator, skin.dim_text, 1);
+        }
+
+        if state == MenuState::Checked {
+            canvas.fill_rect(Rect::new(rect.x, rect.y + 4, 3, 3), skin.text);
+        }
+    }
+
+    let mut arrow = 0;
+    for item in items {
+        if !matches!(item, MenuItem::Submenu { .. }) {
+            continue;
+        }
+        let Some(rect) = layout.arrows.get(arrow) else {
+            break;
+        };
+        draw_arrow(canvas, rect.x + 1, rect.y + 4, skin.text);
+        arrow += 1;
+    }
 }
 
 /// The state the menu is built from.
