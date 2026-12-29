@@ -631,6 +631,11 @@ impl Host {
 
     /// Closes every open menu level.
     fn close_menu(&mut self) {
+        for popup in &self.menu {
+            // The pointer's position belongs to the window it was measured in,
+            // and the next popup may reuse the window's id.
+            self.cursor.remove(&popup.window.id());
+        }
         self.menu.clear();
     }
 
@@ -639,6 +644,7 @@ impl Host {
     /// A popup the window manager closed must not stay in the stack, or the
     /// menu would keep a level whose window is gone.
     fn drop_popup(&mut self, window_id: WindowId) {
+        self.cursor.remove(&window_id);
         self.menu.retain(|popup| popup.window.id() != window_id);
     }
 
@@ -701,8 +707,12 @@ impl Host {
         let layout = layout_menu(&items, &MenuMetrics::default());
         let scale = i32::try_from(self.logical_scale()).unwrap_or(1);
         let size = (layout.width * scale, layout.height * scale);
-        let screen = self.screen_size();
-        let (x, y) = menu_popup_position(position, size, screen);
+        // The popup stays on the monitor the main window is on, so the
+        // clamp uses the monitor's own rectangle, not the desktop's.
+        let (origin, screen) = self.screen_rect();
+        let (x, y) =
+            menu_popup_position((position.0 - origin.0, position.1 - origin.1), size, screen);
+        let (x, y) = (x + origin.0, y + origin.1);
 
         let mut attributes = Window::default_attributes()
             .with_title("rustamp")
@@ -746,25 +756,32 @@ impl Host {
     }
 
     /// The size of the monitor the main window is on, in physical pixels.
-    fn screen_size(&self) -> (i32, i32) {
+    fn screen_rect(&self) -> ((i32, i32), (i32, i32)) {
         let Some(state) = self
             .windows
             .iter()
             .find(|state| state.kind == WindowKind::Main)
         else {
-            return (1920, 1080);
+            return ((0, 0), (1920, 1080));
         };
         if let Some(monitor) = state.window.current_monitor() {
             let size = monitor.size();
+            let origin = monitor.position();
             return (
-                i32::try_from(size.width).unwrap_or(1920),
-                i32::try_from(size.height).unwrap_or(1080),
+                (origin.x, origin.y),
+                (
+                    i32::try_from(size.width).unwrap_or(1920),
+                    i32::try_from(size.height).unwrap_or(1080),
+                ),
             );
         }
         let size = state.window.inner_size();
         (
-            i32::try_from(size.width).unwrap_or(1920),
-            i32::try_from(size.height).unwrap_or(1080),
+            (0, 0),
+            (
+                i32::try_from(size.width).unwrap_or(1920),
+                i32::try_from(size.height).unwrap_or(1080),
+            ),
         )
     }
 
@@ -1981,12 +1998,10 @@ impl ApplicationHandler for Host {
                     // window, and that one must not close the menu that the
                     // new window belongs to.
                     self.focused = None;
-                    if self.menu_level(window_id).is_some() {
-                        // The focus may move to another popup of the same
-                        // menu, so the menu is closed once the event queue is
-                        // empty and the focus is still outside the menu.
-                        self.focus_left_menu = true;
-                    }
+                    // The focus may move to another popup of the same menu,
+                    // so the menu is closed once the event queue is empty and
+                    // the focus is still outside the menu.
+                    self.focus_left_menu = true;
                 }
             }
             WindowEvent::CursorMoved {

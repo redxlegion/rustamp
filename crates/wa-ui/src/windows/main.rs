@@ -357,9 +357,10 @@ fn draw_main_shaded(
     let layout = shade_layout();
     canvas.clear(skin.palette.background);
 
-    match skin.title_bar_strip(active, true) {
+    let strip = skin.title_bar_strip(active, true);
+    match &strip {
         Some(strip) => canvas.blit(
-            &strip,
+            strip,
             Rect::new(
                 0,
                 0,
@@ -392,7 +393,11 @@ fn draw_main_shaded(
 
     draw_shade_clock(canvas, model, skin, &layout);
     draw_shade_analyser(canvas, model, skin, &layout);
-    draw_shade_transport_buttons(canvas, model, skin, &layout);
+    if strip.is_none() {
+        // The strip carries the transport buttons' art, so nothing is drawn
+        // over it; without the strip the palette draws them.
+        draw_shade_transport_buttons(canvas, model, skin, &layout);
+    }
     draw_shade_position(canvas, model, skin, &layout);
 }
 
@@ -406,10 +411,6 @@ fn draw_shade_transport_buttons(
     skin: &ActiveSkin,
     layout: &ShadeLayout,
 ) {
-    if skin.title_bar_art().is_some() {
-        // The strip carries the buttons' art, and nothing is drawn over it.
-        return;
-    }
     for (button, rect) in layout.buttons {
         let active = match button {
             TransportButton::Play => model.status.state == PlaybackState::Playing,
@@ -484,29 +485,54 @@ fn draw_shade_clock(
     layout: &ShadeLayout,
 ) {
     let text = model.time_text();
-    // The original draws the sign of the remaining time before the digits,
-    // and the digits where the elapsed time starts.
+    // The original's windowshade clock: the sign of the remaining time at
+    // 126, the hundreds of the minutes at 129, the tens at 134, the units at
+    // 139, the colon at 144, the tens of the seconds at 147 and the units at
+    // 152.
     let (sign, digits) = match text.strip_prefix('-') {
-        Some(digits) => ("-", digits),
-        None => ("", text.as_str()),
+        Some(digits) => (true, digits),
+        None => (false, text.as_str()),
     };
-    let digits_x = layout.clock.x + 4;
+    let (minutes, seconds) = digits.split_once(':').unwrap_or((digits, "00"));
+    let mut minute_digits = minutes.chars().rev();
+    let units = minute_digits.next();
+    let tens = minute_digits.next();
+    let hundreds = minute_digits.next();
+    let mut second_digits = seconds.chars();
+    let second_tens = second_digits.next();
+    let second_units = second_digits.next();
+
+    let mut parts: Vec<(i32, char)> = Vec::new();
+    if sign {
+        parts.push((layout.clock.x, '-'));
+    }
+    if let Some(hundreds) = hundreds {
+        parts.push((layout.clock.x + 3, hundreds));
+    }
+    if let Some(tens) = tens {
+        parts.push((layout.clock.x + 8, tens));
+    }
+    if let Some(units) = units {
+        parts.push((layout.clock.x + 13, units));
+    }
+    parts.push((layout.clock.x + 18, ':'));
+    if let Some(second_tens) = second_tens {
+        parts.push((layout.clock.x + 21, second_tens));
+    }
+    if let Some(second_units) = second_units {
+        parts.push((layout.clock.x + 26, second_units));
+    }
+
     if let Some(font) = skin.sprite_font(FontKind::Text) {
-        if !sign.is_empty() {
-            draw_sprite_text(canvas, &font, layout.clock.x, layout.clock.y, sign);
+        for (x, part) in &parts {
+            let text = part.to_string();
+            draw_sprite_text(canvas, &font, *x, layout.clock.y, &text);
         }
-        draw_sprite_text(canvas, &font, digits_x, layout.clock.y, digits);
     } else {
-        if !sign.is_empty() {
-            canvas.draw_text(
-                layout.clock.x,
-                layout.clock.y,
-                sign,
-                skin.palette.panel_text,
-                1,
-            );
+        for (x, part) in &parts {
+            let text = part.to_string();
+            canvas.draw_text(*x, layout.clock.y, &text, skin.palette.panel_text, 1);
         }
-        canvas.draw_text(digits_x, layout.clock.y, digits, skin.palette.panel_text, 1);
     }
 }
 
@@ -562,9 +588,9 @@ fn draw_shade_position(
 ) {
     let rect = layout.position;
     let fraction = model.position_fraction().unwrap_or(0.0);
-    // The original's knob: the position in the 248 pixel wide bar, times 12
-    // over 256, plus one, and never past the end of the track.
-    let position = round_to_i32(fraction * 248.0);
+    // The original's knob: the position of the song in 256ths, times 12 over
+    // 256, plus one, and never past the end of the track.
+    let position = round_to_i32(fraction * 256.0);
     let offset = (position * 12 / 256 + 1).clamp(1, 13);
 
     // The classic has three knob shapes; the position picks one.

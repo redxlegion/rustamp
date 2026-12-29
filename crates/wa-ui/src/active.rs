@@ -96,6 +96,13 @@ impl ActiveSkin {
     /// smaller `titlebar.bmp` — the Winamp 5 default skin's plain 275×14 bar —
     /// has no button art, and the window draws the buttons with the palette.
     pub fn title_bar_art(&self) -> Option<TitleBarArt> {
+        // The classic title bar is 344 wide and 87 high. The shade strip
+        // (column 27, row 42) and the mini slider's art (row 36) need the
+        // room, so a smaller one has no button art to cut.
+        let bitmap = self.classic.as_deref()?.sprite("titlebar.bmp")?;
+        if bitmap.width < 302 || bitmap.height < 44 {
+            return None;
+        }
         let icon = self.cut("titlebar.bmp", 0, 0, 9, 9)?;
         let icon_pressed = self.cut("titlebar.bmp", 0, 9, 9, 9)?;
         let minimize = self.cut("titlebar.bmp", 9, 0, 9, 9)?;
