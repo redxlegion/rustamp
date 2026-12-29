@@ -9,7 +9,7 @@
 
 use wa_player::RepeatMode;
 
-use crate::canvas::{Canvas, Rect};
+use crate::canvas::{Canvas, Color, Rect};
 use crate::model::{TimeMode, UiAction, WindowKind};
 use crate::skin::Skin;
 use crate::strings::{StringId, current};
@@ -365,7 +365,7 @@ pub fn draw_menu(
         }
 
         if state == MenuState::Checked {
-            canvas.fill_rect(Rect::new(rect.x, rect.y + 4, 3, 3), skin.text);
+            draw_check(canvas, rect.x, rect.y + 4, skin.text);
         }
     }
 
@@ -380,6 +380,17 @@ pub fn draw_menu(
         draw_arrow(canvas, rect.x + 1, rect.y + 4, skin.text);
         arrow += 1;
     }
+}
+
+/// Draws the tick of a checked menu entry.
+///
+/// The built-in font has no checkmark, so the tick is drawn as pixels.
+fn draw_check(canvas: &mut impl Canvas, x: i32, y: i32, color: Color) {
+    canvas.fill_rect(Rect::new(x, y + 2, 1, 1), color);
+    canvas.fill_rect(Rect::new(x + 1, y + 3, 1, 1), color);
+    canvas.fill_rect(Rect::new(x + 2, y + 2, 1, 1), color);
+    canvas.fill_rect(Rect::new(x + 3, y + 1, 1, 1), color);
+    canvas.fill_rect(Rect::new(x + 4, y, 1, 1), color);
 }
 
 /// The state the menu is built from.
