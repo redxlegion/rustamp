@@ -42,6 +42,17 @@ fn the_bindings_cover_the_originals_shortcuts() {
 }
 
 #[test]
+fn alt_f4_quits() {
+    use winit::keyboard::{Key, ModifiersState, NamedKey};
+
+    let key = Key::Named(NamedKey::F4);
+    assert_eq!(
+        binding_for(&key, ModifiersState::ALT),
+        Some(MenuBindingAction::Command(MenuCommand::Exit))
+    );
+}
+
+#[test]
 fn a_disabled_shortcut_is_not_bound() {
     use winit::keyboard::{Key, ModifiersState};
 

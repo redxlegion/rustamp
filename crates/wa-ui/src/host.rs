@@ -308,6 +308,7 @@ fn binding_matches(binding: &MenuBinding, key: &Key, modifiers: ModifiersState) 
         },
         MenuKey::Left => matches!(key, Key::Named(NamedKey::ArrowLeft)),
         MenuKey::Right => matches!(key, Key::Named(NamedKey::ArrowRight)),
+        MenuKey::F4 => matches!(key, Key::Named(NamedKey::F4)),
     }
 }
 

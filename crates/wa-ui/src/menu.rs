@@ -411,6 +411,8 @@ pub enum MenuKey {
     Left,
     /// The right arrow key.
     Right,
+    /// The `F4` key.
+    F4,
 }
 
 /// The modifier keys a binding needs.
@@ -684,6 +686,13 @@ pub const BINDINGS: &[MenuBinding] = &[
             modifiers: MenuModifiers::CONTROL_SHIFT,
         },
         action: MenuBindingAction::Command(MenuCommand::StartStopPlugIn),
+    },
+    MenuBinding {
+        accelerator: Accelerator {
+            key: MenuKey::F4,
+            modifiers: MenuModifiers::ALT,
+        },
+        action: MenuBindingAction::Command(MenuCommand::Exit),
     },
 ];
 
