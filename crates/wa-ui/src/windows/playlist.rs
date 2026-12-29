@@ -87,24 +87,15 @@ fn draw_playlist(canvas: &mut impl Canvas, model: &UiModel, skin: &ActiveSkin, s
     }
 
     canvas.fill_rect(layout.title_bar, skin.palette.title_bar);
-    // The classic draws the playlist's text with the skin's own font, the
-    // title and the rows alike.
-    let font = skin.sprite_font(wa_skin::FontKind::Text);
-    if let Some(font) = &font {
-        crate::sprite_font::draw_centred_sprite_text(
-            canvas,
-            font,
-            layout.title_bar,
-            current(StringId::PlaylistTitle),
-        );
-    } else {
-        draw_centred_text(
-            canvas,
-            layout.title_bar,
-            current(StringId::PlaylistTitle),
-            skin.palette.title_text,
-        );
-    }
+    // The classic draws the playlist's text with a proportional font of its
+    // own, not with the skin's bitmap font, so the entries keep the case of
+    // the song titles.
+    draw_centred_text(
+        canvas,
+        layout.title_bar,
+        current(StringId::PlaylistTitle),
+        skin.palette.title_text,
+    );
 
     crate::windows::chrome::draw_title_buttons(canvas, skin, &layout.buttons, shaded, None);
 
@@ -140,27 +131,13 @@ fn draw_playlist(canvas: &mut impl Canvas, model: &UiModel, skin: &ActiveSkin, s
         } else {
             skin.palette.text
         };
-        if let Some(font) = &font {
-            crate::sprite_font::draw_sprite_text(canvas, font, layout.list.x + 2, y + 4, &text);
-        } else {
-            canvas.draw_text(layout.list.x + 2, y + 4, &text, color, 1);
-        }
+        canvas.draw_text(layout.list.x + 2, y + 4, &text, color, 1);
 
         if let Some(length) = row.length {
             let length_text = format_mmss(length);
-            if let Some(font) = &font {
-                crate::sprite_font::draw_right_sprite_text(
-                    canvas,
-                    font,
-                    layout.list.right() - 4,
-                    y + 4,
-                    &length_text,
-                );
-            } else {
-                let x = layout.list.right() - 4 - text_width(&length_text);
-                if x > layout.list.x {
-                    canvas.draw_text(x, y + 4, &length_text, skin.palette.dim_text, 1);
-                }
+            let x = layout.list.right() - 4 - text_width(&length_text);
+            if x > layout.list.x {
+                canvas.draw_text(x, y + 4, &length_text, skin.palette.dim_text, 1);
             }
         }
 
@@ -173,11 +150,7 @@ fn draw_playlist(canvas: &mut impl Canvas, model: &UiModel, skin: &ActiveSkin, s
     canvas.fill_rect(layout.footer, skin.palette.title_bar);
     let count = model.playlist.len().to_string();
     let footer_text = current_format(StringId::PlaylistTrackCount, &[("count", count.as_str())]);
-    if let Some(font) = &font {
-        crate::sprite_font::draw_centred_sprite_text(canvas, font, layout.footer, &footer_text);
-    } else {
-        draw_centred_text(canvas, layout.footer, &footer_text, skin.palette.title_text);
-    }
+    draw_centred_text(canvas, layout.footer, &footer_text, skin.palette.title_text);
 
     if let Some(shape) = skin.mask("ple") {
         canvas.apply_shape(&shape);

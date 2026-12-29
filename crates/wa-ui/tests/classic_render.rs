@@ -230,7 +230,9 @@ fn sprite_font_draws_from_a_classic_skin() {
     let skin = classic_skin(&[(
         "text.bmp".to_owned(),
         bmp24(155, 18, |x, y| {
-            if x < 5 && y < 6 {
+            // The sheet's top-left pixel is the background, so the ink of
+            // the first cell starts one pixel in.
+            if (1..5).contains(&x) && y < 6 {
                 (255, 0, 0)
             } else {
                 (0, 0, 0)
@@ -239,9 +241,12 @@ fn sprite_font_draws_from_a_classic_skin() {
     )]);
     let font = skin.sprite_font(FontKind::Text).expect("text font");
     let mut canvas = SoftwareCanvas::new(20, 10);
-    let drawn = draw_sprite_text(&mut canvas, &font, 0, 0, "A");
+    let drawn = draw_sprite_text(&mut canvas, &font, 0, 0, "A", Color::rgb(0, 0, 255));
     assert_eq!(drawn, 1);
-    assert_eq!(canvas.pixel(2, 2), Some(Color::rgb(255, 0, 0)));
+    // The glyph is drawn in the colour asked for, not in the sheet's own.
+    assert_eq!(canvas.pixel(2, 2), Some(Color::rgb(0, 0, 255)));
+    // The sheet's background is transparent, so the canvas keeps its own.
+    assert_eq!(canvas.pixel(7, 0).map(|color| color.a), Some(0));
 }
 
 #[test]

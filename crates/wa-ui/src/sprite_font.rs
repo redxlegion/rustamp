@@ -9,6 +9,10 @@ use crate::canvas::{Canvas, Color, Rect, Sprite};
 /// Draws `text` with a sprite font at `(x, y)`, one glyph per character,
 /// advancing `x` by each glyph's width.
 ///
+/// The glyphs are drawn in `colour`: the sheet holds the shape of the
+/// characters, the palette holds the colour they are drawn in, the way the
+/// classic draws its own text.
+///
 /// Characters the font does not cover are skipped. The return value is the
 /// number of glyphs drawn.
 pub fn draw_sprite_text(
@@ -17,12 +21,13 @@ pub fn draw_sprite_text(
     x: i32,
     y: i32,
     text: &str,
+    colour: Color,
 ) -> usize {
     let mut cursor = x;
     let mut drawn = 0;
     for ch in text.chars() {
         if let Some(glyph) = font.glyph(ch) {
-            let sprite = sprite_from_bitmap(glyph);
+            let sprite = tinted(glyph, colour);
             let width = i32::try_from(sprite.width).unwrap_or(i32::MAX);
             let height = i32::try_from(sprite.height).unwrap_or(i32::MAX);
             canvas.blit(&sprite, Rect::new(cursor, y, width, height));
@@ -58,12 +63,13 @@ pub fn draw_centred_sprite_text(
     font: &SpriteFont,
     rect: Rect,
     text: &str,
+    colour: Color,
 ) {
     let width = sprite_text_width(font, text);
     let height = sprite_font_height(font);
     let x = rect.x + (rect.width - width) / 2;
     let y = rect.y + (rect.height - height) / 2;
-    draw_sprite_text(canvas, font, x, y, text);
+    draw_sprite_text(canvas, font, x, y, text, colour);
 }
 
 /// Draws `text` with its right edge at `right` and its top at `y`.
@@ -73,23 +79,26 @@ pub fn draw_right_sprite_text(
     right: i32,
     y: i32,
     text: &str,
+    colour: Color,
 ) {
     let width = sprite_text_width(font, text);
-    draw_sprite_text(canvas, font, right - width, y, text);
+    draw_sprite_text(canvas, font, right - width, y, text, colour);
 }
 
-/// Converts a wa-skin glyph [`Bitmap`] into a wa-ui [`Sprite`].
-fn sprite_from_bitmap(bitmap: &Bitmap) -> Sprite {
+/// A glyph drawn in `colour`: the sheet's shape in the palette's colour.
+///
+/// The sheet's background is transparent, so only the ink is painted.
+fn tinted(glyph: &Bitmap, colour: Color) -> Sprite {
     Sprite {
-        width: bitmap.width,
-        height: bitmap.height,
-        pixels: bitmap
+        width: glyph.width,
+        height: glyph.height,
+        pixels: glyph
             .pixels
             .iter()
             .map(|pixel| Color {
-                r: pixel.r,
-                g: pixel.g,
-                b: pixel.b,
+                r: colour.r,
+                g: colour.g,
+                b: colour.b,
                 a: pixel.a,
             })
             .collect(),

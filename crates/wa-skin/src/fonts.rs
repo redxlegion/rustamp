@@ -138,10 +138,20 @@ pub(crate) fn extract_font(sprite: &Bitmap, kind: FontKind) -> Option<SpriteFont
     {
         return None;
     }
+    // The sheet's top-left pixel is the background the classic draws the
+    // glyphs over, so it is left transparent here: the glyphs then sit on the
+    // window they are drawn in, the way the classic's own text does.
+    let background = sprite.pixel(0, 0);
     let mut glyphs = Vec::new();
     for row in 0..rows {
         for column in 0..cells_per_row {
-            glyphs.push(sprite.cut(column * glyph_w, row * glyph_h, glyph_w, glyph_h)?);
+            let mut glyph = sprite.cut(column * glyph_w, row * glyph_h, glyph_w, glyph_h)?;
+            for pixel in &mut glyph.pixels {
+                if Some(*pixel) == background {
+                    pixel.a = 0;
+                }
+            }
+            glyphs.push(glyph);
         }
     }
     Some(SpriteFont { kind, glyphs })

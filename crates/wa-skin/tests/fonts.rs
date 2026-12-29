@@ -104,6 +104,21 @@ fn text_font_extracts_5x6_cells_with_category_mapping() {
 }
 
 #[test]
+fn the_font_background_is_transparent() {
+    // The sheet's top-left pixel is the background the glyphs are drawn
+    // over, so it is left transparent in the glyphs.
+    let bytes = bmp24(155, 18, |x, y| {
+        let index = (y / 6) * 31 + (x / 5);
+        if index == 0 { (0, 0, 0) } else { (0, 255, 0) }
+    });
+    let classic = classic_with(vec![("text.bmp", bytes)]);
+    let font = classic.font(FontKind::Text).expect("text font");
+    // The 'A' cell is the one the background was taken from.
+    assert_eq!(font.glyph('A').unwrap().pixels[0].a, 0, "the background");
+    assert_eq!(font.glyph('B').unwrap().pixels[0].a, 255, "the ink");
+}
+
+#[test]
 fn numbers_font_extracts_9x13_cells() {
     // 12 cells per row, one row: cell d is solid colour r = d.
     let bytes = bmp24(108, 13, |x, _y| (u8::try_from(x / 9).unwrap(), 0, 0));

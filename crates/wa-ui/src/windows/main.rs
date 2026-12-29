@@ -536,7 +536,14 @@ fn draw_shade_clock(
         // original puts it.
         for (x, part) in &parts {
             let text = part.to_string();
-            draw_sprite_text(canvas, &font, *x, layout.clock.y, &text);
+            draw_sprite_text(
+                canvas,
+                &font,
+                *x,
+                layout.clock.y,
+                &text,
+                skin.palette.panel_text,
+            );
         }
     } else {
         // The built-in font's cells are 8 pixels wide, so the whole time
