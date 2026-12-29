@@ -19,7 +19,7 @@ use softbuffer::{Context, Surface};
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
-use winit::keyboard::{Key, ModifiersState, NamedKey};
+use winit::keyboard::{Key, KeyCode, ModifiersState, NamedKey, PhysicalKey};
 use winit::window::{Window, WindowId, WindowLevel};
 
 use std::path::PathBuf;
@@ -42,9 +42,9 @@ use crate::software::SoftwareCanvas;
 use crate::strings::{StringId, current, current_format};
 use crate::widgets::round_to_i32;
 use crate::windows::{
-    EQ_WINDOW_SIZE, MAIN_WINDOW_SIZE, PLAYLIST_WINDOW_SIZE, VIS_WINDOW_SIZE, main_shade_action,
-    main_shade_hit_test, render_equalizer, render_main, render_main_shaded, render_playlist,
-    render_visualization,
+    EQ_WINDOW_SIZE, MAIN_WINDOW_SIZE, PLAYLIST_WINDOW_SIZE, SHADE_WINDOW_SIZE, VIS_WINDOW_SIZE,
+    main_shade_action, main_shade_hit_test, render_equalizer, render_main, render_main_shaded,
+    render_playlist, render_visualization,
 };
 
 /// A display handle that outlives the borrow.
@@ -141,8 +141,10 @@ pub struct WindowLayout {
 /// Returns the four windows stacked vertically at `origin`.
 ///
 /// `scale` multiplies every offset and size, so the dock scales uniformly.
+/// `main_height` is the main window's height in logical pixels: the window
+/// below it starts there, so a shaded main window moves the stack up.
 #[must_use]
-pub fn docked_layout(origin: (i32, i32), scale: u32) -> WindowLayout {
+pub fn docked_layout(origin: (i32, i32), scale: u32, main_height: u32) -> WindowLayout {
     let scale = scale.max(1);
     let logical = |(width, height): (u32, u32)| {
         (
@@ -151,7 +153,8 @@ pub fn docked_layout(origin: (i32, i32), scale: u32) -> WindowLayout {
         )
     };
 
-    let (main_w, main_h) = logical(MAIN_WINDOW_SIZE);
+    let (main_w, _) = logical(MAIN_WINDOW_SIZE);
+    let main_h = i32::try_from(main_height.saturating_mul(scale)).unwrap_or(0);
     let (eq_w, eq_h) = logical(EQ_WINDOW_SIZE);
     let (playlist_w, playlist_h) = logical(PLAYLIST_WINDOW_SIZE);
     let (vis_w, vis_h) = logical(VIS_WINDOW_SIZE);
@@ -277,15 +280,28 @@ pub fn menu_should_open(is_open: bool) -> bool {
 /// The binding table is the only place the combinations live, so a hint in
 /// the menu and a key that works can never drift apart.
 #[must_use]
-pub fn binding_for(key: &Key, modifiers: ModifiersState) -> Option<MenuBindingAction> {
+pub fn binding_for(
+    key: &Key,
+    physical: PhysicalKey,
+    modifiers: ModifiersState,
+) -> Option<MenuBindingAction> {
     BINDINGS
         .iter()
-        .find(|binding| binding_matches(binding, key, modifiers))
+        .find(|binding| binding_matches(binding, key, physical, modifiers))
         .map(|binding| binding.action)
 }
 
 /// Whether the key combination performs the binding.
-fn binding_matches(binding: &MenuBinding, key: &Key, modifiers: ModifiersState) -> bool {
+///
+/// The numeric keypad's keys are matched by their key code: winit reports the
+/// keypad's digits as plain characters, so only the physical key tells the
+/// keypad's `1` from the number row's `1`.
+fn binding_matches(
+    binding: &MenuBinding,
+    key: &Key,
+    physical: PhysicalKey,
+    modifiers: ModifiersState,
+) -> bool {
     let expected = binding.accelerator.modifiers;
     if modifiers.control_key() != expected.control
         || modifiers.shift_key() != expected.shift
@@ -309,6 +325,8 @@ fn binding_matches(binding: &MenuBinding, key: &Key, modifiers: ModifiersState) 
         MenuKey::Left => matches!(key, Key::Named(NamedKey::ArrowLeft)),
         MenuKey::Right => matches!(key, Key::Named(NamedKey::ArrowRight)),
         MenuKey::F4 => matches!(key, Key::Named(NamedKey::F4)),
+        MenuKey::Numpad1 => matches!(physical, PhysicalKey::Code(KeyCode::Numpad1)),
+        MenuKey::Numpad3 => matches!(physical, PhysicalKey::Code(KeyCode::Numpad3)),
     }
 }
 
@@ -662,6 +680,9 @@ impl Host {
         let position = (parent.x + parent.width, parent.y + item_rect.y * scale);
         let mut path = popup.path.clone();
         path.push(index);
+        // A parent has one submenu at a time, so the level that is open is
+        // closed before the new one is built.
+        self.menu.truncate(level + 1);
         self.create_menu_popup(
             event_loop,
             items,
@@ -783,7 +804,7 @@ impl Host {
         // The layout is in user-scale logical pixels. The display's scale
         // factor is only known once a window exists, so the windows are
         // created at that size and corrected to physical pixels below.
-        let layout = docked_layout((0, 0), self.user_scale());
+        let layout = docked_layout((0, 0), self.user_scale(), MAIN_WINDOW_SIZE.1);
         let rects = [
             (WindowKind::Main, layout.main),
             (WindowKind::Equalizer, layout.eq),
@@ -1032,7 +1053,7 @@ impl Host {
         // at; dividing by the raw factor would leave hit tests off by the
         // rounding on fractional displays.
         let factor = f64::from(display_scale_for(window.window.scale_factor()));
-        let scale = self.user_scale() as f32;
+        let scale = self.layout_scale() as f32;
         (
             (physical.x / factor) as f32 / scale,
             (physical.y / factor) as f32 / scale,
@@ -1265,7 +1286,7 @@ impl Host {
     /// display's scale factor is the same.
     fn menu_position(&self, position: winit::dpi::PhysicalPosition<f64>) -> (f32, f32) {
         let factor = f64::from(self.display_scale);
-        let scale = self.user_scale() as f32;
+        let scale = self.layout_scale() as f32;
         // The pointer's position in a whole pixel is exact for any position a
         // window can have.
         #[allow(clippy::cast_possible_truncation)]
@@ -1273,6 +1294,24 @@ impl Host {
         #[allow(clippy::cast_possible_truncation)]
         let y = (position.y / factor) as f32 / scale;
         (x, y)
+    }
+
+    /// Handles a press outside the open menu.
+    ///
+    /// The menu closes and the click is consumed, so it does not press the
+    /// widget underneath. A press on the menu button toggles the menu.
+    fn handle_click_outside_menu(&mut self, event_loop: &ActiveEventLoop, window_id: WindowId) {
+        let on_menu_button = self
+            .cursor
+            .get(&window_id)
+            .copied()
+            .and_then(|position| self.hit_test(window_id, position))
+            .is_some_and(|target| matches!(target, HitTarget::MenuButton));
+        if on_menu_button {
+            self.handle_title_bar_button(event_loop, window_id, HitTarget::MenuButton);
+        } else {
+            self.close_menu();
+        }
     }
 
     /// Handles a click on one of the title bar's buttons.
@@ -1340,6 +1379,16 @@ impl Host {
         if let Some(popup) = self.menu.get_mut(level) {
             popup.hovered = index;
         }
+        // The submenu that is already open, if it is this one: the pointer
+        // moving over the same entry must not tear the popup down and build
+        // it again.
+        let open = self
+            .menu
+            .get(level + 1)
+            .and_then(|child| child.path.last().copied());
+        if open == submenu {
+            return;
+        }
         // The pointer left the deeper levels.
         self.menu.truncate(level + 1);
         if let Some(index) = submenu {
@@ -1382,6 +1431,10 @@ impl Host {
 
     /// Handles a key in a menu level.
     fn handle_menu_key(&mut self, event_loop: &ActiveEventLoop, level: usize, event: &KeyEvent) {
+        // winit sends the release of a key too, and only the press acts.
+        if event.state != ElementState::Pressed || event.repeat {
+            return;
+        }
         match event.logical_key {
             Key::Named(NamedKey::Escape) => {
                 // Escape closes the whole menu from the root, and only the
@@ -1436,7 +1489,11 @@ impl Host {
         if count == 0 {
             return;
         }
-        let mut index = i64::try_from(popup.hovered.unwrap_or(0)).unwrap_or(0);
+        // Nothing is highlighted yet, so the first step lands on the first
+        // entry rather than on the second.
+        let mut index = popup
+            .hovered
+            .map_or(-1_i64, |index| i64::try_from(index).unwrap_or(0));
         for _ in 0..count {
             index = (index + i64::from(delta)).rem_euclid(count);
             let Some(item) = popup.items.get(usize::try_from(index).unwrap_or(0)) else {
@@ -1527,19 +1584,24 @@ impl Host {
     /// Stacks the windows again at the current scale, keeping the main
     /// window's place.
     fn relayout_windows(&mut self) {
-        let Some(main) = self
+        let Some(index) = self
             .windows
             .iter()
-            .find(|state| state.kind == WindowKind::Main)
+            .position(|state| state.kind == WindowKind::Main)
         else {
             return;
         };
-        let Ok(position) = main.window.outer_position() else {
+        let Ok(position) = self.windows[index].window.outer_position() else {
             return;
         };
         let display = i32::try_from(self.display_scale).unwrap_or(1);
         let origin = (position.x / display, position.y / display);
-        let layout = docked_layout(origin, self.layout_scale());
+        let main_height = if self.windows[index].shaded {
+            SHADE_WINDOW_SIZE.1
+        } else {
+            MAIN_WINDOW_SIZE.1
+        };
+        let layout = docked_layout(origin, self.layout_scale(), main_height);
 
         for state in &self.windows {
             let rect = match state.kind {
@@ -1657,12 +1719,14 @@ impl Host {
         }
         // winit 0.30 reports the modifier state in its own event and the key
         // event carries none, so the host keeps the last state it was told.
-        if self.modifiers.shift_key() && self.modifiers.control_key() {
-            if let Key::Character(c) = &event.logical_key
-                && c.eq_ignore_ascii_case("s")
-            {
-                self.cycle_skins();
-            }
+        // Cycling the skins is not one of the menu's shortcuts, so it is
+        // handled before the table; the other combinations belong to it.
+        if self.modifiers.shift_key()
+            && self.modifiers.control_key()
+            && let Key::Character(c) = &event.logical_key
+            && c.eq_ignore_ascii_case("s")
+        {
+            self.cycle_skins();
             return;
         }
 
@@ -1680,7 +1744,7 @@ impl Host {
         }
 
         // The shortcuts the menu advertises.
-        if let Some(action) = binding_for(&event.logical_key, self.modifiers) {
+        if let Some(action) = binding_for(&event.logical_key, event.physical_key, self.modifiers) {
             self.perform_binding(event_loop, action);
             return;
         }
@@ -1839,6 +1903,10 @@ impl Host {
         let _ = self.windows[index]
             .window
             .request_inner_size(winit::dpi::PhysicalSize::new(width, height));
+
+        // The windows below the main window move up to its new bottom edge,
+        // the way the classic stacks them.
+        self.relayout_windows();
     }
 }
 
@@ -1876,8 +1944,17 @@ impl ApplicationHandler for Host {
                 }
             }
             WindowEvent::Focused(focused) => {
-                if !focused && self.menu_level(window_id).is_some() {
-                    self.close_menu();
+                if focused {
+                    self.focused = Some(window_id);
+                } else if self.focused == Some(window_id) {
+                    // Only the window that had the key focus can lose it.
+                    // winit sends a synthetic `Focused(false)` for every new
+                    // window, and that one must not close the menu that the
+                    // new window belongs to.
+                    self.focused = None;
+                    if self.menu_level(window_id).is_some() {
+                        self.close_menu();
+                    }
                 }
             }
             WindowEvent::CursorMoved {
@@ -1904,10 +1981,10 @@ impl ApplicationHandler for Host {
                     {
                         self.handle_menu_click(event_loop, level, position);
                     }
-                } else if !self.menu.is_empty() {
+                } else if !self.menu.is_empty() && state == ElementState::Pressed {
                     // A click outside the menu closes it and does not press the
                     // widget underneath.
-                    self.close_menu();
+                    self.handle_click_outside_menu(event_loop, window_id);
                 } else {
                     self.handle_mouse_input(event_loop, window_id, button, state);
                 }

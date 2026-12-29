@@ -42,7 +42,7 @@ pub fn encode_png(canvas: &SoftwareCanvas) -> Result<Vec<u8>, UiError> {
 /// Returns an error when the PNG encoder rejects the framebuffer.
 pub fn render_snapshot(model: &UiModel, skin: &ActiveSkin, scale: u32) -> Result<Vec<u8>, UiError> {
     let scale = scale.max(1);
-    let layout = docked_layout((0, 0), scale);
+    let layout = docked_layout((0, 0), scale, crate::windows::MAIN_WINDOW_SIZE.1);
     let mut canvas = SoftwareCanvas::new(
         u32::try_from(layout.vis.width).unwrap_or(0),
         u32::try_from(layout.vis.bottom()).unwrap_or(0),

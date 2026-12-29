@@ -3,14 +3,14 @@
 //! No window is created; these tests exercise the geometry decisions the host makes.
 
 use wa_ui::{
-    MenuBindingAction, MenuCommand, MenuPopupRect, Rect, WindowKind, binding_for, clamped_index,
-    docked_layout, menu_popup_position, menu_should_open, popup_target, shade_height,
-    snap_position,
+    MAIN_WINDOW_SIZE, MenuBindingAction, MenuCommand, MenuPopupRect, Rect, SHADE_WINDOW_SIZE,
+    WindowKind, binding_for, clamped_index, docked_layout, menu_popup_position, menu_should_open,
+    popup_target, shade_height, snap_position,
 };
 
 #[test]
 fn the_bindings_cover_the_originals_shortcuts() {
-    use winit::keyboard::{Key, ModifiersState};
+    use winit::keyboard::{Key, KeyCode, ModifiersState, PhysicalKey};
 
     let cases = [
         (
@@ -37,28 +37,59 @@ fn the_bindings_cover_the_originals_shortcuts() {
 
     for (character, modifiers, expected) in cases {
         let key = Key::Character(character.into());
-        assert_eq!(binding_for(&key, modifiers), Some(expected));
+        assert_eq!(
+            binding_for(&key, PhysicalKey::Code(KeyCode::KeyA), modifiers),
+            Some(expected)
+        );
     }
 }
 
 #[test]
 fn alt_f4_quits() {
-    use winit::keyboard::{Key, ModifiersState, NamedKey};
+    use winit::keyboard::{Key, KeyCode, ModifiersState, NamedKey, PhysicalKey};
 
     let key = Key::Named(NamedKey::F4);
     assert_eq!(
-        binding_for(&key, ModifiersState::ALT),
+        binding_for(&key, PhysicalKey::Code(KeyCode::KeyA), ModifiersState::ALT),
         Some(MenuBindingAction::Command(MenuCommand::Exit))
     );
 }
 
 #[test]
+fn only_the_keypad_ten_tracks_keys_are_bound() {
+    use winit::keyboard::{Key, KeyCode, ModifiersState, PhysicalKey};
+
+    // The original binds the numeric keypad's 1 and 3, not the number row's.
+    let keypad = PhysicalKey::Code(KeyCode::Numpad1);
+    assert_eq!(
+        binding_for(&Key::Character("1".into()), keypad, ModifiersState::empty()),
+        Some(MenuBindingAction::Command(MenuCommand::TenTracksBack))
+    );
+    let number_row = PhysicalKey::Code(KeyCode::Digit1);
+    assert_eq!(
+        binding_for(
+            &Key::Character("1".into()),
+            number_row,
+            ModifiersState::empty()
+        ),
+        None
+    );
+}
+
+#[test]
 fn a_disabled_shortcut_is_not_bound() {
-    use winit::keyboard::{Key, ModifiersState};
+    use winit::keyboard::{Key, KeyCode, ModifiersState, PhysicalKey};
 
     // Ctrl+L is the URL entry, which rustamp cannot perform, so it is free.
     let key = Key::Character("l".into());
-    assert_eq!(binding_for(&key, ModifiersState::CONTROL), None);
+    assert_eq!(
+        binding_for(
+            &key,
+            PhysicalKey::Code(KeyCode::KeyA),
+            ModifiersState::CONTROL
+        ),
+        None
+    );
 }
 
 #[test]
@@ -112,7 +143,7 @@ fn a_playlist_offset_is_clamped_to_the_playlist() {
 
 #[test]
 fn docked_windows_stack_vertically_without_gaps() {
-    let layout = docked_layout((10, 20), 1);
+    let layout = docked_layout((10, 20), 1, MAIN_WINDOW_SIZE.1);
 
     assert_eq!(layout.main.x, 10);
     assert_eq!(layout.eq.x, 10);
@@ -131,8 +162,8 @@ fn docked_windows_stack_vertically_without_gaps() {
 
 #[test]
 fn scaling_keeps_the_layout_proportional() {
-    let plain = docked_layout((10, 20), 1);
-    let doubled = docked_layout((10, 20), 2);
+    let plain = docked_layout((10, 20), 1, MAIN_WINDOW_SIZE.1);
+    let doubled = docked_layout((10, 20), 2, MAIN_WINDOW_SIZE.1);
 
     assert_eq!(doubled.main, Rect::new(10, 20, 550, 232));
     assert_eq!(doubled.eq.y, 20 + 232);
@@ -142,6 +173,16 @@ fn scaling_keeps_the_layout_proportional() {
 
     assert_eq!(doubled.main.width, plain.main.width * 2);
     assert_eq!(doubled.playlist.height, plain.playlist.height * 2);
+}
+
+#[test]
+fn a_shaded_main_window_moves_the_stack_up() {
+    let layout = docked_layout((10, 20), 1, SHADE_WINDOW_SIZE.1);
+
+    assert_eq!(layout.main, Rect::new(10, 20, 275, 14));
+    assert_eq!(layout.eq.y, layout.main.bottom());
+    assert_eq!(layout.playlist.y, layout.eq.bottom());
+    assert_eq!(layout.vis.y, layout.playlist.bottom());
 }
 
 #[test]

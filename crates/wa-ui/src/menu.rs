@@ -424,6 +424,10 @@ pub enum MenuKey {
     Right,
     /// The `F4` key.
     F4,
+    /// The `1` key on the numeric keypad.
+    Numpad1,
+    /// The `3` key on the numeric keypad.
+    Numpad3,
 }
 
 /// The modifier keys a binding needs.
@@ -679,14 +683,14 @@ pub const BINDINGS: &[MenuBinding] = &[
     },
     MenuBinding {
         accelerator: Accelerator {
-            key: MenuKey::Character('1'),
+            key: MenuKey::Numpad1,
             modifiers: MenuModifiers::NONE,
         },
         action: MenuBindingAction::Command(MenuCommand::TenTracksBack),
     },
     MenuBinding {
         accelerator: Accelerator {
-            key: MenuKey::Character('3'),
+            key: MenuKey::Numpad3,
             modifiers: MenuModifiers::NONE,
         },
         action: MenuBindingAction::Command(MenuCommand::TenTracksForward),
