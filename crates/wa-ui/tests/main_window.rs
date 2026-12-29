@@ -62,6 +62,33 @@ fn the_shade_bar_renders_at_classic_size() {
 }
 
 #[test]
+fn the_shade_bar_draws_its_transport_buttons() {
+    let mut canvas = SoftwareCanvas::new(275, 14);
+    render_main_shaded(
+        &mut canvas,
+        &model(Duration::from_secs(65), Some(Duration::from_secs(180))),
+        &ActiveSkin::builtin(),
+        1,
+        true,
+    );
+
+    let skin = ActiveSkin::builtin();
+    let layout = shade_layout();
+    for (_, rect) in layout.buttons {
+        let pixel = canvas
+            .pixel(
+                u32::try_from(rect.x).expect("x"),
+                u32::try_from(rect.y).expect("y"),
+            )
+            .expect("a pixel");
+        assert!(
+            pixel == skin.palette.button || pixel == skin.palette.button_active,
+            "the button at {rect:?} is drawn"
+        );
+    }
+}
+
+#[test]
 fn the_shade_bar_buttons_are_clickable() {
     assert_eq!(
         main_shade_hit_test(170, 5),

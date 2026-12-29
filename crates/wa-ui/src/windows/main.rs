@@ -11,7 +11,7 @@ use wa_skin::{FontKind, MAIN_WINDOW_WIDTH, TITLEBAR_HEIGHT};
 
 use super::draw_backdrop;
 use crate::active::ActiveSkin;
-use crate::canvas::{Canvas, Rect};
+use crate::canvas::{Canvas, Color, Rect};
 use crate::model::{FocusTarget, HitTarget, TransportButton, UiAction, UiModel};
 use crate::scale::ScaledCanvas;
 use crate::skin::Skin;
@@ -374,7 +374,84 @@ fn draw_main_shaded(canvas: &mut impl Canvas, model: &UiModel, skin: &ActiveSkin
 
     draw_shade_clock(canvas, model, skin, &layout);
     draw_shade_analyser(canvas, model, skin, &layout);
+    draw_shade_transport_buttons(canvas, model, skin, &layout);
     draw_shade_position(canvas, model, skin, &layout);
+}
+
+/// Draws the windowshade bar's mini transport buttons.
+///
+/// The buttons are only a few pixels wide, so their icons are drawn as pixels
+/// rather than as text.
+fn draw_shade_transport_buttons(
+    canvas: &mut impl Canvas,
+    model: &UiModel,
+    skin: &ActiveSkin,
+    layout: &ShadeLayout,
+) {
+    for (button, rect) in layout.buttons {
+        let active = match button {
+            TransportButton::Play => model.status.state == PlaybackState::Playing,
+            TransportButton::Pause => model.status.state == PlaybackState::Paused,
+            _ => false,
+        };
+        canvas.fill_rect(
+            rect,
+            if active {
+                skin.palette.button_active
+            } else {
+                skin.palette.button
+            },
+        );
+        draw_shade_transport_icon(canvas, button, rect, skin.palette.button_text);
+    }
+}
+
+/// Draws the icon of a mini transport button.
+fn draw_shade_transport_icon(
+    canvas: &mut impl Canvas,
+    button: TransportButton,
+    rect: Rect,
+    color: Color,
+) {
+    let centre = rect.x + rect.width / 2;
+    let top = rect.y + (rect.height - 4) / 2;
+    match button {
+        TransportButton::Previous => {
+            // A triangle pointing left, and the bar before it.
+            canvas.fill_rect(Rect::new(centre - 4, top + 1, 1, 3), color);
+            for (row, width) in [2_i32, 3, 3, 2].into_iter().enumerate() {
+                let y = top + i32::try_from(row).unwrap_or_default();
+                canvas.fill_rect(Rect::new(centre + 1 - width, y, width, 1), color);
+            }
+        }
+        TransportButton::Play => {
+            for (row, width) in [2_i32, 3, 3, 2].into_iter().enumerate() {
+                let y = top + i32::try_from(row).unwrap_or_default();
+                canvas.fill_rect(Rect::new(centre - 2, y, width, 1), color);
+            }
+        }
+        TransportButton::Pause => {
+            canvas.fill_rect(Rect::new(centre - 2, top + 1, 1, 3), color);
+            canvas.fill_rect(Rect::new(centre, top + 1, 1, 3), color);
+        }
+        TransportButton::Stop => {
+            canvas.fill_rect(Rect::new(centre - 2, top, 4, 4), color);
+        }
+        TransportButton::Next => {
+            // A triangle pointing right, and the bar after it.
+            for (row, width) in [2_i32, 3, 3, 2].into_iter().enumerate() {
+                let y = top + i32::try_from(row).unwrap_or_default();
+                canvas.fill_rect(Rect::new(centre - 2, y, width, 1), color);
+            }
+            canvas.fill_rect(Rect::new(centre + 1, top + 1, 1, 3), color);
+        }
+        TransportButton::Eject => {
+            // A triangle pointing up.
+            canvas.fill_rect(Rect::new(centre, top, 1, 1), color);
+            canvas.fill_rect(Rect::new(centre - 1, top + 1, 3, 1), color);
+            canvas.fill_rect(Rect::new(centre - 2, top + 2, 5, 1), color);
+        }
+    }
 }
 
 /// Draws the small clock of the windowshade bar.
