@@ -122,3 +122,14 @@ fn placeholders_are_filled_in() {
         "44 kHz  2 ch"
     );
 }
+
+#[test]
+fn the_menu_labels_exist() {
+    let strings = Strings::load("en", &empty_dir());
+    for id in StringId::ALL
+        .iter()
+        .filter(|id| id.key().starts_with("menu_"))
+    {
+        assert_ne!(strings.lookup(*id), "", "{} has no English text", id.key());
+    }
+}

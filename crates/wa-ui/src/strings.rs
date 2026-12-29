@@ -73,6 +73,106 @@ pub enum StringId {
     /// Message for a skin file that could not be loaded, formatted with `path` and
     /// `error`.
     ErrorSkinLoadFile,
+    /// Menu label "About Winamp...".
+    MenuAbout,
+    /// Root "Play" submenu.
+    MenuPlay,
+    /// Menu label "File...".
+    MenuFile,
+    /// Menu label "URL...".
+    MenuUrl,
+    /// Menu label "Folder...".
+    MenuFolder,
+    /// Menu label "Bookmark".
+    MenuBookmark,
+    /// Menu label "(no bookmarks)".
+    MenuNoBookmarks,
+    /// Menu label "View file info...".
+    MenuViewFileInfo,
+    /// Menu label "Bookmarks".
+    MenuBookmarks,
+    /// Menu label "Edit bookmarks...".
+    MenuEditBookmarks,
+    /// Menu label "Add current as bookmark".
+    MenuAddBookmark,
+    /// Menu label "Main Window".
+    MenuMainWindow,
+    /// Menu label "Playlist Editor".
+    MenuPlaylistEditor,
+    /// Menu label "Equalizer".
+    MenuEqualizer,
+    /// Menu label "Video".
+    MenuVideo,
+    /// Menu label "Options".
+    MenuOptions,
+    /// Menu label "Preferences...".
+    MenuPreferences,
+    /// Menu label "Skins".
+    MenuSkins,
+    /// Menu label "Skin Browser...".
+    MenuSkinBrowser,
+    /// Menu label "<< Get more skins! >>".
+    MenuGetMoreSkins,
+    /// Menu label "Winamp Classic".
+    MenuWinampClassic,
+    /// Menu label "Time elapsed".
+    MenuTimeElapsed,
+    /// Menu label "Time remaining".
+    MenuTimeRemaining,
+    /// Menu label "Always On Top".
+    MenuAlwaysOnTop,
+    /// Menu label "Double Size".
+    MenuDoubleSize,
+    /// Menu label "EasyMove".
+    MenuEasyMove,
+    /// Menu label "Repeat".
+    MenuRepeat,
+    /// Menu label "Shuffle".
+    MenuShuffle,
+    /// Menu label "Playback".
+    MenuPlayback,
+    /// Menu label "Previous".
+    MenuPrevious,
+    /// The playback entry that starts playback.
+    MenuPlayItem,
+    /// Menu label "Pause".
+    MenuPause,
+    /// Menu label "Stop".
+    MenuStop,
+    /// Menu label "Next".
+    MenuNext,
+    /// Menu label "Stop w/ fadeout".
+    MenuStopFadeout,
+    /// Menu label "Stop after current".
+    MenuStopAfterCurrent,
+    /// Menu label "Back 5 seconds".
+    MenuBackFiveSeconds,
+    /// Menu label "Fwd 5 seconds".
+    MenuForwardFiveSeconds,
+    /// Menu label "Start of list".
+    MenuStartOfList,
+    /// Menu label "End of list".
+    MenuEndOfList,
+    /// Menu label "10 tracks back".
+    MenuTenTracksBack,
+    /// Menu label "10 tracks fwd".
+    MenuTenTracksForward,
+    /// Menu label "Jump to time".
+    MenuJumpToTime,
+    /// Menu label "Jump to file".
+    MenuJumpToFile,
+    /// Menu label "Visualization".
+    MenuVisualization,
+    /// Menu label "Start/Stop plug-in".
+    MenuStartStopPlugIn,
+    /// Menu label "Configure plug-in...".
+    MenuConfigurePlugIn,
+    /// Menu label "Select plug-in...".
+    MenuSelectPlugIn,
+    /// Menu label "Winamp Help".
+    MenuHelp,
+    /// Menu label "Exit".
+    MenuExit,
 }
 
 impl StringId {
@@ -103,6 +203,56 @@ impl StringId {
         Self::ErrorWindowCreate,
         Self::ErrorSkinLoad,
         Self::ErrorSkinLoadFile,
+        Self::MenuAbout,
+        Self::MenuPlay,
+        Self::MenuFile,
+        Self::MenuUrl,
+        Self::MenuFolder,
+        Self::MenuBookmark,
+        Self::MenuNoBookmarks,
+        Self::MenuViewFileInfo,
+        Self::MenuBookmarks,
+        Self::MenuEditBookmarks,
+        Self::MenuAddBookmark,
+        Self::MenuMainWindow,
+        Self::MenuPlaylistEditor,
+        Self::MenuEqualizer,
+        Self::MenuVideo,
+        Self::MenuOptions,
+        Self::MenuPreferences,
+        Self::MenuSkins,
+        Self::MenuSkinBrowser,
+        Self::MenuGetMoreSkins,
+        Self::MenuWinampClassic,
+        Self::MenuTimeElapsed,
+        Self::MenuTimeRemaining,
+        Self::MenuAlwaysOnTop,
+        Self::MenuDoubleSize,
+        Self::MenuEasyMove,
+        Self::MenuRepeat,
+        Self::MenuShuffle,
+        Self::MenuPlayback,
+        Self::MenuPrevious,
+        Self::MenuPlayItem,
+        Self::MenuPause,
+        Self::MenuStop,
+        Self::MenuNext,
+        Self::MenuStopFadeout,
+        Self::MenuStopAfterCurrent,
+        Self::MenuBackFiveSeconds,
+        Self::MenuForwardFiveSeconds,
+        Self::MenuStartOfList,
+        Self::MenuEndOfList,
+        Self::MenuTenTracksBack,
+        Self::MenuTenTracksForward,
+        Self::MenuJumpToTime,
+        Self::MenuJumpToFile,
+        Self::MenuVisualization,
+        Self::MenuStartStopPlugIn,
+        Self::MenuConfigurePlugIn,
+        Self::MenuSelectPlugIn,
+        Self::MenuHelp,
+        Self::MenuExit,
     ];
 
     /// The key of this string in a locale file.
@@ -136,6 +286,56 @@ impl StringId {
     /// | `ErrorWindowCreate` | `error_window_create` |
     /// | `ErrorSkinLoad` | `error_skin_load` |
     /// | `ErrorSkinLoadFile` | `error_skin_load_file` |
+    /// | `MenuAbout` | `menu_about` |
+    /// | `MenuPlay` | `menu_play` |
+    /// | `MenuFile` | `menu_file` |
+    /// | `MenuUrl` | `menu_url` |
+    /// | `MenuFolder` | `menu_folder` |
+    /// | `MenuBookmark` | `menu_bookmark` |
+    /// | `MenuNoBookmarks` | `menu_no_bookmarks` |
+    /// | `MenuViewFileInfo` | `menu_view_file_info` |
+    /// | `MenuBookmarks` | `menu_bookmarks` |
+    /// | `MenuEditBookmarks` | `menu_edit_bookmarks` |
+    /// | `MenuAddBookmark` | `menu_add_bookmark` |
+    /// | `MenuMainWindow` | `menu_main_window` |
+    /// | `MenuPlaylistEditor` | `menu_playlist_editor` |
+    /// | `MenuEqualizer` | `menu_equalizer` |
+    /// | `MenuVideo` | `menu_video` |
+    /// | `MenuOptions` | `menu_options` |
+    /// | `MenuPreferences` | `menu_preferences` |
+    /// | `MenuSkins` | `menu_skins` |
+    /// | `MenuSkinBrowser` | `menu_skin_browser` |
+    /// | `MenuGetMoreSkins` | `menu_get_more_skins` |
+    /// | `MenuWinampClassic` | `menu_winamp_classic` |
+    /// | `MenuTimeElapsed` | `menu_time_elapsed` |
+    /// | `MenuTimeRemaining` | `menu_time_remaining` |
+    /// | `MenuAlwaysOnTop` | `menu_always_on_top` |
+    /// | `MenuDoubleSize` | `menu_double_size` |
+    /// | `MenuEasyMove` | `menu_easy_move` |
+    /// | `MenuRepeat` | `menu_repeat` |
+    /// | `MenuShuffle` | `menu_shuffle` |
+    /// | `MenuPlayback` | `menu_playback` |
+    /// | `MenuPrevious` | `menu_previous` |
+    /// | `MenuPlayItem` | `menu_play_item` |
+    /// | `MenuPause` | `menu_pause` |
+    /// | `MenuStop` | `menu_stop` |
+    /// | `MenuNext` | `menu_next` |
+    /// | `MenuStopFadeout` | `menu_stop_fadeout` |
+    /// | `MenuStopAfterCurrent` | `menu_stop_after_current` |
+    /// | `MenuBackFiveSeconds` | `menu_back_5_seconds` |
+    /// | `MenuForwardFiveSeconds` | `menu_forward_5_seconds` |
+    /// | `MenuStartOfList` | `menu_start_of_list` |
+    /// | `MenuEndOfList` | `menu_end_of_list` |
+    /// | `MenuTenTracksBack` | `menu_10_back` |
+    /// | `MenuTenTracksForward` | `menu_10_forward` |
+    /// | `MenuJumpToTime` | `menu_jump_to_time` |
+    /// | `MenuJumpToFile` | `menu_jump_to_file` |
+    /// | `MenuVisualization` | `menu_visualization` |
+    /// | `MenuStartStopPlugIn` | `menu_start_stop_plug_in` |
+    /// | `MenuConfigurePlugIn` | `menu_configure_plug_in` |
+    /// | `MenuSelectPlugIn` | `menu_select_plug_in` |
+    /// | `MenuHelp` | `menu_help` |
+    /// | `MenuExit` | `menu_exit` |
     #[must_use]
     pub const fn key(self) -> &'static str {
         match self {
@@ -164,6 +364,56 @@ impl StringId {
             Self::ErrorWindowCreate => "error_window_create",
             Self::ErrorSkinLoad => "error_skin_load",
             Self::ErrorSkinLoadFile => "error_skin_load_file",
+            Self::MenuAbout => "menu_about",
+            Self::MenuPlay => "menu_play",
+            Self::MenuFile => "menu_file",
+            Self::MenuUrl => "menu_url",
+            Self::MenuFolder => "menu_folder",
+            Self::MenuBookmark => "menu_bookmark",
+            Self::MenuNoBookmarks => "menu_no_bookmarks",
+            Self::MenuViewFileInfo => "menu_view_file_info",
+            Self::MenuBookmarks => "menu_bookmarks",
+            Self::MenuEditBookmarks => "menu_edit_bookmarks",
+            Self::MenuAddBookmark => "menu_add_bookmark",
+            Self::MenuMainWindow => "menu_main_window",
+            Self::MenuPlaylistEditor => "menu_playlist_editor",
+            Self::MenuEqualizer => "menu_equalizer",
+            Self::MenuVideo => "menu_video",
+            Self::MenuOptions => "menu_options",
+            Self::MenuPreferences => "menu_preferences",
+            Self::MenuSkins => "menu_skins",
+            Self::MenuSkinBrowser => "menu_skin_browser",
+            Self::MenuGetMoreSkins => "menu_get_more_skins",
+            Self::MenuWinampClassic => "menu_winamp_classic",
+            Self::MenuTimeElapsed => "menu_time_elapsed",
+            Self::MenuTimeRemaining => "menu_time_remaining",
+            Self::MenuAlwaysOnTop => "menu_always_on_top",
+            Self::MenuDoubleSize => "menu_double_size",
+            Self::MenuEasyMove => "menu_easy_move",
+            Self::MenuRepeat => "menu_repeat",
+            Self::MenuShuffle => "menu_shuffle",
+            Self::MenuPlayback => "menu_playback",
+            Self::MenuPrevious => "menu_previous",
+            Self::MenuPlayItem => "menu_play_item",
+            Self::MenuPause => "menu_pause",
+            Self::MenuStop => "menu_stop",
+            Self::MenuNext => "menu_next",
+            Self::MenuStopFadeout => "menu_stop_fadeout",
+            Self::MenuStopAfterCurrent => "menu_stop_after_current",
+            Self::MenuBackFiveSeconds => "menu_back_5_seconds",
+            Self::MenuForwardFiveSeconds => "menu_forward_5_seconds",
+            Self::MenuStartOfList => "menu_start_of_list",
+            Self::MenuEndOfList => "menu_end_of_list",
+            Self::MenuTenTracksBack => "menu_10_back",
+            Self::MenuTenTracksForward => "menu_10_forward",
+            Self::MenuJumpToTime => "menu_jump_to_time",
+            Self::MenuJumpToFile => "menu_jump_to_file",
+            Self::MenuVisualization => "menu_visualization",
+            Self::MenuStartStopPlugIn => "menu_start_stop_plug_in",
+            Self::MenuConfigurePlugIn => "menu_configure_plug_in",
+            Self::MenuSelectPlugIn => "menu_select_plug_in",
+            Self::MenuHelp => "menu_help",
+            Self::MenuExit => "menu_exit",
         }
     }
 
