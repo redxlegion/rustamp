@@ -847,7 +847,7 @@ In `draw_main` (`crates/wa-ui/src/windows/main.rs`), replace the current whole-b
 
 `draw_main` needs to know whether the window is active and whether it is shaded. Change its signature to `fn draw_main(canvas: &mut impl Canvas, model: &UiModel, skin: &ActiveSkin, active: bool, shaded: bool)` and `render_main` to `pub fn render_main(canvas: &mut impl Canvas, model: &UiModel, skin: &ActiveSkin, scale: u32, active: bool, shaded: bool)`.
 
-Every caller of `render_main` passes `true` for `active` and `false` for `shaded` until Task 7 changes the host:
+Every caller of `render_main` passes `true` for `active` and `false` for `shaded` until Task 8 changes the host:
 
 - `crates/wa-ui/src/host.rs` (`draw_window`, `draw_window_gpu`)
 - `crates/wa-ui/src/snapshot.rs`
@@ -1041,12 +1041,49 @@ The host opens a borderless window per menu level and routes its input back to t
 - Test: `crates/wa-ui/tests/host_logic.rs`
 
 **Interfaces:**
-- Consumes: Task 3's `main_menu`, `menu_outcome`, `MenuItem`, `MenuContext`; Task 4's `layout_menu`, `hit_test_menu`, `draw_menu`, `MenuMetrics`.
+- Consumes: Task 3's `main_menu`, `menu_outcome`, `MenuItem`, `MenuContext`, `HostCommand`; Task 4's `layout_menu`, `hit_test_menu`, `draw_menu`, `MenuMetrics`.
 - Produces (in `host.rs`, `pub` so the tests can reach them):
   - `pub fn menu_popup_position(origin: (i32, i32), size: (i32, i32), screen: (i32, i32)) -> (i32, i32)` — the popup's top-left in physical pixels, clamped to the screen.
   - `pub fn popup_target(popups: &[MenuPopupRect], point: (i32, i32)) -> Option<usize>` — the index of the popup containing the point, the deepest one first.
   - `pub struct MenuPopupRect { pub x: i32, pub y: i32, pub width: i32, pub height: i32 }`
   - `pub fn menu_should_open(is_open: bool) -> bool` — the menu button toggles: `!is_open`.
+  - `pub fn clamped_index(current: usize, length: usize, offset: i32) -> Option<usize>` — the playlist index an offset reaches, clamped into the playlist.
+  - The host gains the fields `always_on_top: bool` (initialised from `options.always_on_top`), `double_size: bool` and `easy_move: bool` (both `false`), and the methods `perform(outcome: MenuOutcome)` and `set_always_on_top(on: bool)`, `set_double_size(on: bool)`, `set_easy_move(on: bool)`.
+
+  `perform` handles **every** `HostCommand` variant — the host's own outcomes belong to this task, so the match is exhaustive and no variant is left unhandled:
+
+  | `HostCommand` | What the host does |
+  | --- | --- |
+  | `OpenFilesAndPlay` | open the file dialog, add the chosen files and play the first one |
+  | `OpenSkinDialog` | open a file dialog for a `.wsz` and load the skin |
+  | `LoadBuiltinSkin` | load the embedded default skin (`wa_skin::embedded_default`) |
+  | `SetAlwaysOnTop(on)` | store the flag and set the window level on every window |
+  | `SetDoubleSize(on)` | store the flag and re-lay out the windows |
+  | `SetEasyMove(on)` | store the flag |
+  | `ToggleWindow(kind)` | `toggle_window_visible(kind)` |
+  | `SeekRelative(seconds)` | `seek_relative(seconds)` |
+  | `PlayOffset(delta)` | play the entry `delta` positions away, clamped by `clamped_index` |
+  | `PlayFirst` | play the first playlist entry |
+  | `PlayLast` | play the last playlist entry |
+  | `Quit` | `event_loop.exit()` |
+
+  `MenuOutcome::Action(action)` goes to `self.app.handle_action(action)`.
+
+  `set_double_size` re-lays out the windows: take the main window's current physical position, divide it by the display scale to get the layout origin, compute `docked_layout(origin, self.layout_scale())`, and request each window's new inner size and outer position (the physical size is the layout size times the display scale, as `create_windows` does). The scale becomes:
+
+  ```rust
+      /// The layout scale: the user's zoom, doubled when the double size option is on.
+      fn layout_scale(&self) -> u32 {
+          self.user_scale() * if self.double_size { 2 } else { 1 }
+      }
+
+      /// The total zoom: the layout scale times the display's scale factor.
+      fn logical_scale(&self) -> u32 {
+          self.layout_scale() * self.display_scale
+      }
+  ```
+
+  `create_windows` uses `docked_layout((0, 0), self.layout_scale())` instead of `self.user_scale()`.
 
 - [ ] **Step 1: Write the failing test**
 
@@ -1172,7 +1209,7 @@ The host gains the field `menu: Vec<MenuPopup>` and the methods:
 - `fn open_menu(&mut self, event_loop: &ActiveEventLoop)` — builds the tree, lays it out and creates the root popup;
 - `fn open_submenu(&mut self, event_loop: &ActiveEventLoop, level: usize, index: usize)` — creates the popup for the submenu of the item at `index` of the level `level`;
 - `fn close_menu(&mut self)` — drops every popup;
-- `fn perform(&mut self, outcome: MenuOutcome)` — carries out an outcome (see Task 8 for the host-only outcomes);
+- `fn perform(&mut self, outcome: MenuOutcome)` — carries out an outcome; the table above says what each `HostCommand` does;
 - `fn draw_menu_popup(&mut self, index: usize)` — draws the popup's menu into its surface.
 
 The root popup's window is created with:
@@ -1228,7 +1265,40 @@ The popup's pointer position is converted to the popup's logical pixels the same
 
 `draw_menu_popup` creates a `SoftwareCanvas` of the popup's physical size, wraps it in `ScaledCanvas::new(&mut canvas, scale)`, draws the menu with `draw_menu`, and presents it through the popup's surface, in the same `0xAABBGGRR` order the other windows use.
 
-- [ ] **Step 7: Run the gate**
+- [ ] **Step 7: Write the playlist-offset test**
+
+Add to `crates/wa-ui/tests/host_logic.rs`:
+
+```rust
+#[test]
+fn a_playlist_offset_is_clamped_to_the_playlist() {
+    assert_eq!(clamped_index(0, 1, -10), Some(0));
+    assert_eq!(clamped_index(2, 5, -10), Some(0));
+    assert_eq!(clamped_index(2, 5, 10), Some(4));
+    assert_eq!(clamped_index(2, 5, 1), Some(3));
+    assert_eq!(clamped_index(0, 0, 1), None);
+}
+```
+
+with, in `crates/wa-ui/src/host.rs`:
+
+```rust
+/// The playlist index an offset reaches, clamped into the playlist.
+///
+/// `current` is the index of the playing entry, `length` the playlist's length and
+/// `offset` the number of entries to move. A playlist with no entries has no index.
+#[must_use]
+pub fn clamped_index(current: usize, length: usize, offset: i32) -> Option<usize> {
+    if length == 0 {
+        return None;
+    }
+    let target = i64::try_from(current).unwrap_or(0) + i64::from(offset);
+    let target = target.clamp(0, i64::try_from(length - 1).unwrap_or(0));
+    usize::try_from(target).ok()
+}
+```
+
+- [ ] **Step 8: Run the gate**
 
 Run: `cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace`
 Expected: all green.
@@ -1352,54 +1422,22 @@ The mouse handler needs the event loop to create the menu's window, so give it a
 
 The close button quits the application, as the original's close button does. `Shift` with the close button toggles the main window in the original; rustamp has no tray icon to restore a hidden main window, so the shift-click does nothing.
 
-- [ ] **Step 6: Implement the host's outcomes**
+- [ ] **Step 6: Implement easy move**
 
-`Host::perform(outcome)` carries out the outcomes:
+Task 7 added the host's `always_on_top`, `double_size` and `easy_move` fields and the `perform` method that carries out every `MenuOutcome`. This step adds the one behaviour those flags still need: **easy move**.
 
-- `MenuOutcome::Action(action)` → `self.app.handle_action(action)`;
-- `MenuOutcome::Host(command)` → the host's own work:
-  - `OpenFilesAndPlay` → open the file dialog, add the paths and play the first one;
-  - `OpenSkinDialog` → open a file dialog for a `.wsz` and load the skin;
-  - `LoadBuiltinSkin` → load the embedded default skin (`wa_skin::embedded_default`);
-  - `SetAlwaysOnTop(on)` → set the flag and apply `WindowLevel::AlwaysOnTop` or `WindowLevel::Normal` to every window;
-  - `SetDoubleSize(on)` → set the flag and re-lay out the windows;
-  - `SetEasyMove(on)` → set the flag;
-  - `ToggleWindow(kind)` → `toggle_window_visible(kind)`;
-  - `SeekRelative(seconds)` → `seek_relative(seconds)`;
-  - `PlayOffset(delta)` → play the entry `delta` positions from the current one, clamped to the playlist: with no current entry, the first entry; with one entry, that entry; the index is clamped into the playlist;
-  - `PlayFirst` → play the first playlist entry;
-  - `PlayLast` → play the last playlist entry;
-  - `Quit` → `event_loop.exit()`.
-
-`perform` needs the event loop for `Quit`, so it takes `&ActiveEventLoop` as a parameter.
-
-- [ ] **Step 7: Implement always on top, double size and easy move**
-
-The host gains the fields `always_on_top` (initialised from `options.always_on_top`), `double_size` and `easy_move` (both `false`).
-
-**Always on top.** `set_always_on_top(on)` sets the field and applies `WindowLevel::AlwaysOnTop` or `WindowLevel::Normal` to every window.
-
-**Double size.** The scale becomes:
+When `easy_move` is on and a click on the main window hits no widget (`hit_test` returns `None`), the window is dragged, as the title bar does today:
 
 ```rust
-    /// The layout scale: the user's zoom, doubled when the double size option is on.
-    fn layout_scale(&self) -> u32 {
-        self.user_scale() * if self.double_size { 2 } else { 1 }
-    }
-
-    /// The total zoom: the layout scale times the display's scale factor.
-    fn logical_scale(&self) -> u32 {
-        self.layout_scale() * self.display_scale
-    }
+        if self.easy_move && state.kind == WindowKind::Main && target.is_none() {
+            let _ = state.window.drag_window();
+            return;
+        }
 ```
 
-`create_windows` uses `docked_layout((0, 0), self.layout_scale())` instead of `self.user_scale()`.
+The drag must not swallow a click on a widget: the check happens only when the hit test found nothing.
 
-`set_double_size(on)` sets the field and re-lays out the windows: take the main window's current physical position, divide it by the display scale to get the layout origin, compute `docked_layout(origin, self.layout_scale())`, and request each window's new inner size and outer position (the physical size is the layout size times the display scale, as `create_windows` does).
-
-**Easy move.** When `easy_move` is on and a click on the main window hits no widget (`hit_test` returns `None`), the window is dragged, as the title bar does today.
-
-- [ ] **Step 8: Wire the shaded window**
+- [ ] **Step 7: Wire the shaded window**
 
 The host's `toggle_shade` already resizes the window to the title bar height. Add the rest:
 
@@ -1410,46 +1448,12 @@ The host's `toggle_shade` already resizes the window to the title bar height. Ad
 
 The main window's `active` flag is `true` while the menu is open, so the title bar stays highlighted, as the original keeps the owner of a popup highlighted.
 
-- [ ] **Step 9: Write the outcome test**
-
-In `crates/wa-ui/tests/host_logic.rs`, add a test for the playlist offset clamping, which is pure:
-
-```rust
-#[test]
-fn a_playlist_offset_is_clamped_to_the_playlist() {
-    assert_eq!(clamped_index(0, 1, -10), 0);
-    assert_eq!(clamped_index(2, 5, -10), 0);
-    assert_eq!(clamped_index(2, 5, 10), 4);
-    assert_eq!(clamped_index(2, 5, 1), 3);
-}
-```
-
-with
-
-```rust
-/// The playlist index an offset reaches, clamped into the playlist.
-///
-/// `current` is the index of the playing entry, `length` the playlist's length and
-/// `offset` the number of entries to move. A playlist with no entries has no index.
-#[must_use]
-pub fn clamped_index(current: usize, length: usize, offset: i32) -> Option<usize> {
-    if length == 0 {
-        return None;
-    }
-    let target = i64::try_from(current).unwrap_or(0) + i64::from(offset);
-    let target = target.clamp(0, i64::try_from(length - 1).unwrap_or(0));
-    usize::try_from(target).ok()
-}
-```
-
-in `crates/wa-ui/src/host.rs`.
-
-- [ ] **Step 10: Run the gate**
+- [ ] **Step 8: Run the gate**
 
 Run: `cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace`
 Expected: all green.
 
-- [ ] **Step 11: Commit**
+- [ ] **Step 9: Commit**
 
 ```
 subject: Wire the title bar buttons and the menu shortcuts
