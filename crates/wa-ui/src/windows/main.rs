@@ -87,6 +87,11 @@ pub fn main_shade_hit_test(x: i32, y: i32) -> Option<HitTarget> {
     if layout.position.contains(x, y) {
         return Some(HitTarget::PositionBar);
     }
+    // The rest of the bar is the window's drag handle, and a double click on
+    // it restores the window, the way the classic does.
+    if layout.title_bar.contains(x, y) {
+        return Some(HitTarget::TitleBar);
+    }
     None
 }
 
@@ -732,7 +737,9 @@ fn draw_main(
     );
 
     canvas.fill_rect(layout.visualizer, skin.palette.panel);
-    draw_visualizer_bands(canvas, layout.visualizer, &model.bands, skin.palette);
+    // The classic groups the bands in fours and draws one bar per group.
+    let bars = crate::widgets::grouped_bands(&model.bands);
+    draw_visualizer_bands(canvas, layout.visualizer, &bars, skin.palette);
 
     draw_main_controls(canvas, model, skin, &layout);
 

@@ -172,9 +172,13 @@ fn draw_visualization_bars(canvas: &mut impl Canvas, rect: Rect, bands: &[f32], 
             .map(|pixel| crate::active::color_from_pixel(*pixel))
             .collect();
         if !colors.is_empty() {
-            crate::widgets::draw_visualizer_bands_colors(canvas, rect, bands, &colors);
+            // The classic groups the bands in fours and draws one bar per group.
+            let bars = crate::widgets::grouped_bands(bands);
+            crate::widgets::draw_visualizer_bands_colors(canvas, rect, &bars, &colors);
             return;
         }
     }
-    crate::widgets::draw_visualizer_bands(canvas, rect, bands, skin.palette);
+    // The classic groups the bands in fours and draws one bar per group.
+    let bars = crate::widgets::grouped_bands(bands);
+    crate::widgets::draw_visualizer_bands(canvas, rect, &bars, skin.palette);
 }

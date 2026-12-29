@@ -561,11 +561,6 @@ struct Host {
     focused: Option<WindowId>,
     /// The title bar button that is held down, if any.
     pressed: Option<HitTarget>,
-    /// Whether a popup of the menu lost the key focus.
-    ///
-    /// The focus may move to another popup of the same menu, so the menu is
-    /// closed once the event queue is empty and the focus is still outside it.
-    focus_left_menu: bool,
     gpu_context: Option<GpuContext>,
     backend: Backend,
     current_skin_path: Option<PathBuf>,
@@ -592,7 +587,6 @@ impl Host {
             modifiers: ModifiersState::empty(),
             focused: None,
             pressed: None,
-            focus_left_menu: false,
             gpu_context: None,
             backend: Backend::Software,
             current_skin_path: None,
@@ -735,7 +729,14 @@ impl Host {
         let Ok(window) = event_loop.create_window(attributes) else {
             return;
         };
+        // The popup takes the key focus, so the keyboard drives the menu.
+        // Not every window manager gives a new window the focus, and the
+        // menu works without it.
+        window.focus_window();
         let Some(surface) = self.popup_surface(&window) else {
+            // A popup without a surface cannot be drawn, and an empty window
+            // on the screen is worse than no menu at all.
+            window.set_visible(false);
             return;
         };
 
@@ -1998,10 +1999,6 @@ impl ApplicationHandler for Host {
                     // window, and that one must not close the menu that the
                     // new window belongs to.
                     self.focused = None;
-                    // The focus may move to another popup of the same menu,
-                    // so the menu is closed once the event queue is empty and
-                    // the focus is still outside the menu.
-                    self.focus_left_menu = true;
                 }
             }
             WindowEvent::CursorMoved {
@@ -2116,18 +2113,6 @@ impl ApplicationHandler for Host {
         // pointer and the keyboard.
         for popup in &self.menu {
             popup.window.request_redraw();
-        }
-
-        // A popup that lost the key focus closes the menu, unless the focus
-        // moved to another popup of the same menu.
-        if self.focus_left_menu {
-            self.focus_left_menu = false;
-            let focus_in_menu = self
-                .focused
-                .is_some_and(|window_id| self.menu_level(window_id).is_some());
-            if !focus_in_menu {
-                self.close_menu();
-            }
         }
 
         event_loop.set_control_flow(ControlFlow::WaitUntil(now + Duration::from_millis(16)));

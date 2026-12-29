@@ -6,6 +6,7 @@ use std::time::Duration;
 use wa_core::{Pan, PlaybackState, StreamFormat, Volume};
 use wa_player::{PlayerStatus, RepeatMode};
 use wa_plugin_host::VisBuffer;
+use wa_ui::widgets::grouped_bands;
 use wa_ui::{
     ActiveSkin, EQ_WINDOW_SIZE, HitTarget, PLAYLIST_WINDOW_SIZE, PlaylistRow, Rect, Skin,
     SoftwareCanvas, UiAction, UiModel, VIS_WINDOW_SIZE, equalizer_action, equalizer_hit_test,
@@ -269,10 +270,24 @@ fn equalizer_sliders_clamp_to_plus_minus_twelve_db() {
 }
 
 #[test]
+fn the_bands_are_grouped_in_fours() {
+    // The classic draws one bar per four bands, at the average of the four.
+    let grouped = grouped_bands(&[0.0, 0.4, 0.8, 1.0, 0.0, 0.0, 0.0, 0.0]);
+
+    assert_eq!(grouped.len(), 2);
+    assert!(
+        (grouped[0] - 0.55).abs() < 0.001,
+        "the first bar: {grouped:?}"
+    );
+    assert!(grouped[1].abs() < 0.001, "the second bar: {grouped:?}");
+}
+
+#[test]
 fn the_visualisation_draws_bands_within_its_area() {
     let skin = Skin::builtin();
     let mut model = UiModel::new(status(Duration::ZERO, Some(Duration::from_secs(1))));
-    model.bands = vec![0.0, 0.5, 1.0];
+    // The classic groups the bands in fours, so a bar is the average of four.
+    model.bands = vec![0.0, 0.0, 0.0, 0.0, 0.5, 0.5, 0.5, 0.5, 1.0, 1.0, 1.0, 1.0];
 
     let layout = visualization_layout(skin);
     let canvas = rendered_visualization(&model);

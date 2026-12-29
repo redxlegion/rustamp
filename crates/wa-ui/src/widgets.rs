@@ -60,6 +60,26 @@ pub fn draw_vertical_slider(canvas: &mut impl Canvas, rect: Rect, fraction: f32,
     );
 }
 
+/// Number of bands the classic analyser groups into one bar.
+///
+/// The classic averages four neighbouring bands and draws one bar for the
+/// group, so a bar shows the energy around a frequency rather than a single
+/// bin's peak.
+pub const CLASSIC_BAR_GROUP: usize = 4;
+
+/// Groups `bands` the way the classic analyser does: every four bands become
+/// one bar, at the average of the four.
+#[must_use]
+pub fn grouped_bands(bands: &[f32]) -> Vec<f32> {
+    bands
+        .chunks(CLASSIC_BAR_GROUP)
+        .map(|group| {
+            let sum: f32 = group.iter().copied().sum();
+            sum / group.len() as f32
+        })
+        .collect()
+}
+
 /// Draws spectrum bars inside `rect`, one column per band value.
 pub fn draw_visualizer_bands(canvas: &mut impl Canvas, rect: Rect, bands: &[f32], skin: &Skin) {
     if bands.is_empty() || rect.width <= 0 || rect.height <= 0 {

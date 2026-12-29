@@ -33,6 +33,51 @@ pub fn draw_sprite_text(
     drawn
 }
 
+/// The width of `text` drawn with `font`, in pixels.
+///
+/// Characters the font does not cover are skipped, the way
+/// [`draw_sprite_text`] skips them.
+#[must_use]
+pub fn sprite_text_width(font: &SpriteFont, text: &str) -> i32 {
+    text.chars()
+        .filter_map(|ch| font.glyph(ch))
+        .map(|glyph| i32::try_from(glyph.width).unwrap_or(0))
+        .sum()
+}
+
+/// The height of the font's glyphs, in pixels.
+#[must_use]
+pub fn sprite_font_height(font: &SpriteFont) -> i32 {
+    font.glyph('A')
+        .map_or(0, |glyph| i32::try_from(glyph.height).unwrap_or(0))
+}
+
+/// Draws `text` centred inside `rect` with a sprite font.
+pub fn draw_centred_sprite_text(
+    canvas: &mut impl Canvas,
+    font: &SpriteFont,
+    rect: Rect,
+    text: &str,
+) {
+    let width = sprite_text_width(font, text);
+    let height = sprite_font_height(font);
+    let x = rect.x + (rect.width - width) / 2;
+    let y = rect.y + (rect.height - height) / 2;
+    draw_sprite_text(canvas, font, x, y, text);
+}
+
+/// Draws `text` with its right edge at `right` and its top at `y`.
+pub fn draw_right_sprite_text(
+    canvas: &mut impl Canvas,
+    font: &SpriteFont,
+    right: i32,
+    y: i32,
+    text: &str,
+) {
+    let width = sprite_text_width(font, text);
+    draw_sprite_text(canvas, font, right - width, y, text);
+}
+
 /// Converts a wa-skin glyph [`Bitmap`] into a wa-ui [`Sprite`].
 fn sprite_from_bitmap(bitmap: &Bitmap) -> Sprite {
     Sprite {

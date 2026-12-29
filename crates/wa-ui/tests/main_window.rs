@@ -25,6 +25,19 @@ fn the_shade_bar_has_the_classic_geometry() {
 }
 
 #[test]
+fn the_shade_bar_background_is_the_drag_handle() {
+    // The rest of the bar belongs to the window's drag handle, and a double
+    // click on it restores the window.
+    assert_eq!(main_shade_hit_test(0, 0), Some(HitTarget::TitleBar));
+    assert_eq!(main_shade_hit_test(120, 7), Some(HitTarget::TitleBar));
+    assert_eq!(
+        main_shade_hit_test(256, 7),
+        Some(HitTarget::ShadeButton),
+        "the shade button wins over the drag handle"
+    );
+}
+
+#[test]
 fn the_shade_bar_has_six_transport_buttons() {
     let layout = shade_layout();
     let buttons: Vec<Rect> = layout.buttons.iter().map(|(_, rect)| *rect).collect();
