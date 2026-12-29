@@ -83,15 +83,17 @@ jobs:
     name: Benchmarks
     runs-on: ubuntu-latest
     # The benchmarks exist, so a regression past the threshold is a failure.
-    # A run without a stored baseline establishes the baseline instead of
-    # comparing against one; the gate below only requires a comparison when a
-    # baseline was restored.
+    # The base commit and the head commit are measured on the same runner, in
+    # the same job, so both halves of the comparison carry the machine's own
+    # noise and it cancels out. A baseline from an earlier run was measured on
+    # another machine, and the gate failed on runs whose code did not change.
     permissions:
       contents: read
-      # The stored baseline comes from the last successful run on main.
-      actions: read
     steps:
       - uses: actions/checkout@v4
+        with:
+          # The base commit is measured too, so the history has to be there.
+          fetch-depth: 0
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Install audio headers (Linux)
@@ -102,121 +104,61 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-criterion
-      # The baseline is the criterion baseline named "ci". It is stored as an
-      # artifact of the last successful run on main and restored here, so this
-      # run compares against main rather than against itself.
-      - name: Find the stored baseline
-        id: baseline
+      # The base is the commit the change starts from: on a pull request it is
+      # the branch the request targets, on a push it is the commit main
+      # pointed at before the push.
+      - name: Find the base commit
+        id: base
         env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
         run: |
           set -euo pipefail
-          # The most recent successful runs on main, newest first.
-          run_ids="$(gh run list --workflow ci.yml --branch main --status success --limit 5 --json databaseId --jq '.[].databaseId' || true)"
-          for run_id in $run_ids; do
-            artifact_id="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/artifacts" \
-              --jq '.artifacts[] | select(.name == "bench-baseline") | .id' || true)"
-            if [ -n "$artifact_id" ] && [ "$artifact_id" != "null" ]; then
-              echo "Taking the baseline from run $run_id."
-              echo "run_id=$run_id" >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
-          done
-          echo "No stored baseline was found; this run establishes it."
-          echo "run_id=" >> "$GITHUB_OUTPUT"
-      - name: Restore the stored baseline
-        if: steps.baseline.outputs.run_id != ''
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
+          base="${PR_BASE:-$PUSH_BEFORE}"
+          if [ -z "$base" ] || [ "$base" = "0000000000000000000000000000000000000000" ]; then
+            echo "The change has no base commit; the gate has nothing to compare against." >&2
+            exit 1
+          fi
+          if ! git cat-file -e "$base^{commit}" 2>/dev/null; then
+            echo "The base commit $base is not in the checkout." >&2
+            exit 1
+          fi
+          echo "Measuring $base and comparing ${{ github.sha }} against it."
+          echo "sha=$base" >> "$GITHUB_OUTPUT"
+      # The script drives the measurement and lives in the repository, so it is
+      # copied out of the checkout before the base commit replaces the working
+      # tree; the base commit does not have it yet.
+      - name: Save the benchmark script
+        run: cp .github/scripts/bench.sh "$RUNNER_TEMP/bench.sh"
+      # The base commit is measured first and its measurements are stored under
+      # the criterion baseline name "ci".
+      - name: Measure the base commit
         run: |
           set -euo pipefail
-          mkdir -p baseline-download
-          gh run download "${{ steps.baseline.outputs.run_id }}" --name bench-baseline --dir baseline-download
-          if [ ! -f baseline-download/bench-baseline.tgz ]; then
-            echo "The stored baseline archive is missing; the gate would not gate." >&2
-            exit 1
-          fi
-          mkdir -p target/criterion
-          # The archive holds the criterion baseline directories, so it is
-          # unpacked into the criterion directory; criterion then finds the
-          # baseline under target/criterion/<group>/<id>/ci.
-          tar -xzf baseline-download/bench-baseline.tgz -C target/criterion
-          if [ -z "$(find target/criterion -path '*/ci/estimates.json' -print -quit)" ]; then
-            echo "The stored baseline carried no measurements; the gate would not gate." >&2
-            exit 1
-          fi
-          echo "Restored the stored criterion baseline."
-      # Each criterion benchmark is run on its own: the libtest harness of a
-      # crate without a criterion target rejects the baseline flag, so the
-      # workspace-wide form of the command cannot work.
-      - name: Benchmarks
+          git checkout "${{ steps.base.outputs.sha }}"
+          bash "$RUNNER_TEMP/bench.sh" save "$RUNNER_TEMP/base-bench.log"
+      # The head commit is measured against those measurements, on the same
+      # runner, so criterion compares like with like.
+      - name: Measure the head commit
         run: |
           set -euo pipefail
-          : > bench.log
-          if ! command -v jq >/dev/null 2>&1; then
-            echo "jq is required to list the benchmark targets." >&2
-            exit 1
-          fi
-          metadata="$(cargo metadata --no-deps --format-version 1 --locked)" || {
-            echo "cargo metadata failed; the benchmark targets are unknown." >&2
-            exit 1
-          }
-          # The result is assigned rather than piped into mapfile, so that a
-          # failing jq aborts the step instead of yielding an empty target list.
-          targets="$(jq -r '.packages[] | .name as $package | .targets[] | select(.kind | index("bench")) | "\($package)\t\(.name)"' <<< "$metadata")" || {
-            echo "jq failed while listing the benchmark targets." >&2
-            exit 1
-          }
-          if [ -z "$targets" ]; then
-            echo "No benchmark targets exist yet; there is nothing to measure."
-            exit 0
-          fi
-          mapfile -t targets <<< "$targets"
-          for target in "${targets[@]}"; do
-            crate="${target%%$'\t'*}"
-            name="${target##*$'\t'}"
-            echo "::group::cargo bench -p $crate --bench $name"
-            log="$(mktemp)"
-            status=0
-            cargo bench --locked -p "$crate" --bench "$name" -- --save-baseline ci > "$log" 2>&1 || status=$?
-            tee -a bench.log < "$log"
-            if [ "$status" -ne 0 ]; then
-              if grep -q "Unrecognized option" "$log"; then
-                # The target is not a criterion benchmark: the libtest harness
-                # does not know the baseline flag. It is measured, but not
-                # gated.
-                echo "$crate/$name is not a criterion benchmark; it runs ungated."
-                cargo bench --locked -p "$crate" --bench "$name" 2>&1 | tee -a bench.log
-              else
-                rm -f "$log"
-                exit "$status"
-              fi
-            fi
-            rm -f "$log"
-            echo "::endgroup::"
-          done
-      # criterion compares the run against the restored baseline and prints the
-      # change; a change past the threshold fails the job.
+          git checkout "${{ github.sha }}"
+          bash "$RUNNER_TEMP/bench.sh" compare "$RUNNER_TEMP/head-bench.log"
+      # criterion prints the change against the base commit's measurements; a
+      # change past the threshold fails the job.
       - name: Regression gate (10 %)
-        env:
-          BASELINE_RESTORED: ${{ steps.baseline.outputs.run_id != '' }}
         run: |
           set -euo pipefail
-          if [ ! -s bench.log ]; then
+          log="$RUNNER_TEMP/head-bench.log"
+          if [ ! -s "$log" ]; then
             echo "No benchmark measurements were produced; there is nothing to compare."
-            if [ "$BASELINE_RESTORED" = "true" ]; then
-              echo "A baseline was restored but nothing was measured; the gate would not gate." >&2
-              exit 1
-            fi
             exit 0
           fi
           # criterion prints the change either on the "change:" line itself or,
           # when the benchmark reports a throughput, on the "time:" line below
           # it. The change is the middle value of the three it prints, which
           # are the confidence interval around it.
-          awk -v threshold=10 -v expect_comparison="$BASELINE_RESTORED" '
+          awk -v threshold=10 '
             function collect(line, values,   count, rest, text) {
               count = 0
               rest = line
@@ -261,42 +203,13 @@ jobs:
               pending = 0
             }
             END {
-              if (expect_comparison == "true" && comparisons == 0) {
-                print "The stored baseline was never compared; the gate would not gate." > "/dev/stderr"
+              if (comparisons == 0) {
+                print "The base commit was never compared; the gate would not gate." > "/dev/stderr"
                 failed = 1
               }
               exit failed
             }
-          ' bench.log
-      - name: Store the baseline
-        id: store
-        run: |
-          set -euo pipefail
-          rm -f bench-baseline.tgz
-          if [ ! -d target/criterion ]; then
-            echo "No criterion output was produced; there is nothing to store."
-            echo "stored=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          # criterion keeps a named baseline at target/criterion/<group>/<id>/ci;
-          # only those directories, each holding the estimates criterion compares
-          # against, are stored.
-          mapfile -t baselines < <(cd target/criterion \
-            && find . -path '*/ci/estimates.json' -exec dirname {} \;)
-          if [ ${#baselines[@]} -eq 0 ]; then
-            echo "No criterion baseline was produced; there is nothing to store."
-            echo "stored=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          tar -czf bench-baseline.tgz -C target/criterion "${baselines[@]}"
-          echo "stored=true" >> "$GITHUB_OUTPUT"
-      - name: Upload the baseline
-        if: steps.store.outputs.stored == 'true'
-        uses: actions/upload-artifact@v4
-        with:
-          name: bench-baseline
-          path: bench-baseline.tgz
-          if-no-files-found: error
+          ' "$log"
 
   fuzz:
     name: Fuzzing
