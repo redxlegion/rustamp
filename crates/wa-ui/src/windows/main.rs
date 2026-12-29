@@ -524,15 +524,22 @@ fn draw_shade_clock(
     }
 
     if let Some(font) = skin.sprite_font(FontKind::Text) {
+        // The skin's glyphs are 5 pixels wide, so every part goes where the
+        // original puts it.
         for (x, part) in &parts {
             let text = part.to_string();
             draw_sprite_text(canvas, &font, *x, layout.clock.y, &text);
         }
     } else {
-        for (x, part) in &parts {
-            let text = part.to_string();
-            canvas.draw_text(*x, layout.clock.y, &text, skin.palette.panel_text, 1);
-        }
+        // The built-in font's cells are 8 pixels wide, so the whole time
+        // fits the box from its left edge.
+        canvas.draw_text(
+            layout.clock.x,
+            layout.clock.y,
+            &text,
+            skin.palette.panel_text,
+            1,
+        );
     }
 }
 
