@@ -1331,7 +1331,7 @@ impl Host {
     ) -> bool {
         match target {
             HitTarget::MenuButton => {
-                if menu_should_open(self.menu.is_empty()) {
+                if menu_should_open(!self.menu.is_empty()) {
                     self.open_menu(event_loop);
                 } else {
                     self.close_menu();
@@ -1495,11 +1495,14 @@ impl Host {
         if count == 0 {
             return;
         }
-        // Nothing is highlighted yet, so the first step lands on the first
-        // entry rather than on the second.
-        let mut index = popup
+        // Nothing is highlighted yet: the first step lands on the first entry,
+        // or on the last one when the highlight moves up.
+        let start = popup
             .hovered
-            .map_or(-1_i64, |index| i64::try_from(index).unwrap_or(0));
+            .map_or(if delta > 0 { -1_i64 } else { 0_i64 }, |index| {
+                i64::try_from(index).unwrap_or(0)
+            });
+        let mut index = start;
         for _ in 0..count {
             index = (index + i64::from(delta)).rem_euclid(count);
             let Some(item) = popup.items.get(usize::try_from(index).unwrap_or(0)) else {
@@ -1579,6 +1582,9 @@ impl Host {
     /// Draws the windows at twice the size, or at the user's zoom.
     fn set_double_size(&mut self, on: bool) {
         self.double_size = on;
+        // The pointer's position is stored in skin pixels, so the ones cached
+        // for the old scale are stale.
+        self.cursor.clear();
         self.relayout_windows();
     }
 
