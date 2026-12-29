@@ -516,21 +516,10 @@ struct MenuPopup {
     path: Vec<usize>,
     /// The highlighted item of this level.
     hovered: Option<usize>,
-    /// The level this popup shows.
-    kind: MenuLevel,
     /// The menu's layout, in logical pixels.
     layout: MenuLayout,
     /// The popup's rectangle, in physical pixels.
     rect: MenuPopupRect,
-}
-
-/// What a menu popup shows.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum MenuLevel {
-    /// The root menu.
-    Root,
-    /// The submenu of the item at this index of the parent level.
-    Submenu { parent: usize },
 }
 
 /// Per-window state owned by the host.
@@ -655,14 +644,7 @@ impl Host {
         };
         let scale = i32::try_from(self.logical_scale()).unwrap_or(1);
         let position = (origin.x + 6 * scale, origin.y + 12 * scale);
-        self.create_menu_popup(
-            event_loop,
-            items,
-            MenuLevel::Root,
-            Vec::new(),
-            position,
-            true,
-        );
+        self.create_menu_popup(event_loop, items, Vec::new(), position, true);
     }
 
     /// Opens the submenu of the item at `index` of the level `level`.
@@ -683,23 +665,14 @@ impl Host {
         // A parent has one submenu at a time, so the level that is open is
         // closed before the new one is built.
         self.menu.truncate(level + 1);
-        self.create_menu_popup(
-            event_loop,
-            items,
-            MenuLevel::Submenu { parent: level },
-            path,
-            position,
-            false,
-        );
+        self.create_menu_popup(event_loop, items, path, position, false);
     }
 
     /// Creates the window of a menu level.
-    #[allow(clippy::too_many_arguments)]
     fn create_menu_popup(
         &mut self,
         event_loop: &ActiveEventLoop,
         items: Vec<MenuItem>,
-        kind: MenuLevel,
         path: Vec<usize>,
         position: (i32, i32),
         active: bool,
@@ -736,7 +709,6 @@ impl Host {
             items,
             path,
             hovered: None,
-            kind,
             layout,
             rect: MenuPopupRect {
                 x,
@@ -804,7 +776,7 @@ impl Host {
         // The layout is in user-scale logical pixels. The display's scale
         // factor is only known once a window exists, so the windows are
         // created at that size and corrected to physical pixels below.
-        let layout = docked_layout((0, 0), self.user_scale(), MAIN_WINDOW_SIZE.1);
+        let layout = docked_layout((0, 0), self.layout_scale(), MAIN_WINDOW_SIZE.1);
         let rects = [
             (WindowKind::Main, layout.main),
             (WindowKind::Equalizer, layout.eq),
@@ -1443,17 +1415,8 @@ impl Host {
         }
         match event.logical_key {
             Key::Named(NamedKey::Escape) => {
-                // Escape closes the whole menu from the root, and only the
-                // submenu it is in from a submenu.
-                let root = matches!(
-                    self.menu.get(level).map(|popup| popup.kind),
-                    Some(MenuLevel::Root)
-                );
-                if root {
-                    self.close_menu();
-                } else {
-                    self.menu.truncate(level);
-                }
+                // Escape closes every menu, the submenu it is in as well.
+                self.close_menu();
             }
             Key::Named(NamedKey::ArrowDown) => self.move_highlight(level, 1),
             Key::Named(NamedKey::ArrowUp) => self.move_highlight(level, -1),
@@ -2071,6 +2034,11 @@ impl ApplicationHandler for Host {
             if !self.hidden.contains(&state.window.id()) {
                 state.window.request_redraw();
             }
+        }
+        // The popups are redrawn too, so the highlighted item follows the
+        // pointer and the keyboard.
+        for popup in &self.menu {
+            popup.window.request_redraw();
         }
 
         event_loop.set_control_flow(ControlFlow::WaitUntil(now + Duration::from_millis(16)));
