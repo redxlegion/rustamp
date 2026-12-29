@@ -6,7 +6,7 @@ use std::time::Duration;
 use wa_core::{Pan, PlaybackState, StreamFormat, Volume};
 use wa_player::{PlayerStatus, RepeatMode};
 use wa_plugin_host::VisBuffer;
-use wa_ui::widgets::grouped_bands;
+use wa_ui::widgets::{analyser_fraction, grouped_bands};
 use wa_ui::{
     ActiveSkin, EQ_WINDOW_SIZE, HitTarget, PLAYLIST_WINDOW_SIZE, PlaylistButton, PlaylistRow, Rect,
     Skin, SoftwareCanvas, UiAction, UiModel, VIS_WINDOW_SIZE, equalizer_action, equalizer_hit_test,
@@ -313,6 +313,18 @@ fn the_equalizer_has_its_on_and_auto_buttons() {
 }
 
 #[test]
+fn the_analyser_clamps_the_bands_to_the_classics_rows() {
+    // The classic draws sixteen rows and clamps the band value to fifteen of
+    // them, so a band that carries any signal reaches the top.
+    assert!(
+        (analyser_fraction(0.25) - 0.9375).abs() < 0.001,
+        "a loud band"
+    );
+    assert!(analyser_fraction(1.0) <= 0.9375, "the loudest band");
+    assert!(analyser_fraction(0.0).abs() < 0.001, "a silent band");
+}
+
+#[test]
 fn the_bands_are_grouped_in_fours() {
     // The classic draws one bar per four bands, at the average of the four.
     let grouped = grouped_bands(&[0.0, 0.4, 0.8, 1.0, 0.0, 0.0, 0.0, 0.0]);
@@ -352,8 +364,13 @@ fn the_visualisation_draws_bands_within_its_area() {
 
     assert_eq!(heights[0], 0, "zero level draws no bars");
     assert!(heights[1] > 0, "half level draws a bar");
-    assert!(heights[2] > heights[1], "full level draws taller than half");
-    assert!(heights[2] > 0);
+    // The classic clamps the band value to fifteen of its sixteen rows, so a
+    // half level and a full one are both at the top.
+    assert_eq!(heights[1], heights[2], "the bands are clamped alike");
+    assert!(
+        heights[1] * 2 > usize::try_from(area.height).unwrap_or(0),
+        "a loud band fills most of the analyser"
+    );
 
     for y in 0..i32::try_from(canvas.height()).expect("height") {
         for x in 0..i32::try_from(canvas.width()).expect("width") {

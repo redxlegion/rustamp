@@ -80,6 +80,25 @@ pub fn grouped_bands(bands: &[f32]) -> Vec<f32> {
         .collect()
 }
 
+/// The height of the classic's analyser, in rows.
+///
+/// The classic draws sixteen rows and clamps the band value to fifteen of
+/// them, so a band that carries any decent signal reaches the top.
+const ANALYSER_ROWS: f32 = 16.0;
+
+/// The highest row the classic's analyser fills.
+const ANALYSER_TOP_ROW: f32 = 15.0;
+
+/// The part of the analyser's height that a band level fills.
+///
+/// The level is a fraction of the band's value, which the classic keeps
+/// between zero and 255; it is clamped to fifteen of the analyser's sixteen
+/// rows, the way the classic clamps it.
+#[must_use]
+pub fn analyser_fraction(level: f32) -> f32 {
+    (level.clamp(0.0, 1.0) * 255.0).min(ANALYSER_TOP_ROW) / ANALYSER_ROWS
+}
+
 /// Draws spectrum bars inside `rect`, one column per band value.
 pub fn draw_visualizer_bands(canvas: &mut impl Canvas, rect: Rect, bands: &[f32], skin: &Skin) {
     if bands.is_empty() || rect.width <= 0 || rect.height <= 0 {
@@ -90,7 +109,7 @@ pub fn draw_visualizer_bands(canvas: &mut impl Canvas, rect: Rect, bands: &[f32]
     let column_width = (rect.width / count).max(1);
 
     for (index, level) in bands.iter().enumerate() {
-        let height = round_to_i32(rect.height as f32 * level.clamp(0.0, 1.0));
+        let height = round_to_i32(rect.height as f32 * analyser_fraction(*level));
         if height <= 0 {
             continue;
         }
@@ -130,7 +149,7 @@ pub fn draw_visualizer_bands_colors(
     let column_width = (rect.width / count).max(1);
 
     for (index, level) in bands.iter().enumerate() {
-        let height = round_to_i32(rect.height as f32 * level.clamp(0.0, 1.0));
+        let height = round_to_i32(rect.height as f32 * analyser_fraction(*level));
         if height <= 0 {
             continue;
         }

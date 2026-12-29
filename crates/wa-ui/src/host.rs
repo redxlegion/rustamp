@@ -625,6 +625,12 @@ struct Host {
     modifiers: ModifiersState,
     /// The window that has the key focus, if any.
     focused: Option<WindowId>,
+    /// Whether the focused window lost the key focus.
+    ///
+    /// The focus may move to another popup of the same menu, so the menu is
+    /// closed once the event queue is empty and the focus is still outside
+    /// it.
+    focus_left_menu: bool,
     /// The title bar button that is held down, if any.
     pressed: Option<HitTarget>,
     gpu_context: Option<GpuContext>,
@@ -652,6 +658,7 @@ impl Host {
             last_tick: None,
             modifiers: ModifiersState::empty(),
             focused: None,
+            focus_left_menu: false,
             pressed: None,
             gpu_context: None,
             backend: Backend::Software,
@@ -2135,6 +2142,10 @@ impl ApplicationHandler for Host {
                     // window, and that one must not close the menu that the
                     // new window belongs to.
                     self.focused = None;
+                    // The focus may move to another popup of the same menu,
+                    // so the menu is closed once the event queue is empty and
+                    // the focus is still outside the menu.
+                    self.focus_left_menu = true;
                 }
             }
             WindowEvent::CursorMoved {
@@ -2249,6 +2260,18 @@ impl ApplicationHandler for Host {
         // pointer and the keyboard.
         for popup in &self.menu {
             popup.window.request_redraw();
+        }
+
+        // The menu closes when the focus left it, unless the focus moved to
+        // another popup of the same menu.
+        if self.focus_left_menu {
+            self.focus_left_menu = false;
+            let focus_in_menu = self
+                .focused
+                .is_some_and(|window_id| self.menu_level(window_id).is_some());
+            if !focus_in_menu {
+                self.close_menu();
+            }
         }
 
         event_loop.set_control_flow(ControlFlow::WaitUntil(now + Duration::from_millis(16)));
