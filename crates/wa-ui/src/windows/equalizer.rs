@@ -61,19 +61,25 @@ pub fn equalizer_layout(skin: &Skin) -> EqualizerLayout {
 
 /// Renders the equalizer window into `canvas`, which must be [`EQ_WINDOW_SIZE`] times
 /// `scale`.
-pub fn render_equalizer(canvas: &mut impl Canvas, model: &UiModel, skin: &ActiveSkin, scale: u32) {
+pub fn render_equalizer(
+    canvas: &mut impl Canvas,
+    model: &UiModel,
+    skin: &ActiveSkin,
+    scale: u32,
+    shaded: bool,
+) {
     let scale = scale.max(1);
     if scale == 1 {
-        draw_equalizer(canvas, model, skin);
+        draw_equalizer(canvas, model, skin, shaded);
         return;
     }
 
     let mut scaled = ScaledCanvas::new(canvas, scale);
-    draw_equalizer(&mut scaled, model, skin);
+    draw_equalizer(&mut scaled, model, skin, shaded);
 }
 
 /// Draws the window at logical scale.
-fn draw_equalizer(canvas: &mut impl Canvas, model: &UiModel, skin: &ActiveSkin) {
+fn draw_equalizer(canvas: &mut impl Canvas, model: &UiModel, skin: &ActiveSkin, shaded: bool) {
     let layout = equalizer_layout(skin.palette);
     canvas.clear(skin.palette.background);
     draw_backdrop(canvas, skin);
@@ -102,7 +108,7 @@ fn draw_equalizer(canvas: &mut impl Canvas, model: &UiModel, skin: &ActiveSkin) 
     // The auto button picks a preset, which rustamp has none of.
     draw_eq_auto_button(canvas, skin, &layout.auto_button);
 
-    crate::windows::chrome::draw_title_buttons(canvas, skin, &layout.buttons, false, None);
+    crate::windows::chrome::draw_title_buttons(canvas, skin, &layout.buttons, shaded, None);
 
     draw_vertical_slider(
         canvas,

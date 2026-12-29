@@ -48,15 +48,16 @@ pub fn render_visualization(
     skin: &ActiveSkin,
     scale: u32,
     vis: Option<&VisBuffer>,
+    shaded: bool,
 ) {
     let scale = scale.max(1);
     if scale == 1 {
-        draw_visualization(canvas, model, skin, vis);
+        draw_visualization(canvas, model, skin, vis, shaded);
         return;
     }
 
     let mut scaled = ScaledCanvas::new(canvas, scale);
-    draw_visualization(&mut scaled, model, skin, vis);
+    draw_visualization(&mut scaled, model, skin, vis, shaded);
 }
 
 /// Draws the window at logical scale.
@@ -65,6 +66,7 @@ fn draw_visualization(
     model: &UiModel,
     skin: &ActiveSkin,
     vis: Option<&VisBuffer>,
+    shaded: bool,
 ) {
     let layout = visualization_layout(skin.palette);
     canvas.clear(skin.palette.background);
@@ -78,7 +80,7 @@ fn draw_visualization(
         skin.palette.title_text,
     );
 
-    crate::windows::chrome::draw_title_buttons(canvas, skin, &layout.buttons, false, None);
+    crate::windows::chrome::draw_title_buttons(canvas, skin, &layout.buttons, shaded, None);
 
     canvas.fill_rect(layout.area, skin.palette.panel);
     match vis {

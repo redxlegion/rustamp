@@ -1076,11 +1076,11 @@ impl Host {
                     );
                 }
             }
-            WindowKind::Equalizer => render_equalizer(&mut canvas, model, &skin, scale),
-            WindowKind::Playlist => render_playlist(&mut canvas, model, &skin, scale),
+            WindowKind::Equalizer => render_equalizer(&mut canvas, model, &skin, scale, shaded),
+            WindowKind::Playlist => render_playlist(&mut canvas, model, &skin, scale, shaded),
             WindowKind::Visualization => {
                 let vis = self.app.render_vis_plugin(&model.spectrum);
-                render_visualization(&mut canvas, model, &skin, scale, vis.as_ref());
+                render_visualization(&mut canvas, model, &skin, scale, vis.as_ref(), shaded);
             }
         }
 
@@ -1153,11 +1153,11 @@ impl Host {
                     );
                 }
             }
-            WindowKind::Equalizer => render_equalizer(&mut canvas, model, &skin, scale),
-            WindowKind::Playlist => render_playlist(&mut canvas, model, &skin, scale),
+            WindowKind::Equalizer => render_equalizer(&mut canvas, model, &skin, scale, shaded),
+            WindowKind::Playlist => render_playlist(&mut canvas, model, &skin, scale, shaded),
             WindowKind::Visualization => {
                 let vis = self.app.render_vis_plugin(&model.spectrum);
-                render_visualization(&mut canvas, model, &skin, scale, vis.as_ref());
+                render_visualization(&mut canvas, model, &skin, scale, vis.as_ref(), shaded);
             }
         }
         canvas.render().is_ok()

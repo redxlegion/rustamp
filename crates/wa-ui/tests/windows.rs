@@ -64,19 +64,19 @@ fn playlist_model() -> UiModel {
 
 fn rendered_playlist(model: &UiModel) -> SoftwareCanvas {
     let mut canvas = SoftwareCanvas::new(PLAYLIST_WINDOW_SIZE.0, PLAYLIST_WINDOW_SIZE.1);
-    render_playlist(&mut canvas, model, &ActiveSkin::builtin(), 1);
+    render_playlist(&mut canvas, model, &ActiveSkin::builtin(), 1, false);
     canvas
 }
 
 fn rendered_equalizer(model: &UiModel) -> SoftwareCanvas {
     let mut canvas = SoftwareCanvas::new(EQ_WINDOW_SIZE.0, EQ_WINDOW_SIZE.1);
-    render_equalizer(&mut canvas, model, &ActiveSkin::builtin(), 1);
+    render_equalizer(&mut canvas, model, &ActiveSkin::builtin(), 1, false);
     canvas
 }
 
 fn rendered_visualization(model: &UiModel) -> SoftwareCanvas {
     let mut canvas = SoftwareCanvas::new(VIS_WINDOW_SIZE.0, VIS_WINDOW_SIZE.1);
-    render_visualization(&mut canvas, model, &ActiveSkin::builtin(), 1, None);
+    render_visualization(&mut canvas, model, &ActiveSkin::builtin(), 1, None, false);
     canvas
 }
 
@@ -404,6 +404,7 @@ fn the_visualisation_draws_a_vis_plugin_buffer_into_its_area() {
         &ActiveSkin::builtin(),
         1,
         Some(&buffer),
+        false,
     );
     let layout = visualization_layout(skin);
     let pixel = canvas

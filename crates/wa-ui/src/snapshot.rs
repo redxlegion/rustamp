@@ -64,10 +64,12 @@ pub fn render_snapshot(model: &UiModel, skin: &ActiveSkin, scale: u32) -> Result
             WindowKind::Main => {
                 render_main(&mut window_canvas, model, skin, scale, true, false, None);
             }
-            WindowKind::Equalizer => render_equalizer(&mut window_canvas, model, skin, scale),
-            WindowKind::Playlist => render_playlist(&mut window_canvas, model, skin, scale),
+            WindowKind::Equalizer => {
+                render_equalizer(&mut window_canvas, model, skin, scale, false);
+            }
+            WindowKind::Playlist => render_playlist(&mut window_canvas, model, skin, scale, false),
             WindowKind::Visualization => {
-                render_visualization(&mut window_canvas, model, skin, scale, None);
+                render_visualization(&mut window_canvas, model, skin, scale, None, false);
             }
         }
 

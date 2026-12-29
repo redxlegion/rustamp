@@ -52,19 +52,25 @@ pub fn playlist_layout(skin: &Skin) -> PlaylistLayout {
 
 /// Renders the playlist window into `canvas`, which must be [`PLAYLIST_WINDOW_SIZE`] times
 /// `scale`.
-pub fn render_playlist(canvas: &mut impl Canvas, model: &UiModel, skin: &ActiveSkin, scale: u32) {
+pub fn render_playlist(
+    canvas: &mut impl Canvas,
+    model: &UiModel,
+    skin: &ActiveSkin,
+    scale: u32,
+    shaded: bool,
+) {
     let scale = scale.max(1);
     if scale == 1 {
-        draw_playlist(canvas, model, skin);
+        draw_playlist(canvas, model, skin, shaded);
         return;
     }
 
     let mut scaled = ScaledCanvas::new(canvas, scale);
-    draw_playlist(&mut scaled, model, skin);
+    draw_playlist(&mut scaled, model, skin, shaded);
 }
 
 /// Draws the window at logical scale.
-fn draw_playlist(canvas: &mut impl Canvas, model: &UiModel, skin: &ActiveSkin) {
+fn draw_playlist(canvas: &mut impl Canvas, model: &UiModel, skin: &ActiveSkin, shaded: bool) {
     let layout = playlist_layout(skin.palette);
     canvas.clear(skin.palette.background);
     draw_backdrop(canvas, skin);
@@ -100,7 +106,7 @@ fn draw_playlist(canvas: &mut impl Canvas, model: &UiModel, skin: &ActiveSkin) {
         );
     }
 
-    crate::windows::chrome::draw_title_buttons(canvas, skin, &layout.buttons, false, None);
+    crate::windows::chrome::draw_title_buttons(canvas, skin, &layout.buttons, shaded, None);
 
     canvas.fill_rect(layout.list, skin.palette.panel);
 
