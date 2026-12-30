@@ -306,6 +306,46 @@ pub fn menu_popup_position(origin: (i32, i32), size: (i32, i32), screen: (i32, i
     (x, y)
 }
 
+/// The event loop turns the focus may stay outside the menu before it closes.
+///
+/// The focus moves to the popup that was just opened, and the compositor
+/// sends the focus events a turn or two apart, so the menu waits before it
+/// closes.
+const FOCUS_GRACE_TURNS: u8 = 5;
+/// The focus state of the menu after an event loop turn.
+///
+/// The focus leaves the window that opened the menu and arrives at the popup
+/// it opened, and the compositor sends the two events a turn or two apart.
+/// The menu therefore waits for the focus to settle: it stays open while the
+/// focus is still moving, and closes once the focus has stayed outside it.
+///
+/// The result is the number of turns the focus has been outside the menu and
+/// whether the menu closes now.
+#[must_use]
+fn focus_outside_menu_turn(turns_outside: u8, focus_in_menu: bool) -> (u8, bool) {
+    if focus_in_menu {
+        return (0, false);
+    }
+    let turns = turns_outside.saturating_add(1);
+    (turns, turns > FOCUS_GRACE_TURNS)
+}
+
+/// The screen position of a menu button, in physical pixels.
+///
+/// The button's offset within its window is known, but the window's own place
+/// on the screen is not always: Wayland does not report it and lets the
+/// compositor place the popup instead. There the monitor's origin stands in
+/// for the window, which keeps the popup on the screen.
+#[must_use]
+fn menu_button_position(
+    window_position: Option<(i32, i32)>,
+    monitor_origin: (i32, i32),
+    offset: (i32, i32),
+) -> (i32, i32) {
+    let origin = window_position.unwrap_or(monitor_origin);
+    (origin.0 + offset.0, origin.1 + offset.1)
+}
+
 /// The rectangle of an open menu popup, in physical pixels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MenuPopupRect {
@@ -596,10 +636,9 @@ struct WindowState {
     shaded: bool,
 }
 
-// The switches are unrelated: the window level, the zoom, the easy move and
-// the focus that left the menu. Grouping them into a struct of flags would
-// hide which switch a flag belongs to.
-#[allow(clippy::struct_excessive_bools)]
+// The switches are unrelated: the window level, the zoom and the easy move.
+// Grouping them into a struct of flags would hide which switch a flag
+// belongs to.
 struct Host {
     app: UiApp,
     options: HostOptions,
@@ -614,6 +653,12 @@ struct Host {
     /// The display's scale factor, rounded to a whole number, as set when
     /// the windows are created. `1` until then.
     display_scale: u32,
+    /// The softbuffer context the windows and the menu popups draw through.
+    ///
+    /// One context serves every window: a second one would open a second
+    /// connection to the display, which the Wayland backend cannot share
+    /// with the event loop.
+    context: Option<Context<OwnedDisplayHandle>>,
     windows: Vec<WindowState>,
     drag: Option<(WindowId, HitTarget)>,
     last_title_click: Option<(WindowId, Instant)>,
@@ -625,12 +670,12 @@ struct Host {
     modifiers: ModifiersState,
     /// The window that has the key focus, if any.
     focused: Option<WindowId>,
-    /// Whether the focused window lost the key focus.
+    /// The event loop turns the focus has been outside the menu.
     ///
-    /// The focus may move to another popup of the same menu, so the menu is
-    /// closed once the event queue is empty and the focus is still outside
-    /// it.
-    focus_left_menu: bool,
+    /// The focus moves to the popup that was just opened, and the compositor
+    /// sends the events a turn apart, so the menu is closed only once the
+    /// focus has stayed outside it.
+    focus_outside_menu: u8,
     /// The title bar button that is held down, if any.
     pressed: Option<HitTarget>,
     gpu_context: Option<GpuContext>,
@@ -649,6 +694,7 @@ impl Host {
             double_size: false,
             easy_move: false,
             display_scale: 1,
+            context: None,
             windows: Vec::new(),
             drag: None,
             last_title_click: None,
@@ -658,7 +704,7 @@ impl Host {
             last_tick: None,
             modifiers: ModifiersState::empty(),
             focused: None,
-            focus_left_menu: false,
+            focus_outside_menu: 0,
             pressed: None,
             gpu_context: None,
             backend: Backend::Software,
@@ -704,6 +750,7 @@ impl Host {
             self.cursor.remove(&popup.window.id());
         }
         self.menu.clear();
+        self.focus_outside_menu = 0;
     }
 
     /// Drops the popup of `window_id` from the stack, if it is one.
@@ -769,12 +816,20 @@ impl Host {
         else {
             return;
         };
-        let Ok(origin) = state.window.outer_position() else {
-            return;
-        };
         let scale = i32::try_from(self.logical_scale()).unwrap_or(1);
-        // The menu opens under the button it belongs to.
-        let position = (origin.x + tree.x() * scale, origin.y + tree.y() * scale);
+        // The menu opens under the button it belongs to. Wayland does not
+        // report where the window is, so the button's place on the screen
+        // falls back to the monitor's origin.
+        let origin = state
+            .window
+            .outer_position()
+            .ok()
+            .map(|position| (position.x, position.y));
+        let position = menu_button_position(
+            origin,
+            self.screen_rect().0,
+            (tree.x() * scale, tree.y() * scale),
+        );
         self.create_menu_popup(event_loop, items, Vec::new(), position, true);
     }
 
@@ -864,6 +919,9 @@ impl Host {
                 height: size.1,
             },
         });
+        // The popup may take the focus from the window that opened the menu,
+        // so the wait for that starts over.
+        self.focus_outside_menu = 0;
     }
 
     /// The size of the monitor the main window is on, in physical pixels.
@@ -898,21 +956,16 @@ impl Host {
 
     /// Creates the drawing surface of a menu popup.
     ///
-    /// The popup needs its own softbuffer context, because the one
-    /// `create_windows` builds is dropped when it returns.
+    /// The popup draws through the same context as the windows: a second
+    /// context would open a second connection to the display, which the
+    /// Wayland backend cannot share with the event loop.
     fn popup_surface(
         &self,
         window: &Window,
     ) -> Option<Surface<OwnedDisplayHandle, OwnedWindowHandle>> {
-        let display_handle = OwnedDisplayHandle(
-            self.windows
-                .first()
-                .and_then(|state| state.window.display_handle().ok())
-                .map(|handle| handle.as_raw())?,
-        );
-        let context = Context::new(display_handle).ok()?;
+        let context = self.context.as_ref()?;
         let window_handle = OwnedWindowHandle(window.window_handle().ok()?.as_raw());
-        let mut surface = Surface::new(&context, window_handle).ok()?;
+        let mut surface = Surface::new(context, window_handle).ok()?;
         let size = window.inner_size();
         if let (Some(width), Some(height)) =
             (NonZeroU32::new(size.width), NonZeroU32::new(size.height))
@@ -1020,6 +1073,8 @@ impl Host {
         }
 
         self.windows = states;
+        // The popups draw through the same context as the windows.
+        self.context = Some(context);
         Ok(())
     }
 
@@ -2143,9 +2198,9 @@ impl ApplicationHandler for Host {
                     // new window belongs to.
                     self.focused = None;
                     // The focus may move to another popup of the same menu,
-                    // so the menu is closed once the event queue is empty and
-                    // the focus is still outside the menu.
-                    self.focus_left_menu = true;
+                    // so the menu is closed once the focus has stayed outside
+                    // it.
+                    self.focus_outside_menu = 1;
                 }
             }
             WindowEvent::CursorMoved {
@@ -2263,13 +2318,15 @@ impl ApplicationHandler for Host {
         }
 
         // The menu closes when the focus left it, unless the focus moved to
-        // another popup of the same menu.
-        if self.focus_left_menu {
-            self.focus_left_menu = false;
+        // another popup of the same menu. The compositor sends the focus
+        // events a turn apart, so the menu waits before it closes.
+        if !self.menu.is_empty() && self.focus_outside_menu > 0 {
             let focus_in_menu = self
                 .focused
                 .is_some_and(|window_id| self.menu_level(window_id).is_some());
-            if !focus_in_menu {
+            let (turns, close) = focus_outside_menu_turn(self.focus_outside_menu, focus_in_menu);
+            self.focus_outside_menu = turns;
+            if close {
                 self.close_menu();
             }
         }
@@ -2280,7 +2337,10 @@ impl ApplicationHandler for Host {
 
 #[cfg(test)]
 mod tests {
-    use super::{display_scale_for, reduce_motion};
+    use super::{
+        FOCUS_GRACE_TURNS, display_scale_for, focus_outside_menu_turn, menu_button_position,
+        reduce_motion,
+    };
 
     #[test]
     fn display_scale_rounds_to_a_whole_number() {
@@ -2301,5 +2361,35 @@ mod tests {
     fn the_platform_setting_decides_where_the_platform_has_one() {
         assert!(reduce_motion(true, true));
         assert!(!reduce_motion(true, false));
+    }
+
+    #[test]
+    fn the_menu_opens_under_its_button() {
+        assert_eq!(
+            menu_button_position(Some((100, 200)), (0, 0), (6, 12)),
+            (106, 212)
+        );
+    }
+
+    #[test]
+    fn the_menu_opens_on_the_screen_when_the_window_does_not_report_its_place() {
+        assert_eq!(menu_button_position(None, (1920, 0), (6, 12)), (1926, 12));
+    }
+
+    #[test]
+    fn the_menu_stays_open_while_the_focus_moves_to_the_popup() {
+        // The focus leaves the window that opened the menu and arrives at the
+        // popup a turn or two later, so the menu must survive the turns in
+        // between.
+        let (turns, close) = focus_outside_menu_turn(FOCUS_GRACE_TURNS - 1, false);
+        assert!(!close, "the menu closed while the focus was still moving");
+        assert_eq!(focus_outside_menu_turn(turns, true), (0, false));
+    }
+
+    #[test]
+    fn the_menu_closes_once_the_focus_stays_outside_it() {
+        let (turns, close) = focus_outside_menu_turn(FOCUS_GRACE_TURNS, false);
+        assert!(close, "the menu stayed open after the focus left it");
+        assert_eq!(turns, FOCUS_GRACE_TURNS + 1);
     }
 }
