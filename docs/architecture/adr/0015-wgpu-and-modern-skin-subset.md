@@ -17,9 +17,10 @@ rasteriser.
    31 and `pollster` (the same "only `wa-ui`" rule as `winit`/`softbuffer`).
    Draw calls are batched into a `QuadBatch` and sprites are packed into a
    content-addressed atlas; `GpuCanvas::render` uploads dirty textures and
-   presents one frame. The host tries `GpuContext::try_acquire()` once at
-   startup; any failure (no adapter, surface error) falls back to the
-   software canvas for all windows, permanently. CI has no GPU, so the
+   presents one frame. The host tries `GpuContext::try_acquire(display)` once
+   at startup, with the event loop's display handle, so the GPU can create a
+   surface for a window; any failure (no adapter, surface error) falls back
+   to the software canvas for all windows, permanently. CI has no GPU, so the
    CPU-side core (`QuadBatch`, `Atlas`) is headless-tested and the on-screen
    `GpuCanvas` path is verified manually.
 2. **Modern skins are a static subset (backdrop model).** `skin.xml` +

@@ -581,7 +581,7 @@ pub fn run(app: UiApp, options: HostOptions) -> Result<(), UiError> {
     let event_loop = EventLoop::new().map_err(|err| UiError::Host(err.to_string()))?;
     let initial_skin = options.skin.clone();
     let mut host = Host::new(app, options);
-    if let Some(context) = GpuContext::try_acquire() {
+    if let Some(context) = GpuContext::try_acquire(event_loop.owned_display_handle()) {
         host.backend = choose_backend(true);
         host.gpu_context = Some(context);
     }
