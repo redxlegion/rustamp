@@ -312,6 +312,51 @@ pub fn menu_popup_position(origin: (i32, i32), size: (i32, i32), screen: (i32, i
 /// sends the focus events a turn or two apart, so the menu waits before it
 /// closes.
 const FOCUS_GRACE_TURNS: u8 = 5;
+
+/// The wait before a submenu opens under the pointer.
+///
+/// The pointer must rest on the entry before its submenu opens, so that a
+/// pointer sweeping over the menu opens nothing.
+const SUBMENU_HOVER_DELAY: Duration = Duration::from_millis(25);
+
+/// The submenu that waits to open under the pointer.
+#[derive(Debug, Clone, Copy)]
+struct PendingSubmenu {
+    /// The entry the pointer is over.
+    index: usize,
+    /// When the pointer came to rest on the entry.
+    since: Instant,
+}
+
+/// The submenu that waits to open, after the pointer moved over an entry.
+///
+/// The wait starts over when the pointer moves to another entry, so that a
+/// pointer sweeping over the menu opens nothing.
+fn pending_submenu(
+    current: Option<PendingSubmenu>,
+    index: Option<usize>,
+    now: Instant,
+) -> Option<PendingSubmenu> {
+    let index = index?;
+    Some(match current {
+        Some(pending) if pending.index == index => pending,
+        _ => PendingSubmenu { index, since: now },
+    })
+}
+
+/// Whether the pointer rested on the entry long enough to open its submenu.
+fn submenu_hover_elapsed(pending: &PendingSubmenu, now: Instant) -> bool {
+    now.saturating_duration_since(pending.since) >= SUBMENU_HOVER_DELAY
+}
+
+/// When the waiting submenu opens.
+///
+/// The event loop wakes up at this time, so the submenu opens as soon as
+/// the pointer has rested on its entry.
+fn pending_deadline(pending: &PendingSubmenu) -> Instant {
+    pending.since + SUBMENU_HOVER_DELAY
+}
+
 /// The focus state of the menu after an event loop turn.
 ///
 /// The focus leaves the window that opened the menu and arrives at the popup
@@ -622,6 +667,8 @@ struct MenuPopup {
     path: Vec<usize>,
     /// The highlighted item of this level.
     hovered: Option<usize>,
+    /// The submenu that waits to open, when the pointer rests on an entry.
+    pending: Option<PendingSubmenu>,
     /// The menu's layout, in logical pixels.
     layout: MenuLayout,
     /// The popup's rectangle, in physical pixels.
@@ -835,6 +882,8 @@ impl Host {
 
     /// Opens the submenu of the item at `index` of the level `level`.
     fn open_submenu(&mut self, event_loop: &ActiveEventLoop, level: usize, index: usize) {
+        // The submenu opens now: nothing waits for it any more.
+        self.cancel_pending_submenu(level);
         let Some(popup) = self.menu.get(level) else {
             return;
         };
@@ -911,6 +960,7 @@ impl Host {
             items,
             path,
             hovered: None,
+            pending: None,
             layout,
             rect: MenuPopupRect {
                 x,
@@ -1603,12 +1653,7 @@ impl Host {
     }
 
     /// Handles the pointer moving over a menu level.
-    fn handle_menu_hover(
-        &mut self,
-        event_loop: &ActiveEventLoop,
-        level: usize,
-        position: (f32, f32),
-    ) {
+    fn handle_menu_hover(&mut self, level: usize, position: (f32, f32)) {
         let Some(popup) = self.menu.get(level) else {
             return;
         };
@@ -1632,13 +1677,80 @@ impl Host {
             .get(level + 1)
             .and_then(|child| child.path.last().copied());
         if open == submenu {
+            // The submenu of the entry under the pointer is open already, so
+            // nothing waits for it.
+            self.arm_pending_submenu(level, None);
             return;
         }
         // The pointer left the deeper levels.
         self.menu.truncate(level + 1);
-        if let Some(index) = submenu {
+        // The submenu of the entry under the pointer waits for the pointer to
+        // rest on it, so that a pointer sweeping over the menu opens nothing.
+        self.arm_pending_submenu(level, submenu);
+    }
+
+    /// Arms the submenu that waits for the pointer to rest on its entry.
+    ///
+    /// Only the level under the pointer waits: the pointer moving to another
+    /// level cancels the wait.
+    fn arm_pending_submenu(&mut self, level: usize, index: Option<usize>) {
+        let now = Instant::now();
+        for (other, popup) in self.menu.iter_mut().enumerate() {
+            popup.pending = if other == level {
+                pending_submenu(popup.pending, index, now)
+            } else {
+                None
+            };
+        }
+    }
+
+    /// Cancels the submenu that waits for the pointer to rest on an entry.
+    fn cancel_pending_submenu(&mut self, level: usize) {
+        if let Some(popup) = self.menu.get_mut(level) {
+            popup.pending = None;
+        }
+    }
+
+    /// Cancels every submenu that waits for the pointer.
+    ///
+    /// The keyboard and the mouse take turns at the menu, so a wait that the
+    /// pointer started does not survive either of them.
+    fn cancel_pending_submenus(&mut self) {
+        for popup in &mut self.menu {
+            popup.pending = None;
+        }
+    }
+
+    /// Handles the pointer leaving a menu level.
+    ///
+    /// A submenu that waits for the pointer must not open once the pointer
+    /// is gone.
+    fn handle_cursor_left(&mut self, window_id: WindowId) {
+        if let Some(level) = self.menu_level(window_id) {
+            self.cancel_pending_submenu(level);
+        }
+    }
+
+    /// Opens the submenu under the pointer, once the pointer has rested on it.
+    ///
+    /// Returns the time the next waiting submenu is due.
+    fn open_pending_submenu(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        now: Instant,
+    ) -> Option<Instant> {
+        let due = self.menu.iter().enumerate().find_map(|(level, popup)| {
+            let pending = popup.pending?;
+            submenu_hover_elapsed(&pending, now).then_some((level, pending.index))
+        });
+        if let Some((level, index)) = due {
             self.open_submenu(event_loop, level, index);
         }
+        self.menu
+            .iter()
+            .filter_map(|popup| popup.pending)
+            .map(|pending| pending_deadline(&pending))
+            .min()
     }
 
     /// Handles a click in a menu level.
@@ -1661,6 +1773,9 @@ impl Host {
         let Some(item) = popup.items.get(index).cloned() else {
             return;
         };
+        // The click acts now, so the pointer no longer waits for a submenu to
+        // open.
+        self.cancel_pending_submenus();
         match item {
             MenuItem::Separator => {}
             MenuItem::Command(command) => {
@@ -1703,6 +1818,9 @@ impl Host {
         let Some(item) = popup.items.get(index).cloned() else {
             return;
         };
+        // The key acts now, so the pointer no longer waits for a submenu to
+        // open.
+        self.cancel_pending_submenus();
         match item {
             MenuItem::Separator => {}
             MenuItem::Command(command) => {
@@ -1744,6 +1862,9 @@ impl Host {
             if let Some(popup) = self.menu.get_mut(level) {
                 popup.hovered = Some(usize::try_from(index).unwrap_or(0));
             }
+            // The keyboard drives the menu now, so the pointer no longer
+            // waits for a submenu to open.
+            self.cancel_pending_submenus();
             return;
         }
     }
@@ -2210,8 +2331,10 @@ impl ApplicationHandler for Host {
                 if let Some(level) = self.menu_level(window_id) {
                     let logical = self.menu_position(position);
                     self.cursor.insert(window_id, logical);
-                    self.handle_menu_hover(event_loop, level, logical);
+                    self.handle_menu_hover(level, logical);
                 } else {
+                    // The pointer left the menu, so nothing waits for it.
+                    self.cancel_pending_submenus();
                     self.handle_cursor_moved(window_id, position);
                 }
             }
@@ -2235,6 +2358,7 @@ impl ApplicationHandler for Host {
                     self.handle_mouse_input(event_loop, window_id, button, state);
                 }
             }
+            WindowEvent::CursorLeft { device_id: _ } => self.handle_cursor_left(window_id),
             WindowEvent::MouseWheel {
                 delta,
                 device_id: _,
@@ -2306,17 +2430,6 @@ impl ApplicationHandler for Host {
             }
         }
 
-        for state in &self.windows {
-            if !self.hidden.contains(&state.window.id()) {
-                state.window.request_redraw();
-            }
-        }
-        // The popups are redrawn too, so the highlighted item follows the
-        // pointer and the keyboard.
-        for popup in &self.menu {
-            popup.window.request_redraw();
-        }
-
         // The menu closes when the focus left it, unless the focus moved to
         // another popup of the same menu. The compositor sends the focus
         // events a turn apart, so the menu waits before it closes.
@@ -2331,15 +2444,36 @@ impl ApplicationHandler for Host {
             }
         }
 
-        event_loop.set_control_flow(ControlFlow::WaitUntil(now + Duration::from_millis(16)));
+        // The submenu under the pointer opens once the pointer has rested on
+        // it, so that a pointer sweeping over the menu opens nothing.
+        let due = self.open_pending_submenu(event_loop, now);
+
+        for state in &self.windows {
+            if !self.hidden.contains(&state.window.id()) {
+                state.window.request_redraw();
+            }
+        }
+        // The popups are redrawn too, so the highlighted item follows the
+        // pointer and the keyboard.
+        for popup in &self.menu {
+            popup.window.request_redraw();
+        }
+
+        // The next turn comes when the next submenu is due, or at the next
+        // tick, whichever comes first.
+        let tick = now + Duration::from_millis(16);
+        let wake = due.map_or(tick, |due| due.clamp(now, tick));
+        event_loop.set_control_flow(ControlFlow::WaitUntil(wake));
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::time::{Duration, Instant};
+
     use super::{
         FOCUS_GRACE_TURNS, display_scale_for, focus_outside_menu_turn, menu_button_position,
-        reduce_motion,
+        pending_deadline, pending_submenu, reduce_motion, submenu_hover_elapsed,
     };
 
     #[test]
@@ -2391,5 +2525,66 @@ mod tests {
         let (turns, close) = focus_outside_menu_turn(FOCUS_GRACE_TURNS, false);
         assert!(close, "the menu stayed open after the focus left it");
         assert_eq!(turns, FOCUS_GRACE_TURNS + 1);
+    }
+
+    #[test]
+    fn the_wait_starts_over_when_the_pointer_moves_to_another_entry() {
+        let start = Instant::now();
+        let pending = pending_submenu(None, Some(1), start).expect("the entry waits to open");
+        let later = start + Duration::from_millis(10);
+        let moved =
+            pending_submenu(Some(pending), Some(2), later).expect("the entry waits to open");
+        assert_eq!(
+            moved.since, later,
+            "the wait must start over when the pointer moves on"
+        );
+    }
+
+    #[test]
+    fn the_wait_keeps_running_while_the_pointer_stays_on_the_entry() {
+        let start = Instant::now();
+        let pending = pending_submenu(None, Some(1), start).expect("the entry waits to open");
+        let later = start + Duration::from_millis(10);
+        let stayed =
+            pending_submenu(Some(pending), Some(1), later).expect("the entry waits to open");
+        assert_eq!(
+            stayed.since, start,
+            "the wait must not start over while the pointer stays put"
+        );
+    }
+
+    #[test]
+    fn nothing_waits_when_the_pointer_leaves_the_submenu_entries() {
+        let start = Instant::now();
+        let pending = pending_submenu(None, Some(1), start).expect("the entry waits to open");
+        assert!(
+            pending_submenu(Some(pending), None, start).is_none(),
+            "nothing must wait when the pointer is not over a submenu entry"
+        );
+    }
+
+    #[test]
+    fn the_event_loop_wakes_up_when_the_submenu_is_due() {
+        let start = Instant::now();
+        let pending = pending_submenu(None, Some(1), start).expect("the entry waits to open");
+        assert_eq!(
+            pending_deadline(&pending),
+            start + Duration::from_millis(25),
+            "the event loop must wake up when the submenu opens"
+        );
+    }
+
+    #[test]
+    fn a_submenu_opens_only_after_the_pointer_rested_on_it() {
+        let start = Instant::now();
+        let pending = pending_submenu(None, Some(1), start).expect("the entry waits to open");
+        assert!(
+            !submenu_hover_elapsed(&pending, start + Duration::from_millis(24)),
+            "the submenu opened before the pointer rested on the entry"
+        );
+        assert!(
+            submenu_hover_elapsed(&pending, start + Duration::from_millis(25)),
+            "the submenu did not open after the pointer rested on the entry"
+        );
     }
 }
