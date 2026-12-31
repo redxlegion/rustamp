@@ -210,13 +210,7 @@ impl<'window> GpuCanvas<'window> {
         // recorded UVs before expanding into vertices.
         self.batch.resolve_uvs(&self.atlas);
         let vertices = build_vertices(self.batch.quads(), self.size, self.atlas.size());
-        let vertex_buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: None,
-            size: vertices.len() as u64,
-            usage: wgpu::BufferUsages::VERTEX,
-            mapped_at_creation: false,
-        });
-        self.queue.write_buffer(&vertex_buffer, 0, &vertices);
+        let vertex_buffer = upload_vertices(&self.device, &self.queue, &vertices);
 
         let view = surface_texture
             .texture
@@ -569,6 +563,24 @@ fn configure_surface(
     }
 }
 
+/// Creates the vertex buffer the quads are drawn from and writes the
+/// vertices into it.
+///
+/// The queue writes the vertices into the buffer, so the buffer carries
+/// `COPY_DST` as well as `VERTEX`: writing into a buffer that is not a
+/// copy destination is a validation error, and it takes the GPU down for
+/// good.
+fn upload_vertices(device: &wgpu::Device, queue: &wgpu::Queue, vertices: &[u8]) -> wgpu::Buffer {
+    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: vertices.len() as u64,
+        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    queue.write_buffer(&buffer, 0, vertices);
+    buffer
+}
+
 /// Expands quads into vertex data: six vertices (two triangles) per quad.
 #[allow(clippy::cast_precision_loss)]
 fn build_vertices(quads: &[Quad], canvas: (u32, u32), atlas: (u32, u32)) -> Vec<u8> {
@@ -632,8 +644,27 @@ fn build_vertices(quads: &[Quad], canvas: (u32, u32), atlas: (u32, u32)) -> Vec<
 
 #[cfg(test)]
 mod tests {
-    use super::surface_configuration;
+    use super::{VERTEX_STRIDE, surface_configuration, upload_vertices};
     use wgpu::{PresentMode, SurfaceCapabilities, TextureFormat};
+
+    /// The queue must be able to write the vertices into the buffer.
+    ///
+    /// The vertex buffer is created for the queue to write into, so it
+    /// carries `COPY_DST` as well as `VERTEX`. Writing into a buffer
+    /// without `COPY_DST` is a validation error, which takes the GPU
+    /// down for good.
+    #[test]
+    fn the_queue_can_write_the_vertices() {
+        let (device, queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
+        let vertices = vec![0u8; VERTEX_STRIDE as usize];
+        let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        upload_vertices(&device, &queue, &vertices);
+        let error = pollster::block_on(scope.pop());
+        assert!(
+            error.is_none(),
+            "writing the vertices must not be a validation error: {error:?}"
+        );
+    }
 
     #[test]
     fn a_surface_the_adapter_cannot_present_to_has_no_configuration() {

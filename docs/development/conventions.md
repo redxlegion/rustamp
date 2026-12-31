@@ -152,6 +152,16 @@ benchmark on its own with `--save-baseline ci`, compares the run against the bas
 stored by the last successful run on `main` and fails on a change past ten per cent; a
 run without a stored baseline establishes the baseline instead of comparing against one.
 
+`wgpu` is a dev-dependency of `wa-ui` with the `noop` feature enabled. The noop backend
+is a stub that implements buffers for real but has no surface support, so it can host a
+device and a queue without a GPU. It lets a test run a genuine `Queue::write_buffer`
+against wgpu's own validation, which is what caught the vertex buffer being created
+without `COPY_DST` (ADR-0015): a test that only asserted on a usage-flag constant
+would have passed while the application failed at runtime. The feature is dev-only, so
+the shipped binary does not carry it, and it adds no new dependency — `wgpu-hal` and
+`smallvec` are already unconditional dependencies of `wgpu` off wasm — so the lock file
+is unchanged.
+
 Policy checks: `deny.toml` (licences, advisories, duplicate versions, unknown sources). The dependency-policy and MSRV CI jobs block the merge; neither has run on a remote yet (the owner has not created the remote), so the declared MSRV (1.89) is unverified — it has never actually built this dependency set — and the first CI run is what settles it. The dependency policy itself *is* verified locally: `cargo-deny` v0.22.3 is installed and `cargo deny --locked check` is green (advisories, bans, licences, sources) for the root workspace; the fuzz workspace is checked the same way with `cargo deny --manifest-path fuzz/Cargo.toml --locked check`, since it is a separate workspace with its own lock file and its own policy in `fuzz/deny.toml`; see `docs/project-status.md`.
 
 New dependencies added in M8, with their scope: `assert_no_alloc` (dev-dependency only, the allocation proof), `criterion` (dev-dependency only, the benchmarks), `objc2-app-kit` (macOS-only runtime dependency of `wa-ui`, the accessibility binding), `cargo-fuzz` (CI-only tooling; the fuzz crate adds `libfuzzer-sys`), and `cargo-deny` (CI-only tooling, not a Rust dependency of any crate).

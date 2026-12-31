@@ -36,6 +36,14 @@ rasteriser.
    validation error scope and the device carries an uncaptured-error handler,
    so a surface or driver failure becomes an error the host sees, and the
    host falls back to the software canvas permanently, as described above.
+
+   The queue writes the vertex buffer, so the buffer carries `COPY_DST` as
+   well as `VERTEX`: wgpu rejects a write into a buffer that is not a copy
+   destination, and that rejection is a validation error, which the
+   uncaptured-error handler turns into a permanent fallback to the software
+   canvas. The usage flags are checked by a test that runs the real write
+   against wgpu's noop backend, which validates exactly as a real adapter
+   does, so CI catches the mistake without a GPU.
 2. **Modern skins are a static subset (backdrop model).** `skin.xml` +
    the first window XML: the first `<Background>` and static `<Image>`
    elements are decoded (BMP/PNG); `<Script>`/`.m` elements set

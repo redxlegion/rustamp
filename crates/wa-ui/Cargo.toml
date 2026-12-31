@@ -34,6 +34,7 @@ objc2-app-kit = { version = "0.3", default-features = false, features = [
 ] }
 
 [dev-dependencies]
+wgpu = { workspace = true, features = ["noop"] }
 wa-codec = { workspace = true }
 wa-plugin-api = { workspace = true }
 zip = { workspace = true }
