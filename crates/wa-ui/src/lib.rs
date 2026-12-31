@@ -31,7 +31,7 @@ pub use active::ActiveSkin;
 pub use app::{SkinLoadEvent, UiApp, UiSettings};
 pub use canvas::{Canvas, Color, Rect, Shape, Sprite};
 pub use error::UiError;
-pub use gpu::{Backend, GpuCanvas, GpuContext, choose_backend};
+pub use gpu::{Backend, GpuCanvas, GpuContext, GpuHardware, choose_backend};
 pub use host::reduced_motion;
 pub use host::{
     HostOptions, MenuPopupRect, SkinSource, WindowLayout, binding_for, clamped_index,

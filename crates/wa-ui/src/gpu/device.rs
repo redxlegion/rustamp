@@ -1,80 +1,153 @@
 //! GPU device acquisition.
 //!
-//! [`GpuContext::try_acquire`] creates a single shared wgpu instance,
-//! device, and queue. Acquisition is attempted once (cached in a
-//! `OnceLock`); any failure yields `None` so the host can fall back to the
-//! software canvas.
+//! The instance is created once, at startup, with the display handle of
+//! the event loop, so that the GPU can create a surface for a window. The
+//! adapter and the device follow later: they are chosen for the surface
+//! of the window that presents, because an adapter is only of use when it
+//! can present to that surface, and wgpu can only judge that once the
+//! surface exists.
 
-use std::sync::{Arc, OnceLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use winit::event_loop::OwnedDisplayHandle;
 
-/// A shared wgpu instance, device, and queue.
+use crate::error::UiError;
+
+/// The adapter, device and queue the windows present through.
 #[derive(Debug, Clone)]
-pub struct GpuContext {
-    /// The wgpu instance.
-    pub instance: Arc<wgpu::Instance>,
+pub struct GpuHardware {
+    /// The adapter the device was created from, and the one the surfaces
+    /// are configured against.
+    pub adapter: wgpu::Adapter,
     /// The logical device.
     pub device: Arc<wgpu::Device>,
     /// The default command queue.
     pub queue: Arc<wgpu::Queue>,
 }
 
+/// A shared wgpu instance, and the hardware acquired for it.
+#[derive(Debug, Clone)]
+pub struct GpuContext {
+    /// The wgpu instance.
+    pub instance: Arc<wgpu::Instance>,
+    /// The hardware, acquired for the first surface that presents.
+    hardware: Arc<Mutex<Option<GpuHardware>>>,
+    /// Whether the GPU reported an error the windows cannot recover from.
+    failed: Arc<AtomicBool>,
+}
+
 impl GpuContext {
     /// Attempts to acquire the shared GPU context, returning `None` when
-    /// no adapter is available. The result is cached: a failed attempt is
-    /// not retried.
+    /// no adapter is available.
     ///
-    /// The display handle names the display the windows live on. The GPU
-    /// needs it to create the surface of a window.
+    /// The display handle names the display the windows live on; the GPU
+    /// needs it to create the surface of a window. The first attempt
+    /// decides for the rest of the process.
     pub fn try_acquire(display: OwnedDisplayHandle) -> Option<Self> {
         static CONTEXT: OnceLock<Option<GpuContext>> = OnceLock::new();
         CONTEXT.get_or_init(|| acquire(display)).clone()
     }
+
+    /// The hardware that presents `surface`, acquired once and shared.
+    ///
+    /// The adapter is requested for the surface, so that wgpu only offers
+    /// the adapters that can present to it, and the device is created from
+    /// that same adapter: a surface is validated against the adapter of
+    /// its device, so the two have to be one and the same.
+    ///
+    /// The hardware is kept for every window. A window the adapter cannot
+    /// present to is an error, not a reason to switch adapters halfway
+    /// through the run.
+    pub fn hardware(&self, surface: &wgpu::Surface<'_>) -> Result<GpuHardware, UiError> {
+        let mut slot = self
+            .hardware
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(hardware) = slot.as_ref() {
+            return Ok(hardware.clone());
+        }
+        let hardware = acquire_hardware(&self.instance, surface, &self.failed)?;
+        *slot = Some(hardware.clone());
+        Ok(hardware)
+    }
+
+    /// Whether the GPU reported an error the windows cannot recover from.
+    ///
+    /// A GPU failure is permanent: the windows fall back to the software
+    /// canvas and stay there.
+    pub fn failed(&self) -> bool {
+        self.failed.load(Ordering::Relaxed)
+    }
 }
 
+/// Creates the instance and checks that the machine has a GPU at all.
+///
+/// Which adapter the windows use is decided later, for the surface of the
+/// window that presents: only then can an adapter be judged on whether it
+/// can present to it.
 fn acquire(display: OwnedDisplayHandle) -> Option<GpuContext> {
-    pollster::block_on(async {
-        let instance = wgpu::Instance::new(instance_descriptor(Box::new(display)));
-        let adapter = instance
-            .request_adapter(&wgpu::RequestAdapterOptions::default())
-            .await
-            .ok()?;
-        let (device, queue) = adapter
-            .request_device(&wgpu::DeviceDescriptor {
-                label: None,
-                required_features: wgpu::Features::empty(),
-                required_limits: wgpu::Limits::default(),
-                default_queue: wgpu::QueueDescriptor { label: None },
-                experimental_features: wgpu::ExperimentalFeatures::disabled(),
-                memory_hints: wgpu::MemoryHints::Performance,
-                trace: wgpu::Trace::Off,
-            })
-            .await
-            .ok()?;
-        Some(GpuContext {
-            instance: Arc::new(instance),
-            device: Arc::new(device),
-            queue: Arc::new(queue),
-        })
+    let instance = wgpu::Instance::new(instance_descriptor(Box::new(display)));
+    pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).ok()?;
+    Some(GpuContext {
+        instance: Arc::new(instance),
+        hardware: Arc::new(Mutex::new(None)),
+        failed: Arc::new(AtomicBool::new(false)),
     })
 }
 
-/// The instance descriptor, with the display the windows live on.
+/// Requests the adapter that can present to `surface` and makes a device
+/// from it.
 ///
-/// A surface belongs to the display of its window, and the instance is what
-/// tells the GPU which display that is. Without it the GPU cannot create a
-/// surface for a window at all.
+/// A GPU error that no window can see must not take the process down: the
+/// windows fall back to the software canvas instead.
+fn acquire_hardware(
+    instance: &wgpu::Instance,
+    surface: &wgpu::Surface<'_>,
+    failed: &Arc<AtomicBool>,
+) -> Result<GpuHardware, UiError> {
+    let options = wgpu::RequestAdapterOptions {
+        compatible_surface: Some(surface),
+        // A discrete GPU presents better than an integrated one, and the
+        // surface is what tells the two apart.
+        power_preference: wgpu::PowerPreference::HighPerformance,
+        ..Default::default()
+    };
+    let adapter = pollster::block_on(instance.request_adapter(&options))
+        .map_err(|error| UiError::Host(format!("cannot request a GPU adapter: {error}")))?;
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        label: None,
+        required_features: wgpu::Features::empty(),
+        required_limits: wgpu::Limits::default(),
+        default_queue: wgpu::QueueDescriptor { label: None },
+        experimental_features: wgpu::ExperimentalFeatures::disabled(),
+        memory_hints: wgpu::MemoryHints::Performance,
+        trace: wgpu::Trace::Off,
+    }))
+    .map_err(|error| UiError::Host(format!("cannot create a GPU device: {error}")))?;
+    let failed = Arc::clone(failed);
+    device.on_uncaptured_error(Arc::new(move |error: wgpu::Error| {
+        failed.store(true, Ordering::Relaxed);
+        eprintln!("rustamp: GPU error: {error}");
+    }));
+    Ok(GpuHardware {
+        adapter,
+        device: Arc::new(device),
+        queue: Arc::new(queue),
+    })
+}
+
+/// The wgpu instance descriptor, carrying the display the windows live on.
+///
+/// The GPU needs the display to create the surface of a window.
 fn instance_descriptor(
     display: Box<dyn wgpu::wgt::WgpuHasDisplayHandle>,
 ) -> wgpu::InstanceDescriptor {
     wgpu::InstanceDescriptor::new_with_display_handle(display)
 }
 
-/// The display handle outlives the instance, so it has to be shareable.
-///
-/// The instance keeps the handle for as long as it lives, and the GPU
-/// context is shared between the windows.
+/// The display handle has to cross the thread boundary that creates the
+/// surface.
 const _: fn() = || {
     fn shareable<T: Send + Sync + 'static>() {}
     shareable::<OwnedDisplayHandle>();

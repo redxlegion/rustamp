@@ -23,6 +23,19 @@ rasteriser.
    to the software canvas for all windows, permanently. CI has no GPU, so the
    CPU-side core (`QuadBatch`, `Atlas`) is headless-tested and the on-screen
    `GpuCanvas` path is verified manually.
+
+   The adapter is chosen for the surface that presents, not at startup: the
+   adapter is requested with `compatible_surface`, so wgpu offers only the
+   adapters that can present to that surface, and the device is created from
+   that same adapter — a surface is validated against the adapter of its
+   device, so the two have to be one and the same. A hybrid machine (an
+   integrated GPU that cannot present, a discrete GPU that can) therefore
+   lands on the adapter that works.
+
+   A GPU failure never aborts the process. `Surface::configure` runs inside a
+   validation error scope and the device carries an uncaptured-error handler,
+   so a surface or driver failure becomes an error the host sees, and the
+   host falls back to the software canvas permanently, as described above.
 2. **Modern skins are a static subset (backdrop model).** `skin.xml` +
    the first window XML: the first `<Background>` and static `<Image>`
    elements are decoded (BMP/PNG); `<Script>`/`.m` elements set

@@ -12,7 +12,7 @@ pub mod quads;
 
 pub use atlas::Atlas;
 pub use canvas::GpuCanvas;
-pub use device::GpuContext;
+pub use device::{GpuContext, GpuHardware};
 pub use quads::{Quad, QuadBatch};
 
 /// Which canvas backend the host should use for a window.

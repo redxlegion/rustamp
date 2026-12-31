@@ -73,6 +73,7 @@ pub struct GpuCanvas<'window> {
     surface: wgpu::Surface<'window>,
     device: Arc<wgpu::Device>,
     queue: Arc<wgpu::Queue>,
+    config: wgpu::SurfaceConfiguration,
     pipeline: wgpu::RenderPipeline,
     bind_group_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
@@ -107,40 +108,28 @@ impl<'window> GpuCanvas<'window> {
         context: &GpuContext,
         size: (u32, u32),
     ) -> Result<Self, UiError> {
+        if context.failed() {
+            return Err(UiError::Host("the GPU has failed".to_owned()));
+        }
         let surface = context
             .instance
             .create_surface(wgpu::SurfaceTarget::from_window_without_display(window))
             .map_err(|error| UiError::Host(format!("cannot create GPU surface: {error}")))?;
-        let adapter = pollster::block_on(
-            context
-                .instance
-                .request_adapter(&wgpu::RequestAdapterOptions::default()),
-        )
-        .map_err(|error| UiError::Host(format!("cannot request adapter: {error}")))?;
-        let config = surface
-            .get_default_config(&adapter, size.0.max(1), size.1.max(1))
-            .unwrap_or(wgpu::SurfaceConfiguration {
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-                format: wgpu::TextureFormat::Bgra8Unorm,
-                color_space: wgpu::SurfaceColorSpace::Srgb,
-                width: size.0.max(1),
-                height: size.1.max(1),
-                present_mode: wgpu::PresentMode::Fifo,
-                desired_maximum_frame_latency: 2,
-                alpha_mode: wgpu::CompositeAlphaMode::Auto,
-                view_formats: Vec::new(),
-            });
-        surface.configure(&context.device, &config);
+        let hardware = context.hardware(&surface)?;
+        let capabilities = surface.get_capabilities(&hardware.adapter);
+        let config = surface_configuration(&capabilities, size)
+            .ok_or_else(|| UiError::Host("the GPU cannot present to this window".to_owned()))?;
+        configure_surface(&hardware.device, &surface, &config)?;
 
-        let module = context
+        let module = hardware
             .device
             .create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: None,
                 source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(SHADER)),
             });
-        let pipeline = build_pipeline(&context.device, &module, config.format);
+        let pipeline = build_pipeline(&hardware.device, &module, config.format);
         let bind_group_layout = pipeline.get_bind_group_layout(0);
-        let sampler = context.device.create_sampler(&wgpu::SamplerDescriptor {
+        let sampler = hardware.device.create_sampler(&wgpu::SamplerDescriptor {
             label: None,
             address_mode_u: wgpu::AddressMode::ClampToEdge,
             address_mode_v: wgpu::AddressMode::ClampToEdge,
@@ -157,8 +146,9 @@ impl<'window> GpuCanvas<'window> {
 
         Ok(Self {
             surface,
-            device: Arc::clone(&context.device),
-            queue: Arc::clone(&context.queue),
+            device: Arc::clone(&hardware.device),
+            queue: Arc::clone(&hardware.queue),
+            config,
             pipeline,
             bind_group_layout,
             sampler,
@@ -198,18 +188,10 @@ impl<'window> GpuCanvas<'window> {
             wgpu::CurrentSurfaceTexture::Outdated => {
                 // Reconfigure with the current size, then report the failure
                 // so the host falls back to the software backend.
-                let config = wgpu::SurfaceConfiguration {
-                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-                    format: wgpu::TextureFormat::Bgra8Unorm,
-                    color_space: wgpu::SurfaceColorSpace::Srgb,
-                    width: self.size.0.max(1),
-                    height: self.size.1.max(1),
-                    present_mode: wgpu::PresentMode::Fifo,
-                    desired_maximum_frame_latency: 2,
-                    alpha_mode: wgpu::CompositeAlphaMode::Auto,
-                    view_formats: Vec::new(),
-                };
-                self.surface.configure(&self.device, &config);
+                let mut config = self.config.clone();
+                config.width = self.size.0.max(1);
+                config.height = self.size.1.max(1);
+                configure_surface(&self.device, &self.surface, &config)?;
                 return Err(UiError::Host("GPU surface outdated".to_owned()));
             }
         };
@@ -544,6 +526,49 @@ fn build_pipeline(
     })
 }
 
+/// The configuration to present `size` with, or `None` when the adapter
+/// cannot present to the surface at all.
+///
+/// The surface reports no formats when the adapter cannot present to it.
+/// No configuration can make that work, so the caller has to fall back to
+/// the software canvas.
+fn surface_configuration(
+    capabilities: &wgpu::SurfaceCapabilities,
+    size: (u32, u32),
+) -> Option<wgpu::SurfaceConfiguration> {
+    Some(wgpu::SurfaceConfiguration {
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        format: *capabilities.formats.first()?,
+        color_space: wgpu::SurfaceColorSpace::Auto,
+        width: size.0.max(1),
+        height: size.1.max(1),
+        desired_maximum_frame_latency: 2,
+        present_mode: *capabilities.present_modes.first()?,
+        alpha_mode: wgpu::CompositeAlphaMode::Auto,
+        view_formats: Vec::new(),
+    })
+}
+
+/// Configures the surface, turning a validation failure into an error.
+///
+/// The failure is caught in an error scope. Without one, wgpu treats it as
+/// fatal and aborts the process, which would take the whole application
+/// down instead of letting the host fall back to the software canvas.
+fn configure_surface(
+    device: &wgpu::Device,
+    surface: &wgpu::Surface<'_>,
+    config: &wgpu::SurfaceConfiguration,
+) -> Result<(), UiError> {
+    let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    surface.configure(device, config);
+    match pollster::block_on(scope.pop()) {
+        Some(error) => Err(UiError::Host(format!(
+            "cannot configure the GPU surface: {error}"
+        ))),
+        None => Ok(()),
+    }
+}
+
 /// Expands quads into vertex data: six vertices (two triangles) per quad.
 #[allow(clippy::cast_precision_loss)]
 fn build_vertices(quads: &[Quad], canvas: (u32, u32), atlas: (u32, u32)) -> Vec<u8> {
@@ -603,4 +628,42 @@ fn build_vertices(quads: &[Quad], canvas: (u32, u32), atlas: (u32, u32)) -> Vec<
         }
     }
     data
+}
+
+#[cfg(test)]
+mod tests {
+    use super::surface_configuration;
+    use wgpu::{PresentMode, SurfaceCapabilities, TextureFormat};
+
+    #[test]
+    fn a_surface_the_adapter_cannot_present_to_has_no_configuration() {
+        let capabilities = SurfaceCapabilities::default();
+        assert!(surface_configuration(&capabilities, (640, 480)).is_none());
+    }
+
+    #[test]
+    fn the_configuration_follows_the_formats_the_surface_reports() {
+        let capabilities = SurfaceCapabilities {
+            formats: vec![TextureFormat::Bgra8Unorm],
+            present_modes: vec![PresentMode::Fifo],
+            ..SurfaceCapabilities::default()
+        };
+        let config = surface_configuration(&capabilities, (640, 480)).expect("a configuration");
+        assert_eq!(config.format, TextureFormat::Bgra8Unorm);
+        assert_eq!(config.present_mode, PresentMode::Fifo);
+        assert_eq!(config.width, 640);
+        assert_eq!(config.height, 480);
+    }
+
+    #[test]
+    fn a_configuration_is_never_empty_sized() {
+        let capabilities = SurfaceCapabilities {
+            formats: vec![TextureFormat::Bgra8Unorm],
+            present_modes: vec![PresentMode::Fifo],
+            ..SurfaceCapabilities::default()
+        };
+        let config = surface_configuration(&capabilities, (0, 0)).expect("a configuration");
+        assert_eq!(config.width, 1);
+        assert_eq!(config.height, 1);
+    }
 }
