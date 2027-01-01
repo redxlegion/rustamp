@@ -25,6 +25,13 @@ const STALL: Duration = Duration::from_secs(2);
 /// time before it counts as stuck.
 const SILENT: Duration = Duration::from_secs(10);
 
+/// How many frames a second the application draws before the pointer waits.
+///
+/// The pointer is answered between the frames, so a rate far below this one
+/// makes the application feel slow. The rate is worth a line of its own
+/// then: it says that the presentation path is the problem.
+const SLOW_RATE: u64 = 20;
+
 /// Milliseconds since the process started.
 fn millis() -> u64 {
     let start = *START.get_or_init(Instant::now);
@@ -74,11 +81,14 @@ fn watchdog() {
         // are not being shown at all.
         let (before, since) = rate;
         let elapsed = now.duration_since(since).as_millis().max(1);
-        tracing::debug!(
-            "the application is drawing {fps} frames a second",
-            fps = u64::try_from(u128::from(count.saturating_sub(before)) * 1000 / elapsed)
-                .unwrap_or(u64::MAX),
-        );
+        let fps = u64::try_from(u128::from(count.saturating_sub(before)) * 1000 / elapsed)
+            .unwrap_or(u64::MAX);
+        tracing::debug!("the application is drawing {fps} frames a second");
+        // A rate that is low enough to keep the pointer waiting is worth a
+        // line of its own: the pointer is answered between the frames.
+        if fps < SLOW_RATE {
+            tracing::info!("the application is drawing only {fps} frames a second");
+        }
         rate = (count, now);
         if STARTED.load(Ordering::Relaxed) == 0 {
             if now.elapsed() > SILENT {

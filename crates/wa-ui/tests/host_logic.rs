@@ -359,7 +359,7 @@ fn a_gpu_path_that_is_too_slow_gives_way_to_the_software_canvas() {
     // A frame that keeps the pointer waiting gives the GPU path up.
     let (average, too_slow) = gpu_path_verdict(average, frames, Duration::from_millis(50));
     assert!(too_slow);
-    assert!(average > Duration::from_millis(16));
+    assert!(average > Duration::from_millis(8));
 
     // A fast path keeps the GPU path.
     let mut average = Duration::ZERO;

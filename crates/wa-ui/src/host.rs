@@ -422,10 +422,10 @@ const SLOW_FRAME: Duration = Duration::from_secs(2);
 /// How long a GPU frame may take before the software canvas takes over.
 ///
 /// The application draws all of its windows in one tick, and the pointer is
-/// answered between the ticks. A GPU path that is slower than the tick
-/// keeps the pointer waiting, and a driver that is slower than the software
-/// canvas only makes the application slower.
-const SLOW_GPU_FRAME: Duration = Duration::from_millis(16);
+/// answered between the ticks. A frame that takes half a tick leaves no
+/// room for the other windows, and a driver that is slower than the
+/// software canvas only makes the application slower.
+const SLOW_GPU_FRAME: Duration = Duration::from_millis(8);
 
 /// How many GPU frames are left out of the comparison.
 ///
