@@ -64,10 +64,22 @@ pub fn start_watchdog() {
 fn watchdog() {
     let mut drawn = frames();
     let mut quiet: Option<Instant> = None;
+    let mut rate = (drawn, Instant::now());
     loop {
         std::thread::sleep(Duration::from_secs(1));
         let now = Instant::now();
         let count = frames();
+        // The rate says whether the application is painting as fast as the
+        // display can show. A rate far above any display means the windows
+        // are not being shown at all.
+        let (before, since) = rate;
+        let elapsed = now.duration_since(since).as_millis().max(1);
+        tracing::debug!(
+            "the application is drawing {fps} frames a second",
+            fps = u64::try_from(u128::from(count.saturating_sub(before)) * 1000 / elapsed)
+                .unwrap_or(u64::MAX),
+        );
+        rate = (count, now);
         if STARTED.load(Ordering::Relaxed) == 0 {
             if now.elapsed() > SILENT {
                 tracing::warn!(
