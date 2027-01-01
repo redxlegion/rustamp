@@ -1585,7 +1585,54 @@ impl Host {
         self.note_frame(index);
     }
 
+    /// Records that a window painted a frame.
+    ///
+    /// The first frame of a window is worth a line of the log: it says the
+    /// window reached the screen.
+    fn note_frame(&mut self, index: usize) {
+        if self.windows[index].painted {
+            crate::diagnostics::frame();
+            return;
+        }
+        self.windows[index].painted = true;
+        let kind = self.windows[index].kind;
+        crate::diagnostics::frame();
+        tracing::info!(window = kind.title(), "the window painted its first frame");
+    }
+
+    /// Creates the GPU canvas of a window, giving the driver a limit.
+    ///
+    /// The driver can block in the surface creation or in the swapchain,
+    /// and the main thread cannot wait for it: the windows would never
+    /// appear. The canvas is therefore built on a worker thread, and a
+    /// canvas that does not arrive in time is given up on.
     fn create_gpu_canvas(&mut self, index: usize, size: (u32, u32)) -> Result<GpuCanvas, UiError> {
+        let Some(context) = self.gpu_context.clone() else {
+            return Err(UiError::Host("there is no GPU context".to_owned()));
+        };
+        let window = Arc::clone(&self.windows[index].window);
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let started = std::thread::Builder::new()
+            .name("rustamp-gpu-init".to_owned())
+            .spawn(move || {
+                let _ = sender.send(GpuCanvas::new(window, &context, size));
+            });
+        if started.is_err() {
+            return Err(UiError::Host("cannot start the GPU thread".to_owned()));
+        }
+        tracing::info!("the GPU canvas is being created");
+        match receiver.recv_timeout(CANVAS_TIMEOUT) {
+            Ok(canvas) => canvas,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Err(UiError::Host(format!(
+                "the GPU canvas did not come up within {} s",
+                CANVAS_TIMEOUT.as_secs()
+            ))),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                Err(UiError::Host("the GPU thread ended".to_owned()))
+            }
+        }
+    }
+
     /// Renders `window_id` through a [`GpuCanvas`] for this frame. Returns
     /// `false` when the GPU path cannot be used, so the caller falls back
     /// to the software canvas.

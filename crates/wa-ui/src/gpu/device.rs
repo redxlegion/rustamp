@@ -127,9 +127,17 @@ fn acquire_within(display: OwnedDisplayHandle) -> Option<GpuContext> {
 /// can present to it.
 fn acquire(display: OwnedDisplayHandle) -> Option<GpuContext> {
     let instance = wgpu::Instance::new(instance_descriptor(Box::new(display)));
-    pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).ok()?;
+    let adapter =
         pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
             .ok()?;
+    let info = adapter.get_info();
+    tracing::info!(
+        adapter = %info.name,
+        backend = ?info.backend,
+        device_type = ?info.device_type,
+        driver = %info.driver,
+        "the GPU is available"
+    );
     Some(GpuContext {
         instance: Arc::new(instance),
         hardware: Arc::new(Mutex::new(None)),

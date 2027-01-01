@@ -130,8 +130,7 @@ fn atlas_contains_checks_bounds() {
 
 #[test]
 fn choose_backend_matches_availability() {
-    assert_eq!(choose_backend(true), Backend::Gpu);
-    assert_eq!(choose_backend(false), Backend::Software);
+    assert_eq!(choose_backend(BackendChoice::Auto, true), Backend::Gpu);
     assert_eq!(
         choose_backend(BackendChoice::Auto, false),
         Backend::Software
@@ -139,10 +138,15 @@ fn choose_backend_matches_availability() {
 }
 
 #[test]
+fn the_user_can_ask_for_a_backend() {
+    assert_eq!(choose_backend(BackendChoice::Gpu, false), Backend::Gpu);
     assert_eq!(
         choose_backend(BackendChoice::Software, true),
         Backend::Software
     );
+}
+
+#[test]
 fn a_new_atlas_has_never_been_uploaded() {
     let mut atlas = Atlas::new(64, 64);
     assert!(atlas.take_dirty(), "a new atlas has to be uploaded");
