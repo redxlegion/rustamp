@@ -2,11 +2,13 @@
 //!
 //! No window is created; these tests exercise the geometry decisions the host makes.
 
+use std::time::Duration;
+
 use wa_ui::{
     MAIN_WINDOW_SIZE, MenuBindingAction, MenuCommand, MenuLevelRect, MenuOpenState, MenuPopupRect,
-    Rect, SHADE_WINDOW_SIZE, WindowKind, binding_for, clamped_index, docked_layout, group_places,
-    menu_popup_position, menu_tree_bounds, moved_by_the_user, popup_target, shade_height,
-    snap_position, snap_target, submenu_offset, submenu_opens_left,
+    Rect, SHADE_WINDOW_SIZE, WindowKind, binding_for, clamped_index, docked_layout,
+    gpu_path_verdict, group_places, menu_popup_position, menu_tree_bounds, moved_by_the_user,
+    popup_target, shade_height, snap_position, snap_target, submenu_offset, submenu_opens_left,
 };
 
 #[test]
@@ -339,6 +341,35 @@ fn snapping_with_no_threshold_leaves_the_window_alone() {
         snap_position(moving, &[Rect::new(0, 0, 100, 50)], 0),
         (106, 0)
     );
+}
+
+#[test]
+fn a_gpu_path_that_is_too_slow_gives_way_to_the_software_canvas() {
+    // The first frames carry the warm-up of the driver: they say nothing
+    // about the frames that follow.
+    let mut average = Duration::ZERO;
+    let mut frames = 0;
+    for _ in 0..3 {
+        let (next, too_slow) = gpu_path_verdict(average, frames, Duration::from_secs(5));
+        assert!(!too_slow);
+        average = next;
+        frames += 1;
+    }
+
+    // A frame that keeps the pointer waiting gives the GPU path up.
+    let (average, too_slow) = gpu_path_verdict(average, frames, Duration::from_millis(50));
+    assert!(too_slow);
+    assert!(average > Duration::from_millis(16));
+
+    // A fast path keeps the GPU path.
+    let mut average = Duration::ZERO;
+    let mut frames = 0;
+    while frames < 4 {
+        let (next, too_slow) = gpu_path_verdict(average, frames, Duration::from_millis(2));
+        assert!(!too_slow);
+        average = next;
+        frames += 1;
+    }
 }
 
 #[test]

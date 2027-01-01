@@ -37,9 +37,9 @@ pub use host::reduced_motion;
 pub use host::{
     HostOptions, MenuLevelRect, MenuOpenState, MenuPopupRect, MenuTreeBounds, SkinSource,
     WindowLayout, WindowPlacement, WindowPositions, binding_for, clamped_index, docked_layout,
-    focus_key_action, group_places, menu_popup_position, menu_tree_bounds, moved_by_the_user,
-    popup_target, run, shade_height, skins_in_dir, snap_position, snap_target, submenu_offset,
-    submenu_opens_left,
+    focus_key_action, gpu_path_verdict, group_places, menu_popup_position, menu_tree_bounds,
+    moved_by_the_user, popup_target, run, shade_height, skins_in_dir, snap_position, snap_target,
+    submenu_offset, submenu_opens_left,
 };
 pub use menu::{
     Accelerator, BINDINGS, HostCommand, MenuBinding, MenuBindingAction, MenuCommand, MenuContext,

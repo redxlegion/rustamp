@@ -27,6 +27,26 @@
 
 ## Completed work
 
+### 2027-01-01 — the GPU path does not keep the pointer waiting
+
+- **The main thread never waits for the driver.** The GPU canvas of a window is built
+  on a worker thread, and the main thread used to wait for it — up to ten seconds per
+  window. A driver that compiles the shader slowly (a software rasterizer does) froze
+  the application at startup, and a frozen application answers no clicks. The window
+  is painted with the software canvas until its canvas is ready.
+- **The GPU path has to keep up.** The application draws all of its windows in one
+  tick and answers the pointer between the ticks. A GPU frame that takes longer than
+  the tick keeps the pointer waiting, so the software canvas takes over: it is slower
+  than a real GPU, but it never keeps the pointer waiting. The first frames are left
+  out of the comparison, because they carry the warm-up of the driver.
+- **A frame that blocks is caught.** A frame that takes seconds means the driver is
+  stuck in the presentation path. The software canvas takes over then too, and the
+  log says how long the frame took.
+- **The log says where the pointer is.** Every pointer move and every press is in the
+  log at the debug level, with the position and the widget under the pointer, so that
+  a pointer that does not arrive can be told apart from one that arrives in the wrong
+  place.
+
 ### 2027-01-01 — the windows snap to one another
 
 - **The magnet.** Dragging a window near another one lines the edges up, the way the

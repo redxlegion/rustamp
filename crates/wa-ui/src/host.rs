@@ -419,6 +419,20 @@ const SUBMENU_HOVER_DELAY: Duration = Duration::from_millis(25);
 /// is slower, but it paints.
 const SLOW_FRAME: Duration = Duration::from_secs(2);
 
+/// How long a GPU frame may take before the software canvas takes over.
+///
+/// The application draws all of its windows in one tick, and the pointer is
+/// answered between the ticks. A GPU path that is slower than the tick
+/// keeps the pointer waiting, and a driver that is slower than the software
+/// canvas only makes the application slower.
+const SLOW_GPU_FRAME: Duration = Duration::from_millis(16);
+
+/// How many GPU frames are left out of the comparison.
+///
+/// The first frames carry the warm-up of the driver: the first draw after
+/// the pipeline was built is slower than the ones after it.
+const WARMUP_FRAMES: u32 = 3;
+
 /// How long the GPU canvas may take to come up.
 ///
 /// The driver builds the surface, the swapchain and the pipeline when the
@@ -727,8 +741,44 @@ enum GpuFrame {
     Painted,
     /// The driver had no image ready, so the window was not painted.
     Skipped,
+    /// The canvas of the window is still being built.
+    ///
+    /// The driver can block in the surface, the swapchain or the shader,
+    /// and the main thread must not wait for it: the pointer would not be
+    /// answered while the driver builds. The window is painted with the
+    /// software canvas until the canvas is ready.
+    Pending,
     /// The GPU path cannot be used.
     Failed,
+}
+
+/// The GPU canvas of a window that the driver is still building.
+struct PendingCanvas {
+    /// The channel the worker sends the canvas through.
+    receiver: std::sync::mpsc::Receiver<Result<GpuCanvas, UiError>>,
+    /// When the build started.
+    started: Instant,
+}
+
+/// What the application does about the GPU path after a frame.
+///
+/// The result is the new average of the frame times and whether the GPU
+/// path has to give way to the software canvas.
+///
+/// The first frames carry the warm-up of the driver and are left out: the
+/// first draw after the pipeline was built is slower than the ones after
+/// it, and it says nothing about the frames that follow.
+pub fn gpu_path_verdict(average: Duration, frames: u32, elapsed: Duration) -> (Duration, bool) {
+    let frames = frames.saturating_add(1);
+    if frames <= WARMUP_FRAMES {
+        return (average, false);
+    }
+    let average = if frames == WARMUP_FRAMES + 1 {
+        elapsed
+    } else {
+        (average + elapsed) / 2
+    };
+    (average, average > SLOW_GPU_FRAME)
 }
 
 /// A physical position as whole pixels.
@@ -1144,6 +1194,13 @@ struct WindowState {
     /// window's life: a canvas per frame means a surface, a swapchain and a
     /// pipeline per frame, which is what wedged the presentation path.
     gpu: Option<GpuCanvas>,
+    /// The GPU canvas of this window that is still being built.
+    ///
+    /// The driver builds the canvas on a worker thread, because it can
+    /// block in the surface, the swapchain or the shader. The window is
+    /// painted with the software canvas until the canvas arrives, so that
+    /// the driver never keeps the application from answering the pointer.
+    pending_gpu: Option<PendingCanvas>,
     shaded: bool,
     /// Whether the window has painted a frame.
     ///
@@ -1218,6 +1275,14 @@ struct Host {
     /// The windows that were snapped together share a group and move with
     /// each other, the way they do in the original.
     groups: usize,
+    /// The time the GPU frames took, on average.
+    ///
+    /// The application draws its windows in one tick and answers the
+    /// pointer between the ticks. A GPU path that is slower than the tick
+    /// keeps the pointer waiting, and the software canvas takes over.
+    gpu_frame_time: Duration,
+    /// The number of GPU frames that were drawn.
+    gpu_frames: u32,
 }
 
 impl Host {
@@ -1248,6 +1313,8 @@ impl Host {
             current_skin_path: None,
             gpu_grace: Instant::now(),
             groups: 0,
+            gpu_frame_time: Duration::ZERO,
+            gpu_frames: 0,
         }
     }
 
@@ -1755,6 +1822,7 @@ impl Host {
                 window,
                 surface,
                 gpu: None,
+                pending_gpu: None,
                 shaded: false,
                 painted: false,
                 place,
@@ -1792,10 +1860,27 @@ impl Host {
             let started = Instant::now();
             let frame = self.draw_window_gpu(window_id, kind, scale, width, height);
             let elapsed = started.elapsed();
+            if elapsed > SLOW_FRAME {
+                // A frame that takes this long means the presentation path
+                // is in trouble: the driver is blocked, and the pointer is
+                // not answered while it is. The software canvas takes over.
+                tracing::warn!(
+                    window = kind.title(),
+                    ms = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX),
+                    "the GPU frame was slow; falling back to software"
+                );
+                self.backend = Backend::Software;
+            }
             match frame {
                 GpuFrame::Painted => {
                     self.note_frame(index);
+                    self.note_gpu_frame(elapsed);
                     return;
+                }
+                GpuFrame::Pending => {
+                    // The driver is still building the canvas: the window is
+                    // painted with the software canvas, and the GPU path is
+                    // not given up on.
                 }
                 GpuFrame::Skipped => {
                     // The driver had no image. A window that is not painted
@@ -1813,16 +1898,6 @@ impl Host {
                     self.backend = Backend::Software;
                     tracing::warn!("GPU rendering failed; falling back to software");
                 }
-            }
-            if elapsed > SLOW_FRAME {
-                // A frame that takes this long means the presentation path
-                // is in trouble: the software canvas takes over.
-                tracing::warn!(
-                    window = kind.title(),
-                    ms = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX),
-                    "the GPU frame was slow; falling back to software"
-                );
-                self.backend = Backend::Software;
             }
         }
 
@@ -1891,13 +1966,14 @@ impl Host {
         tracing::info!(window = kind.title(), "the window painted its first frame");
     }
 
-    /// Creates the GPU canvas of a window, giving the driver a limit.
+    /// Starts the build of the GPU canvas of a window.
     ///
-    /// The driver can block in the surface creation or in the swapchain,
-    /// and the main thread cannot wait for it: the windows would never
-    /// appear. The canvas is therefore built on a worker thread, and a
-    /// canvas that does not arrive in time is given up on.
-    fn create_gpu_canvas(&mut self, index: usize, size: (u32, u32)) -> Result<GpuCanvas, UiError> {
+    /// The driver can block in the surface creation, in the swapchain or in
+    /// the shader, and the main thread cannot wait for it: the pointer
+    /// would not be answered while the driver builds. The canvas is
+    /// therefore built on a worker thread, and the window is painted with
+    /// the software canvas until the canvas arrives.
+    fn start_gpu_canvas(&mut self, index: usize, size: (u32, u32)) -> Result<(), UiError> {
         let Some(context) = self.gpu_context.clone() else {
             return Err(UiError::Host("there is no GPU context".to_owned()));
         };
@@ -1915,14 +1991,56 @@ impl Host {
             return Err(UiError::Host("cannot start the GPU thread".to_owned()));
         }
         tracing::info!("the GPU canvas is being created");
-        match receiver.recv_timeout(CANVAS_TIMEOUT) {
-            Ok(canvas) => canvas,
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Err(UiError::Host(format!(
-                "the GPU canvas did not come up within {} s",
-                CANVAS_TIMEOUT.as_secs()
-            ))),
-            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                Err(UiError::Host("the GPU thread ended".to_owned()))
+        self.windows[index].pending_gpu = Some(PendingCanvas {
+            receiver,
+            started: Instant::now(),
+        });
+        Ok(())
+    }
+
+    /// Records the time a GPU frame took.
+    ///
+    /// The application draws all of its windows in one tick and answers the
+    /// pointer between the ticks. A GPU path that is slower than the tick
+    /// keeps the pointer waiting, so the software canvas takes over: it is
+    /// slower than a real GPU, but it never keeps the pointer waiting.
+    fn note_gpu_frame(&mut self, elapsed: Duration) {
+        let (average, too_slow) = gpu_path_verdict(self.gpu_frame_time, self.gpu_frames, elapsed);
+        self.gpu_frame_time = average;
+        self.gpu_frames += 1;
+        if too_slow {
+            self.backend = Backend::Software;
+            tracing::warn!(
+                ms = u64::try_from(average.as_millis()).unwrap_or(u64::MAX),
+                "the GPU path is too slow for the pointer; falling back to software"
+            );
+        }
+    }
+
+    /// Takes the GPU canvas of a window, if the driver has finished it.
+    ///
+    /// The window is painted with the software canvas while the canvas is
+    /// not there, and the GPU path is given up on when the driver takes
+    /// longer than it should. The result says whether the canvas is ready.
+    fn take_gpu_canvas(&mut self, index: usize) -> Option<Result<GpuCanvas, UiError>> {
+        let pending = self.windows[index].pending_gpu.take()?;
+        match pending.receiver.try_recv() {
+            Ok(result) => Some(result),
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                if pending.started.elapsed() > CANVAS_TIMEOUT {
+                    tracing::warn!(
+                        seconds = CANVAS_TIMEOUT.as_secs(),
+                        "the GPU canvas did not come up in time; falling back to software"
+                    );
+                    return Some(Err(UiError::Host(
+                        "the GPU canvas did not come up in time".to_owned(),
+                    )));
+                }
+                self.windows[index].pending_gpu = Some(pending);
+                None
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                Some(Err(UiError::Host("the GPU thread ended".to_owned())))
             }
         }
     }
@@ -1954,12 +2072,24 @@ impl Host {
             return GpuFrame::Failed;
         };
         if self.windows[index].gpu.is_none() {
-            match self.create_gpu_canvas(index, (width.get(), height.get())) {
-                Ok(canvas) => self.windows[index].gpu = Some(canvas),
-                Err(err) => {
-                    tracing::warn!("cannot create the GPU canvas: {err}");
+            // The canvas is built on a worker thread: the window is painted
+            // with the software canvas until it arrives.
+            if self.windows[index].pending_gpu.is_none()
+                && let Err(err) = self.start_gpu_canvas(index, (width.get(), height.get()))
+            {
+                tracing::warn!("cannot start the GPU canvas: {err}");
+                return GpuFrame::Failed;
+            }
+            match self.take_gpu_canvas(index) {
+                Some(Ok(canvas)) => {
+                    tracing::info!("the GPU canvas is ready");
+                    self.windows[index].gpu = Some(canvas);
+                }
+                Some(Err(err)) => {
+                    tracing::warn!("the GPU canvas failed: {err}");
                     return GpuFrame::Failed;
                 }
+                None => return GpuFrame::Pending,
             }
         }
         let shaded = self.windows[index].shaded;
@@ -2125,10 +2255,22 @@ impl Host {
         }
 
         let Some(position) = self.cursor.get(&window_id).copied() else {
+            tracing::debug!(
+                window = ?window_id,
+                "the pointer pressed, but the pointer was never seen"
+            );
             return;
         };
 
-        let Some(target) = self.hit_test(window_id, position) else {
+        let target = self.hit_test(window_id, position);
+        tracing::debug!(
+            window = ?window_id,
+            x = position.0,
+            y = position.1,
+            target = ?target,
+            "the pointer pressed"
+        );
+        let Some(target) = target else {
             self.drag = None;
             // Easy move lets the window be dragged from its background.
             if self.easy_move
@@ -2848,8 +2990,14 @@ impl Host {
         window_id: WindowId,
         position: winit::dpi::PhysicalPosition<f64>,
     ) {
-        self.cursor
-            .insert(window_id, self.logical_position(window_id, position));
+        let logical = self.logical_position(window_id, position);
+        tracing::debug!(
+            window = ?window_id,
+            x = logical.0,
+            y = logical.1,
+            "the pointer moved"
+        );
+        self.cursor.insert(window_id, logical);
 
         let Some((drag_id, target)) = self.drag else {
             return;
