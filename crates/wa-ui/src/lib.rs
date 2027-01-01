@@ -36,9 +36,9 @@ pub use gpu::{Backend, BackendChoice, GpuCanvas, GpuContext, GpuHardware, choose
 pub use host::reduced_motion;
 pub use host::{
     HostOptions, MenuLevelRect, MenuOpenState, MenuPopupRect, MenuTreeBounds, SkinSource,
-    WindowLayout, binding_for, clamped_index, docked_layout, focus_key_action, menu_popup_position,
-    menu_tree_bounds, popup_target, run, shade_height, skins_in_dir, snap_position, submenu_offset,
-    submenu_opens_left,
+    WindowLayout, WindowPlacement, WindowPositions, binding_for, clamped_index, docked_layout,
+    focus_key_action, menu_popup_position, menu_tree_bounds, popup_target, run, shade_height,
+    skins_in_dir, snap_position, submenu_offset, submenu_opens_left,
 };
 pub use menu::{
     Accelerator, BINDINGS, HostCommand, MenuBinding, MenuBindingAction, MenuCommand, MenuContext,

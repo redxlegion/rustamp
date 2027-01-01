@@ -117,9 +117,9 @@ fn placeholders_are_filled_in() {
     assert_eq!(
         strings.format(
             StringId::MainInfoFormat,
-            &[("rate", "44"), ("channels", "2")]
+            &[("bitrate", "320"), ("rate", "44")]
         ),
-        "44 kHz  2 ch"
+        "320 kbps  44 kHz"
     );
 }
 

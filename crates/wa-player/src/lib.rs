@@ -25,7 +25,7 @@ use wa_core::{
     AudioProcessor, Pan, PlaybackState, PlayerCommand, PlayerEvent, StreamFormat, TrackId, Volume,
 };
 use wa_dsp::{GainStageHandle, Loudness, loudness};
-use wa_metadata::read_tags;
+use wa_metadata::{read_properties, read_tags};
 use wa_playlist::{Playlist, PlaylistError};
 
 /// How playback repeats once the playlist is exhausted.
@@ -276,6 +276,24 @@ pub struct PlayerStatus {
     pub output: StreamFormat,
     /// Description of the output backend.
     pub output_description: String,
+    /// Sample rate of the track that plays, in hertz.
+    ///
+    /// The windows show it the way the original does, next to the
+    /// bitrate.
+    pub track_rate: u32,
+    /// Bitrate of the track that plays, in bits per second.
+    ///
+    /// `None` when the container does not declare one.
+    pub bitrate: Option<u32>,
+}
+
+/// The bitrate of the track at `path`, in bits per second.
+///
+/// The container knows the bitrate of most tracks; a track that does not
+/// declare one has none to show.
+fn read_bitrate(path: &Path) -> Option<u32> {
+    let properties = read_properties(path).ok()?;
+    properties.bitrate.map(|kbps| kbps.saturating_mul(1000))
 }
 
 /// Handle to a running player.
@@ -338,6 +356,8 @@ impl Player {
             pan: Pan::CENTER,
             output,
             output_description: String::new(),
+            track_rate: output.sample_rate(),
+            bitrate: None,
         }));
 
         let thread_status = Arc::clone(&status);
@@ -511,6 +531,8 @@ struct Coordinator {
     volume: Volume,
     pan: Pan,
     current_rate: u32,
+    /// The bitrate of the track that plays, in bits per second.
+    current_bitrate: Option<u32>,
     duration_frames: Option<u64>,
     last_position_event: Duration,
     events: Sender<PlayerEventKind>,
@@ -573,6 +595,8 @@ impl Coordinator {
         guard.shuffle = self.shuffle;
         guard.volume = self.volume;
         guard.pan = self.pan;
+        guard.track_rate = self.current_rate;
+        guard.bitrate = self.current_bitrate;
         self.engine
             .description()
             .clone_into(&mut guard.output_description);
@@ -684,6 +708,7 @@ impl Coordinator {
                 self.apply_replay_gain(&path);
                 let format = decoder.format();
                 self.current_rate = format.sample_rate();
+                self.current_bitrate = read_bitrate(&path);
                 self.duration_frames = format.frames();
                 // Live streams (no known length) ignore the speed setting.
                 let speed = if format.frames().is_some() {
@@ -1193,6 +1218,7 @@ fn coordinate(
         volume: Volume::UNITY,
         pan: Pan::CENTER,
         current_rate: output.sample_rate(),
+        current_bitrate: None,
         duration_frames: None,
         last_position_event: Duration::ZERO,
         events,

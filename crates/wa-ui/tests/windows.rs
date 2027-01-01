@@ -30,6 +30,8 @@ fn status(position: Duration, duration: Option<Duration>) -> PlayerStatus {
         pan: Pan::CENTER,
         output: StreamFormat::new(48_000, 2).expect("format"),
         output_description: "null sink".to_owned(),
+        track_rate: 44_100,
+        bitrate: Some(320_000),
     }
 }
 

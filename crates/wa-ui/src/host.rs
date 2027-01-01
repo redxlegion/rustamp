@@ -75,7 +75,7 @@ impl MenuTree {
 
 use std::collections::HashMap;
 use std::num::NonZeroU32;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use raw_window_handle::{
@@ -381,6 +381,26 @@ fn pending_deadline(pending: &PendingSubmenu) -> Instant {
     pending.since + SUBMENU_HOVER_DELAY
 }
 
+/// Whether the submenu that is open stays open when the pointer rests on a
+/// level.
+///
+/// The pointer over the border or the padding of the panel is not over an
+/// entry of it, and the submenu that is open stays open: the pointer is on
+/// its way to it, and it would vanish under the pointer. The pointer over
+/// another entry closes it, the way the original does.
+///
+/// `index` is the entry under the pointer, if any, and `open` is the entry
+/// whose submenu is open.
+#[must_use]
+fn submenu_stays_open(index: Option<usize>, open: Option<usize>) -> bool {
+    match index {
+        // The pointer is not over an entry of the panel.
+        None => true,
+        // The entry under the pointer is the one whose submenu is open.
+        Some(index) => open == Some(index),
+    }
+}
+
 /// The focus state of the menu after an event loop turn.
 ///
 /// The focus leaves the window that opened the menu and arrives at the popup
@@ -426,6 +446,66 @@ pub struct MenuPopupRect {
     pub width: i32,
     /// Height.
     pub height: i32,
+}
+
+/// The place of one window on the screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WindowPlacement {
+    /// Which window it is.
+    pub kind: WindowKind,
+    /// The left edge of the window, in physical pixels.
+    pub x: i32,
+    /// The top edge of the window, in physical pixels.
+    pub y: i32,
+}
+
+/// The places of the windows on the screen, remembered between runs.
+///
+/// The host reads the places when it creates the windows and writes them
+/// when the user moves one, so the windows come back where they were.
+#[derive(Debug, Clone, Default)]
+pub struct WindowPositions {
+    inner: Arc<Mutex<Vec<WindowPlacement>>>,
+}
+
+impl WindowPositions {
+    /// The place of the window `kind`, if it was remembered.
+    #[must_use]
+    pub fn get(&self, kind: WindowKind) -> Option<(i32, i32)> {
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .find(|placement| placement.kind == kind)
+            .map(|placement| (placement.x, placement.y))
+    }
+
+    /// Remembers the place of the window `kind`.
+    pub fn set(&self, kind: WindowKind, x: i32, y: i32) {
+        let mut placements = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match placements
+            .iter_mut()
+            .find(|placement| placement.kind == kind)
+        {
+            Some(placement) => {
+                placement.x = x;
+                placement.y = y;
+            }
+            None => placements.push(WindowPlacement { kind, x, y }),
+        }
+    }
+
+    /// Every remembered place.
+    #[must_use]
+    pub fn all(&self) -> Vec<WindowPlacement> {
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
 }
 
 /// The index of the popup under `point`, the deepest one first.
@@ -723,7 +803,7 @@ pub enum SkinSource {
 }
 
 /// Options for [`run`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct HostOptions {
     /// Integer scale factor applied to every window.
     pub scale: u32,
@@ -735,6 +815,11 @@ pub struct HostOptions {
     pub skin: Option<SkinSource>,
     /// Directory scanned for skins when cycling with Ctrl+Shift+S.
     pub skins_dir: Option<PathBuf>,
+    /// Where the windows were the last time the application closed.
+    ///
+    /// The host puts the windows back where they were and writes their
+    /// places when the user moves one.
+    pub window_positions: WindowPositions,
 }
 
 impl Default for HostOptions {
@@ -745,6 +830,7 @@ impl Default for HostOptions {
             always_on_top: false,
             skin: None,
             skins_dir: None,
+            window_positions: WindowPositions::default(),
         }
     }
 }
@@ -1482,16 +1568,20 @@ impl Host {
         // pixels the window actually needs; without it a HiDPI display
         // shows every window at a fraction of its intended size.
         self.display_scale = display_scale_for(windows[0].2.scale_factor());
-        for (_, rect, window) in &windows {
+        for (kind, rect, window) in &windows {
             let physical = self.display_scale;
             let _ = window.request_inner_size(winit::dpi::PhysicalSize::new(
                 u32::try_from(rect.width.max(1)).unwrap_or(1) * physical,
                 u32::try_from(rect.height.max(1)).unwrap_or(1) * physical,
             ));
-            window.set_outer_position(winit::dpi::PhysicalPosition::new(
+            // A window that was moved the last time comes back where it
+            // was; the others take the place the layout gives them.
+            let place = self.options.window_positions.get(*kind);
+            let (x, y) = place.unwrap_or((
                 rect.x * i32::try_from(physical).unwrap_or(1),
                 rect.y * i32::try_from(physical).unwrap_or(1),
             ));
+            window.set_outer_position(winit::dpi::PhysicalPosition::new(x, y));
         }
 
         let display_handle = OwnedDisplayHandle(
@@ -2193,14 +2283,16 @@ impl Host {
                 .and_then(|child| child.path.last().copied());
             (index, submenu, open)
         };
-        if let Some(popup) = self.menu.as_mut()
+        if let Some(index) = index
+            && let Some(popup) = self.menu.as_mut()
             && let Some(level_data) = popup.levels.get_mut(level)
         {
-            level_data.hovered = index;
+            level_data.hovered = Some(index);
         }
-        if open == submenu {
-            // The submenu of the entry under the pointer is open already, so
-            // nothing waits for it.
+        if submenu_stays_open(index, open) {
+            // The pointer is over the entry whose submenu is open, or over
+            // the border or the padding of the panel: the submenu that is
+            // open stays open, and nothing waits for it.
             self.arm_pending_submenu(level, None);
             return;
         }
@@ -2788,6 +2880,12 @@ impl Host {
         else {
             return;
         };
+        // The place of the window is remembered, so the window comes back
+        // where it was the next time the application starts.
+        let kind = self.windows[index].kind;
+        self.options
+            .window_positions
+            .set(kind, position.x, position.y);
         let size = self.windows[index].window.inner_size();
         let moving = Rect::new(
             position.x,
@@ -3067,9 +3165,40 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::{
-        FOCUS_GRACE_TURNS, display_scale_for, focus_outside_menu_turn, menu_button_position,
-        pending_deadline, pending_submenu, reduce_motion, submenu_hover_elapsed,
+        FOCUS_GRACE_TURNS, WindowPositions, display_scale_for, focus_outside_menu_turn,
+        menu_button_position, pending_deadline, pending_submenu, reduce_motion,
+        submenu_hover_elapsed, submenu_stays_open,
     };
+    use crate::model::WindowKind;
+
+    #[test]
+    fn the_window_places_are_remembered() {
+        let positions = WindowPositions::default();
+        assert_eq!(positions.get(WindowKind::Main), None);
+        positions.set(WindowKind::Main, 10, 20);
+        positions.set(WindowKind::Playlist, 30, 40);
+        assert_eq!(positions.get(WindowKind::Main), Some((10, 20)));
+        assert_eq!(positions.get(WindowKind::Playlist), Some((30, 40)));
+        // Setting a place again replaces it instead of adding a second one.
+        positions.set(WindowKind::Main, 50, 60);
+        assert_eq!(positions.get(WindowKind::Main), Some((50, 60)));
+        assert_eq!(positions.all().len(), 2);
+    }
+
+    #[test]
+    fn the_submenu_stays_open_while_the_pointer_crosses_the_panel() {
+        // The pointer is over the border or the padding of the panel, not
+        // over an entry of it: the submenu that is open stays open, or it
+        // would vanish under the pointer on its way to it.
+        assert!(submenu_stays_open(None, Some(2)));
+        // The pointer is over the entry whose submenu is open.
+        assert!(submenu_stays_open(Some(2), Some(2)));
+        // The pointer is over another entry: the submenu closes, the way
+        // the original does.
+        assert!(!submenu_stays_open(Some(3), Some(2)));
+        // The pointer is over an entry and no submenu is open.
+        assert!(!submenu_stays_open(Some(2), None));
+    }
 
     #[test]
     fn display_scale_rounds_to_a_whole_number() {

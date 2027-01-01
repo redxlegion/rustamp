@@ -28,6 +28,8 @@ fn fixed_model() -> UiModel {
         pan: Pan::new(-0.25),
         output: StreamFormat::new(48_000, 2).expect("valid format"),
         output_description: "snapshot".to_owned(),
+        track_rate: 44_100,
+        bitrate: Some(320_000),
     });
 
     model.playlist = vec![

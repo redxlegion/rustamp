@@ -17,7 +17,7 @@ playlist_title = "PLAYLIST"
 playlist_track_count = "{count} tracks"
 visualization_title = "SPECTRUM"
 visualization_frequency_range = "40 Hz - 16 kHz"
-main_info_format = "{rate} kHz  {channels} ch"
+main_info_format = "{bitrate} kbps  {rate} kHz"
 
 toggle_shuffle = "SHUF"
 toggle_repeat = "REP"

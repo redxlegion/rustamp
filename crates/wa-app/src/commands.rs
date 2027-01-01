@@ -29,7 +29,8 @@ use wa_plugin_host::{
 };
 use wa_ui::gpu::BackendChoice as UiBackend;
 use wa_ui::{
-    HostOptions, PlaylistRow, UiAction, UiApp, UiModel, UiSettings, host, render_snapshot,
+    HostOptions, PlaylistRow, UiAction, UiApp, UiModel, UiSettings, WindowKind, WindowPositions,
+    host, render_snapshot,
 };
 
 /// Runs the command selected on the command line.
@@ -47,6 +48,9 @@ pub fn run(cli: &Cli) -> anyhow::Result<()> {
     })?;
 
     let config = loaded.file.config();
+    // The interface writes the places of the windows back into the file, so
+    // it needs its own copy of it.
+    let mut file = loaded.file.clone();
     logging::init(
         cli.log_level.as_deref(),
         &config.logging.level,
@@ -58,7 +62,18 @@ pub fn run(cli: &Cli) -> anyhow::Result<()> {
     }
 
     match &cli.command {
-        None => ui(&[], false, None, None, None, cli.backend, config)?,
+        None => ui(
+            &UiArgs {
+                paths: &[],
+                null: false,
+                scale: None,
+                snapshot: None,
+                skin: None,
+                backend: cli.backend,
+            },
+            &mut file,
+            &config_path,
+        )?,
         Some(Command::Version) => print_version(),
         Some(Command::Config { action }) => match action {
             ConfigAction::Path => println!("{}", config_path.display()),
@@ -154,13 +169,16 @@ pub fn run(cli: &Cli) -> anyhow::Result<()> {
             snapshot,
             skin,
         }) => ui(
-            paths,
-            *null,
-            *scale,
-            snapshot.as_deref(),
-            skin.as_deref(),
-            cli.backend,
-            config,
+            &UiArgs {
+                paths,
+                null: *null,
+                scale: *scale,
+                snapshot: snapshot.as_deref(),
+                skin: skin.as_deref(),
+                backend: cli.backend,
+            },
+            &mut file,
+            &config_path,
         )?,
     }
 
@@ -487,6 +505,22 @@ fn replay_gain_settings(config: &wa_config::Config) -> ReplayGainSettings {
     }
 }
 
+/// The arguments of the interface command.
+struct UiArgs<'a> {
+    /// The files to open.
+    paths: &'a [PathBuf],
+    /// Whether the audio output is a null sink.
+    null: bool,
+    /// The interface scale factor, if the command line names one.
+    scale: Option<u32>,
+    /// Where a snapshot is written, if one is asked for.
+    snapshot: Option<&'a Path>,
+    /// The skin to load, if one is named.
+    skin: Option<&'a Path>,
+    /// The canvas backend to use.
+    backend: Option<BackendChoice>,
+}
+
 /// Starts the desktop interface, or renders a snapshot when `--snapshot` is given.
 ///
 /// # Errors
@@ -494,15 +528,20 @@ fn replay_gain_settings(config: &wa_config::Config) -> ReplayGainSettings {
 /// Returns an error when the input files cannot be opened, the player cannot start, or
 /// the windows cannot be created.
 fn ui(
-    paths: &[PathBuf],
-    null: bool,
-    scale: Option<u32>,
-    snapshot: Option<&Path>,
-    skin: Option<&Path>,
-    backend: Option<BackendChoice>,
-    config: &wa_config::Config,
+    args: &UiArgs<'_>,
+    file: &mut wa_config::ConfigFile,
+    config_path: &Path,
 ) -> anyhow::Result<()> {
+    let UiArgs {
+        paths,
+        null,
+        scale,
+        snapshot,
+        skin,
+        backend,
+    } = *args;
     let backend = backend.unwrap_or_default();
+    let config = file.config();
     let scale = scale.unwrap_or(config.ui.scale).max(1);
 
     let locale = config.ui.locale.clone().unwrap_or_else(|| "en".to_owned());
@@ -569,6 +608,45 @@ fn ui(
         app.handle_action(UiAction::AddPaths(paths.to_vec()))
             .context("cannot open the input files")?;
     }
+    let host_skin = load_startup_skin(&mut app, skin);
+    let skins_dir = wa_config::Paths::discover()
+        .ok()
+        .map(|paths| paths.data_dir().join("skins"));
+    // The windows come back where they were the last time.
+    let positions = window_positions_from_config(config);
+    host::run(
+        app,
+        HostOptions {
+            scale,
+            backend: ui_backend(backend),
+            always_on_top,
+            skin: host_skin,
+            skins_dir,
+            window_positions: positions.clone(),
+        },
+    )
+    .map_err(anyhow::Error::from)?;
+
+    save_window_positions(&positions, file, config_path)?;
+    Ok(())
+}
+
+/// The canvas backend the user asked for.
+fn ui_backend(backend: BackendChoice) -> UiBackend {
+    match backend {
+        BackendChoice::Auto => UiBackend::Auto,
+        BackendChoice::Gpu => UiBackend::Gpu,
+        BackendChoice::Vulkan => UiBackend::Vulkan,
+        BackendChoice::Gl => UiBackend::Gl,
+        BackendChoice::Software => UiBackend::Software,
+    }
+}
+
+/// Loads the skin the windows draw with.
+///
+/// A skin named on the command line wins; otherwise the skin built into the
+/// application is used.
+fn load_startup_skin(app: &mut UiApp, skin: Option<&Path>) -> Option<wa_ui::SkinSource> {
     let host_skin = skin.map(|path| wa_ui::SkinSource::Path(path.to_path_buf()));
     if host_skin.is_none() {
         match wa_skin::embedded_default() {
@@ -580,26 +658,45 @@ fn ui(
             }
         }
     }
-    let skins_dir = wa_config::Paths::discover()
-        .ok()
-        .map(|paths| paths.data_dir().join("skins"));
-    host::run(
-        app,
-        HostOptions {
-            scale,
-            backend: match backend {
-                BackendChoice::Auto => UiBackend::Auto,
-                BackendChoice::Gpu => UiBackend::Gpu,
-                BackendChoice::Vulkan => UiBackend::Vulkan,
-                BackendChoice::Gl => UiBackend::Gl,
-                BackendChoice::Software => UiBackend::Software,
-            },
-            always_on_top,
-            skin: host_skin,
-            skins_dir,
-        },
-    )
-    .map_err(anyhow::Error::from)
+    host_skin
+}
+
+/// The places of the windows the configuration remembers.
+fn window_positions_from_config(config: &wa_config::Config) -> WindowPositions {
+    let positions = WindowPositions::default();
+    for placement in &config.ui.window_positions {
+        if let Some(kind) = WindowKind::from_name(&placement.window) {
+            positions.set(kind, placement.x, placement.y);
+        }
+    }
+    positions
+}
+
+/// Writes the places of the windows back into the configuration file.
+///
+/// The file is only written when the places changed, so the configuration
+/// keeps its time stamp when the windows did not move.
+fn save_window_positions(
+    positions: &WindowPositions,
+    file: &mut wa_config::ConfigFile,
+    config_path: &Path,
+) -> anyhow::Result<()> {
+    let places: Vec<wa_config::WindowPlacement> = positions
+        .all()
+        .into_iter()
+        .map(|placement| wa_config::WindowPlacement {
+            window: placement.kind.name().to_owned(),
+            x: placement.x,
+            y: placement.y,
+        })
+        .collect();
+    if places == file.config().ui.window_positions {
+        return Ok(());
+    }
+    file.config_mut().ui.window_positions = places;
+    wa_config::save(config_path, file)
+        .with_context(|| format!("cannot write {}", config_path.display()))?;
+    Ok(())
 }
 
 /// Builds a deterministic model from the input files and renders all four windows.
@@ -640,6 +737,8 @@ fn render_snapshot_from_files(
         pan: Pan::CENTER,
         output,
         output_description: "snapshot".to_owned(),
+        track_rate: output.sample_rate(),
+        bitrate: None,
     });
     model.playlist = rows;
     model.selected = if model.playlist.is_empty() {

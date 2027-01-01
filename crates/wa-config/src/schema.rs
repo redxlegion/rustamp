@@ -205,6 +205,22 @@ pub struct UiConfig {
     ///
     /// `None` selects English.
     pub locale: Option<String>,
+    /// Where the windows were the last time the application closed.
+    ///
+    /// The windows come back where they were.
+    pub window_positions: Vec<WindowPlacement>,
+}
+
+/// The place of one window on the screen.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WindowPlacement {
+    /// Which window it is: `main`, `equalizer`, `playlist` or `visualization`.
+    pub window: String,
+    /// The left edge of the window, in physical pixels.
+    pub x: i32,
+    /// The top edge of the window, in physical pixels.
+    pub y: i32,
 }
 
 impl Default for UiConfig {
@@ -214,6 +230,7 @@ impl Default for UiConfig {
             scale: 1,
             always_on_top: false,
             locale: None,
+            window_positions: Vec::new(),
         }
     }
 }
@@ -258,9 +275,38 @@ impl Default for LoggingConfig {
 
 #[cfg(test)]
 mod tests {
-    use super::{AudioConfig, Config, LoggingConfig, PlaybackConfig, PluginsConfig, UiConfig};
+    use super::{
+        AudioConfig, Config, LoggingConfig, PlaybackConfig, PluginsConfig, UiConfig,
+        WindowPlacement,
+    };
     use std::collections::BTreeMap;
     use wa_core::{Pan, Volume};
+
+    #[test]
+    fn the_window_positions_round_trip_through_toml() {
+        let config = Config {
+            ui: UiConfig {
+                window_positions: vec![
+                    WindowPlacement {
+                        window: "main".to_owned(),
+                        x: 120,
+                        y: 40,
+                    },
+                    WindowPlacement {
+                        window: "playlist".to_owned(),
+                        x: 120,
+                        y: 280,
+                    },
+                ],
+                ..UiConfig::default()
+            },
+            ..Config::default()
+        };
+
+        let text = toml::to_string_pretty(&config).expect("serialise config");
+        let parsed: Config = toml::from_str(&text).expect("deserialise config");
+        assert_eq!(parsed.ui.window_positions, config.ui.window_positions);
+    }
 
     #[test]
     fn plugin_defaults_are_sane() {

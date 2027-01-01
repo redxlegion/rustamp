@@ -17,7 +17,7 @@ playlist_title = "WIEDERGABELISTE"
 playlist_track_count = "{count} Titel"
 visualization_title = "SPEKTRUM"
 visualization_frequency_range = "40 Hz - 16 kHz"
-main_info_format = "{rate} kHz  {channels} Kan."
+main_info_format = "{bitrate} kbps  {rate} kHz"
 
 toggle_shuffle = "ZUF"
 toggle_repeat = "WDH"

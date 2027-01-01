@@ -169,6 +169,8 @@ fn status(position: Duration, duration: Option<Duration>) -> PlayerStatus {
         pan: Pan::CENTER,
         output: StreamFormat::new(48_000, 2).expect("format"),
         output_description: "null sink".to_owned(),
+        track_rate: 44_100,
+        bitrate: Some(320_000),
     }
 }
 
@@ -252,6 +254,31 @@ fn the_time_display_shows_the_position() {
 }
 
 #[test]
+fn the_window_follows_the_arrangement_of_the_original() {
+    let skin = Skin::builtin();
+    let layout = main_layout(skin);
+
+    // The time and the song title share the top of the window.
+    assert_eq!(layout.time_display.y, layout.title.y);
+    // The spectrum analyzer sits directly under the time.
+    assert_eq!(layout.visualizer.y, layout.time_display.bottom());
+    assert_eq!(layout.visualizer.x, layout.time_display.x);
+    // The bitrate and the sample rate sit between the song title and the
+    // volume slider.
+    assert!(layout.title.bottom() <= layout.info.y);
+    assert!(layout.info.bottom() <= layout.volume.y);
+    assert_eq!(layout.info.x, layout.title.x);
+    // The position bar sits between the buttons and the top of the window.
+    assert!(layout.position_bar.bottom() <= layout.buttons[0].1.y);
+    assert!(layout.position_bar.y >= layout.time_display.bottom());
+    // Nothing reaches below the window.
+    for (_, rect) in layout.buttons {
+        assert!(rect.bottom() <= 116);
+    }
+    assert!(layout.position_bar.bottom() <= 116);
+}
+
+#[test]
 fn the_transport_buttons_are_hit_testable() {
     let skin = Skin::builtin();
     let layout = main_layout(skin);
@@ -273,7 +300,7 @@ fn the_transport_buttons_are_hit_testable() {
         "two pixels outside a button must hit nothing"
     );
     assert_eq!(
-        main_hit_test(layout.info.x, layout.info.bottom() + 2, skin),
+        main_hit_test(270, 100, skin),
         None,
         "background must hit nothing"
     );

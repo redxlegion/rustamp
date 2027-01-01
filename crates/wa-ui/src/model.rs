@@ -139,6 +139,18 @@ impl WindowKind {
             Self::Visualization => "visualisation",
         }
     }
+
+    /// The window with the name `name`, if there is one.
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "main" => Some(Self::Main),
+            "equalizer" => Some(Self::Equalizer),
+            "playlist" => Some(Self::Playlist),
+            "visualisation" => Some(Self::Visualization),
+            _ => None,
+        }
+    }
 }
 
 /// A transport button of the main window.

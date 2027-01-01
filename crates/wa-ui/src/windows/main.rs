@@ -152,6 +152,12 @@ pub struct MainLayout {
 }
 
 /// Returns the geometry of the main window.
+///
+/// The arrangement follows the original: the time and the song title share
+/// the top of the window, the spectrum analyzer sits under the time, the
+/// bitrate and the sample rate under the song title, the sliders under
+/// them, the position bar above the transport buttons and the buttons at
+/// the bottom.
 #[must_use]
 pub fn main_layout(skin: &Skin) -> MainLayout {
     MainLayout {
@@ -162,23 +168,23 @@ pub fn main_layout(skin: &Skin) -> MainLayout {
         close_button: Rect::new(264, 3, 9, 9),
         time_display: Rect::new(8, 18, 88, 20),
         title: Rect::new(104, 18, 163, 20),
-        info: Rect::new(8, 42, 88, 14),
-        volume: Rect::new(104, 42, 78, 12),
-        pan: Rect::new(190, 42, 77, 12),
-        visualizer: Rect::new(104, 60, 80, 16),
-        shuffle: Rect::new(190, 60, 37, 14),
-        repeat: Rect::new(232, 60, 37, 14),
-        equalizer_toggle: Rect::new(190, 78, 37, 14),
-        playlist_toggle: Rect::new(232, 78, 37, 14),
+        visualizer: Rect::new(8, 38, 88, 18),
+        info: Rect::new(104, 38, 88, 12),
+        volume: Rect::new(104, 50, 78, 12),
+        pan: Rect::new(190, 50, 77, 12),
+        shuffle: Rect::new(190, 64, 37, 12),
+        repeat: Rect::new(232, 64, 37, 12),
+        equalizer_toggle: Rect::new(190, 76, 37, 12),
+        playlist_toggle: Rect::new(232, 76, 37, 12),
         buttons: [
-            (TransportButton::Previous, Rect::new(8, 84, 26, 16)),
-            (TransportButton::Play, Rect::new(38, 84, 26, 16)),
-            (TransportButton::Pause, Rect::new(68, 84, 26, 16)),
-            (TransportButton::Stop, Rect::new(98, 84, 26, 16)),
-            (TransportButton::Next, Rect::new(128, 84, 26, 16)),
-            (TransportButton::Eject, Rect::new(158, 84, 26, 16)),
+            (TransportButton::Previous, Rect::new(8, 90, 26, 16)),
+            (TransportButton::Play, Rect::new(38, 90, 26, 16)),
+            (TransportButton::Pause, Rect::new(68, 90, 26, 16)),
+            (TransportButton::Stop, Rect::new(98, 90, 26, 16)),
+            (TransportButton::Next, Rect::new(128, 90, 26, 16)),
+            (TransportButton::Eject, Rect::new(158, 90, 26, 16)),
         ],
-        position_bar: Rect::new(8, 104, 176, 8),
+        position_bar: Rect::new(8, 78, 176, 8),
     }
 }
 
@@ -731,20 +737,7 @@ fn draw_main(
         skin.palette.text,
     );
 
-    canvas.fill_rect(layout.info, skin.palette.panel);
-    let rate = (model.status.output.sample_rate() / 1_000).to_string();
-    let channels = model.status.output.channels().to_string();
-    let info = current_format(
-        StringId::MainInfoFormat,
-        &[("rate", rate.as_str()), ("channels", channels.as_str())],
-    );
-    canvas.draw_text(
-        layout.info.x + 2,
-        layout.info.y + 3,
-        &info,
-        skin.palette.dim_text,
-        1,
-    );
+    draw_main_info(canvas, model, skin, layout.info);
 
     canvas.fill_rect(layout.visualizer, skin.palette.panel);
     // The classic groups the bands in fours and draws one bar per group.
@@ -762,6 +755,24 @@ fn draw_main(
     if let Some(shape) = skin.mask("main") {
         canvas.apply_shape(&shape);
     }
+}
+
+/// Draws the bitrate and the sample rate of the track.
+///
+/// The original shows them under the song title, between it and the volume
+/// slider.
+fn draw_main_info(canvas: &mut impl Canvas, model: &UiModel, skin: &ActiveSkin, rect: Rect) {
+    canvas.fill_rect(rect, skin.palette.panel);
+    let bitrate = model
+        .status
+        .bitrate
+        .map_or_else(|| "-".to_owned(), |bits| (bits / 1_000).to_string());
+    let rate = (model.status.track_rate / 1_000).to_string();
+    let info = current_format(
+        StringId::MainInfoFormat,
+        &[("bitrate", bitrate.as_str()), ("rate", rate.as_str())],
+    );
+    canvas.draw_text(rect.x + 2, rect.y + 2, &info, skin.palette.dim_text, 1);
 }
 
 /// Draws the title bar's four buttons.

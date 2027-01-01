@@ -27,6 +27,31 @@
 
 ## Completed work
 
+### 2027-01-01 — the window backend, the menu tree and the main window
+
+- **The backend order (ADR-0015 amended).** The backends are tried in order: Vulkan
+  first, then OpenGL, then the software canvas. The two drivers of one machine behave
+  differently, and the order decides which one the windows use. The user can name the
+  backend: `--backend auto|gpu|vulkan|gl|software`.
+- **The submenu stays open.** The pointer crossed the padding of the menu panel on its
+  way to a submenu, the hit test found no entry there, and the submenu closed under the
+  pointer. A submenu now stays open while the pointer is over the panel it belongs to.
+- **The windows keep their places.** The place of every window is written to the
+  configuration file when the application closes, and the windows come back where they
+  were the next time it starts.
+- **The main window follows the original.** The spectrum analyzer sits directly under
+  the time, the bitrate and the sample rate between the song title and the volume
+  slider, and the position bar between the transport buttons and the top of the window.
+  The bitrate of the track comes from the metadata layer, which reads the properties of
+  the file without reading its cover.
+- **Verification (macOS 27.3.0, rustc/cargo 1.101.0):**
+  ```
+  cargo fmt --all -- --check                              → clean
+  cargo clippy --workspace --all-targets --locked -- -D warnings → clean
+  cargo test --workspace --locked                         → 675 passed, 0 failed
+  cargo build --workspace --locked                        → clean
+  ```
+
 ### 2027-01-01 — GPU presentation and menu tree
 
 - **One surface per window (ADR-0015 amended).** The host built a new `wgpu::Surface` for

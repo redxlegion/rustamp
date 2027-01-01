@@ -183,50 +183,64 @@ fn acquire_hardware(
     failed: &Arc<AtomicBool>,
     backends: wgpu::Backends,
 ) -> Result<GpuHardware, UiError> {
-    let adapters = pollster::block_on(instance.enumerate_adapters(backends));
-    let mut chosen: Option<(wgpu::Adapter, u8)> = None;
-    for adapter in adapters {
-        let info = adapter.get_info();
-        // The capabilities are empty when the adapter cannot present to the
-        // surface: the driver said no, or said nothing at all.
-        let capabilities = surface.get_capabilities(&adapter);
-        let presentable = !capabilities.formats.is_empty();
-        tracing::info!(
-            adapter = %info.name,
-            backend = ?info.backend,
-            device_type = ?info.device_type,
-            driver = %info.driver,
-            presentable,
-            "GPU adapter"
-        );
-        if !presentable {
+    // The backends are tried in order: Vulkan first, then OpenGL. The two
+    // drivers behave differently on the same machine — a Vulkan driver
+    // that cannot present to a window on Wayland while the OpenGL driver
+    // can — so the order decides which one the windows use.
+    for backend in [wgpu::Backends::VULKAN, wgpu::Backends::GL] {
+        if !backends.contains(backend) {
             continue;
         }
-        // A software rasterizer is no use: the software canvas paints the
-        // windows on the CPU as well, and it presents through the display
-        // server, which every compositor supports.
-        if info.device_type == wgpu::DeviceType::Cpu {
+        let adapters = pollster::block_on(instance.enumerate_adapters(backend));
+        let mut chosen: Option<(wgpu::Adapter, u8)> = None;
+        for adapter in adapters {
+            let info = adapter.get_info();
+            // The capabilities are empty when the adapter cannot present to
+            // the surface: the driver said no, or said nothing at all.
+            let capabilities = surface.get_capabilities(&adapter);
+            let presentable = !capabilities.formats.is_empty();
             tracing::info!(
                 adapter = %info.name,
-                "the adapter is a software rasterizer; the software canvas is used instead"
+                backend = ?info.backend,
+                device_type = ?info.device_type,
+                driver = %info.driver,
+                presentable,
+                "GPU adapter"
             );
-            continue;
+            if !presentable {
+                continue;
+            }
+            // A software rasterizer is the last resort, but it is a real
+            // path: it draws the windows on the CPU through the driver,
+            // with the shaders the software canvas does not have.
+            if info.device_type == wgpu::DeviceType::Cpu {
+                tracing::info!(
+                    adapter = %info.name,
+                    "the adapter is a software rasterizer"
+                );
+            }
+            // A discrete GPU presents better than an integrated one, and a
+            // software rasterizer is the last of all.
+            let rank = match info.device_type {
+                wgpu::DeviceType::DiscreteGpu => 0,
+                wgpu::DeviceType::IntegratedGpu => 1,
+                _ => 2,
+            };
+            if chosen.as_ref().is_none_or(|(_, best)| rank < *best) {
+                chosen = Some((adapter, rank));
+            }
         }
-        // A discrete GPU presents better than an integrated one.
-        let rank = match info.device_type {
-            wgpu::DeviceType::DiscreteGpu => 0,
-            wgpu::DeviceType::IntegratedGpu => 1,
-            _ => 2,
-        };
-        if chosen.as_ref().is_none_or(|(_, best)| rank < *best) {
-            chosen = Some((adapter, rank));
+        if let Some((adapter, _)) = chosen {
+            return make_hardware(adapter, failed);
         }
     }
-    let Some((adapter, _)) = chosen else {
-        return Err(UiError::Host(
-            "no GPU adapter can present to this window".to_owned(),
-        ));
-    };
+    Err(UiError::Host(
+        "no GPU adapter can present to this window".to_owned(),
+    ))
+}
+
+/// Makes the device and the queue for `adapter`.
+fn make_hardware(adapter: wgpu::Adapter, failed: &Arc<AtomicBool>) -> Result<GpuHardware, UiError> {
     let chosen_info = adapter.get_info();
     tracing::info!(
         adapter = %chosen_info.name,

@@ -217,6 +217,33 @@ fn read_from<R: Read + Seek>(reader: R, path: &Path) -> Result<FileMetadata, Met
     })
 }
 
+/// Reads only the audio properties of `path`.
+///
+/// The tags and the pictures of the file are not read, so a file with a
+/// large cover is read quickly.
+///
+/// # Errors
+///
+/// Returns an error when the file cannot be opened or carries no readable metadata.
+pub fn read_properties(path: &Path) -> Result<AudioProperties, MetadataError> {
+    let file = File::open(path).map_err(|source| MetadataError::Io {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    let tagged = lofty::probe::Probe::new(BufReader::new(file))
+        .guess_file_type()
+        .map_err(|err| MetadataError::Parse {
+            path: path.to_path_buf(),
+            reason: err.to_string(),
+        })?
+        .read()
+        .map_err(|err| MetadataError::Parse {
+            path: path.to_path_buf(),
+            reason: err.to_string(),
+        })?;
+    Ok(extract_properties(tagged.properties()))
+}
+
 /// Reads only the tags of `path`.
 ///
 /// # Errors
