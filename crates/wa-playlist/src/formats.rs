@@ -188,6 +188,14 @@ pub fn save(path: &Path, playlist: &Playlist) -> Result<(), PlaylistError> {
     })
 }
 
+/// The length of a track in milliseconds, if the seconds are a length.
+///
+/// A playlist may name a duration that does not fit in milliseconds. The
+/// number is then meaningless, and the length of the track is unknown.
+fn length_ms(seconds: u64) -> Option<u64> {
+    seconds.checked_mul(1_000)
+}
+
 /// Parses M3U or M3U8 content.
 fn parse_m3u(text: &str, base: &Path, origin: &Path) -> Result<Playlist, PlaylistError> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
@@ -215,7 +223,7 @@ fn parse_m3u(text: &str, base: &Path, origin: &Path) -> Result<Playlist, Playlis
             let title = title.trim();
             pending = Some((
                 (!title.is_empty()).then(|| title.to_owned()),
-                Some(seconds * 1_000),
+                length_ms(seconds),
             ));
             continue;
         }
@@ -315,7 +323,7 @@ fn parse_pls(text: &str, base: &Path, origin: &Path) -> Result<Playlist, Playlis
         } else if key.starts_with("Title") {
             slot.title = Some(value.to_owned());
         } else if let Ok(seconds) = value.parse::<u64>() {
-            slot.length_ms = Some(seconds * 1_000);
+            slot.length_ms = length_ms(seconds);
         }
     }
 
@@ -438,6 +446,23 @@ mod tests {
             parsed.get(0).expect("entry").path,
             PathBuf::from("track.flac")
         );
+    }
+
+    #[test]
+    fn a_duration_that_does_not_fit_in_milliseconds_is_unknown() {
+        // The fuzzer found this: a duration of 2^61 seconds does not fit in
+        // milliseconds, and the multiplication used to overflow.
+        let text = "#EXTM3U\n#EXTINF:2049638230412171746,Title\ntrack.mp3\n";
+        let parsed = parse_m3u(text, Path::new(""), Path::new("test.m3u")).expect("parse");
+
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed.get(0).expect("entry").length_ms, None);
+
+        let text = "[playlist]\nFile1=track.mp3\nLength1=2049638230412171746\n";
+        let parsed = parse_pls(text, Path::new(""), Path::new("test.pls")).expect("parse");
+
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed.get(0).expect("entry").length_ms, None);
     }
 
     #[test]
