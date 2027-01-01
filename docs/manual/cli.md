@@ -157,7 +157,7 @@ declare. `plugins.output` and `plugins.settings` hold header ids instead.
 |---|---|
 | `--log-level <LEVEL>` | `trace`, `debug`, `info`, `warn` or `error`. Takes precedence over `RUSTAMP_LOG` and the configured level. |
 | `--log-json` | Emit logs as JSON lines instead of human-readable text. |
-| `--backend <BACKEND>` | `auto` uses the GPU when the machine has one, `gpu` asks for the GPU and falls back to the software canvas when it cannot be used, and `software` never touches the GPU. |
+| `--backend <BACKEND>` | `auto` uses the GPU when the machine has one, `gpu` asks for the GPU and falls back to the software canvas when it cannot be used, `vulkan` and `gl` ask for one backend of the GPU, and `software` never touches the GPU. |
 | `--config <PATH>` | Use a specific configuration file instead of the platform default. |
 
 Environment: `RUSTAMP_LOG` sets the log level when `--log-level` is not

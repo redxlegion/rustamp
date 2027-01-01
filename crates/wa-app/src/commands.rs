@@ -590,6 +590,8 @@ fn ui(
             backend: match backend {
                 BackendChoice::Auto => UiBackend::Auto,
                 BackendChoice::Gpu => UiBackend::Gpu,
+                BackendChoice::Vulkan => UiBackend::Vulkan,
+                BackendChoice::Gl => UiBackend::Gl,
                 BackendChoice::Software => UiBackend::Software,
             },
             always_on_top,

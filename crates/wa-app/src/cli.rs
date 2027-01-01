@@ -46,6 +46,10 @@ pub enum BackendChoice {
     Auto,
     /// The GPU, falling back to the software canvas when it cannot be used.
     Gpu,
+    /// The Vulkan backend of the GPU.
+    Vulkan,
+    /// The OpenGL backend of the GPU.
+    Gl,
     /// The software canvas. The GPU is not touched at all.
     Software,
 }

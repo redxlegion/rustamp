@@ -36,6 +36,8 @@ pub struct GpuContext {
     hardware: Arc<Mutex<Option<GpuHardware>>>,
     /// Whether the GPU reported an error the windows cannot recover from.
     failed: Arc<AtomicBool>,
+    /// The backends the adapter is looked for in.
+    backends: wgpu::Backends,
 }
 
 impl GpuContext {
@@ -45,9 +47,11 @@ impl GpuContext {
     /// The display handle names the display the windows live on; the GPU
     /// needs it to create the surface of a window. The first attempt
     /// decides for the rest of the process.
-    pub fn try_acquire(display: OwnedDisplayHandle) -> Option<Self> {
+    pub fn try_acquire(display: OwnedDisplayHandle, backends: wgpu::Backends) -> Option<Self> {
         static CONTEXT: OnceLock<Option<GpuContext>> = OnceLock::new();
-        CONTEXT.get_or_init(|| acquire_within(display)).clone()
+        CONTEXT
+            .get_or_init(|| acquire_within(display, backends))
+            .clone()
     }
 
     /// The hardware that presents `surface`, acquired once and shared.
@@ -68,7 +72,7 @@ impl GpuContext {
         if let Some(hardware) = slot.as_ref() {
             return Ok(hardware.clone());
         }
-        let hardware = acquire_hardware(&self.instance, surface, &self.failed)?;
+        let hardware = acquire_hardware(&self.instance, surface, &self.failed, self.backends)?;
         *slot = Some(hardware.clone());
         Ok(hardware)
     }
@@ -107,12 +111,12 @@ const ACQUIRE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 /// The instance is created on a worker thread, and the main thread waits no
 /// longer than [`ACQUIRE_TIMEOUT`]. A driver that blocks while it is asked
 /// for an adapter must not keep the windows from appearing.
-fn acquire_within(display: OwnedDisplayHandle) -> Option<GpuContext> {
+fn acquire_within(display: OwnedDisplayHandle, backends: wgpu::Backends) -> Option<GpuContext> {
     let (sender, receiver) = std::sync::mpsc::channel();
     let started = std::thread::Builder::new()
         .name("rustamp-gpu-init".to_owned())
         .spawn(move || {
-            let _ = sender.send(acquire(display));
+            let _ = sender.send(acquire(display, backends));
         });
     if started.is_err() {
         tracing::warn!("cannot start the GPU thread");
@@ -139,8 +143,10 @@ fn acquire_within(display: OwnedDisplayHandle) -> Option<GpuContext> {
 /// Which adapter the windows use is decided later, for the surface of the
 /// window that presents: only then can an adapter be judged on whether it
 /// can present to it.
-fn acquire(display: OwnedDisplayHandle) -> Option<GpuContext> {
-    let instance = wgpu::Instance::new(instance_descriptor(Box::new(display)));
+fn acquire(display: OwnedDisplayHandle, backends: wgpu::Backends) -> Option<GpuContext> {
+    let mut descriptor = instance_descriptor(Box::new(display));
+    descriptor.backends = backends;
+    let instance = wgpu::Instance::new(descriptor);
     let adapter =
         pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
             .ok()?;
@@ -156,6 +162,7 @@ fn acquire(display: OwnedDisplayHandle) -> Option<GpuContext> {
         instance: Arc::new(instance),
         hardware: Arc::new(Mutex::new(None)),
         failed: Arc::new(AtomicBool::new(false)),
+        backends,
     })
 }
 
@@ -174,8 +181,9 @@ fn acquire_hardware(
     instance: &wgpu::Instance,
     surface: &wgpu::Surface<'_>,
     failed: &Arc<AtomicBool>,
+    backends: wgpu::Backends,
 ) -> Result<GpuHardware, UiError> {
-    let adapters = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::all()));
+    let adapters = pollster::block_on(instance.enumerate_adapters(backends));
     let mut chosen: Option<(wgpu::Adapter, u8)> = None;
     for adapter in adapters {
         let info = adapter.get_info();
@@ -194,6 +202,16 @@ fn acquire_hardware(
         if !presentable {
             continue;
         }
+        // A software rasterizer is no use: the software canvas paints the
+        // windows on the CPU as well, and it presents through the display
+        // server, which every compositor supports.
+        if info.device_type == wgpu::DeviceType::Cpu {
+            tracing::info!(
+                adapter = %info.name,
+                "the adapter is a software rasterizer; the software canvas is used instead"
+            );
+            continue;
+        }
         // A discrete GPU presents better than an integrated one.
         let rank = match info.device_type {
             wgpu::DeviceType::DiscreteGpu => 0,
@@ -209,6 +227,13 @@ fn acquire_hardware(
             "no GPU adapter can present to this window".to_owned(),
         ));
     };
+    let chosen_info = adapter.get_info();
+    tracing::info!(
+        adapter = %chosen_info.name,
+        backend = ?chosen_info.backend,
+        device_type = ?chosen_info.device_type,
+        "the windows present through this adapter"
+    );
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: None,
         required_features: wgpu::Features::empty(),

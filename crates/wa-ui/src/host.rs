@@ -793,7 +793,7 @@ pub fn run(app: UiApp, options: HostOptions) -> Result<(), UiError> {
     let context = if choice == BackendChoice::Software {
         None
     } else {
-        GpuContext::try_acquire(event_loop.owned_display_handle())
+        GpuContext::try_acquire(event_loop.owned_display_handle(), choice.backends())
     };
     host.backend = choose_backend(choice, context.is_some());
     if context.is_some() {

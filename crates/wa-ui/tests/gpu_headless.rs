@@ -147,6 +147,14 @@ fn the_user_can_ask_for_a_backend() {
 }
 
 #[test]
+fn a_backend_choice_picks_the_backends_it_allows() {
+    assert_eq!(BackendChoice::Auto.backends(), wgpu::Backends::all());
+    assert_eq!(BackendChoice::Vulkan.backends(), wgpu::Backends::VULKAN);
+    assert_eq!(BackendChoice::Gl.backends(), wgpu::Backends::GL);
+    assert!(BackendChoice::Software.backends().is_empty());
+}
+
+#[test]
 fn a_new_atlas_has_never_been_uploaded() {
     let mut atlas = Atlas::new(64, 64);
     assert!(atlas.take_dirty(), "a new atlas has to be uploaded");

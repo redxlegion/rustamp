@@ -35,7 +35,13 @@ rasteriser.
    and a driver that cannot present to the window can block in that call.
    The host then waits for a frame that never comes, and no window appears.
    An adapter that cannot present is skipped, and an adapter that cannot
-   present at all leaves the windows on the software canvas.
+   present at all leaves the windows on the software canvas. A software
+   rasterizer (an adapter of the type "cpu", such as Mesa's `llvmpipe`) is
+   skipped as well: the software canvas draws the windows on the CPU as
+   well, and it presents through the display server, which every compositor
+   supports. The user can ask for one backend of the GPU — `--backend
+   vulkan` or `--backend gl` — which keeps the other out of the way when
+   the drivers behave differently.
 
    The GPU canvas of a window is built on a worker thread, and the main
    thread waits ten seconds for it. The driver builds the surface, the

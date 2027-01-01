@@ -33,8 +33,29 @@ pub enum BackendChoice {
     /// The GPU. The windows fall back to the software canvas when the GPU
     /// cannot be used.
     Gpu,
+    /// The Vulkan backend of the GPU.
+    Vulkan,
+    /// The OpenGL backend of the GPU.
+    Gl,
     /// The software canvas. The GPU is not touched at all.
     Software,
+}
+
+impl BackendChoice {
+    /// The wgpu backends the choice allows.
+    ///
+    /// A choice of one backend keeps the other out of the way: a machine
+    /// whose Vulkan driver cannot present and whose OpenGL driver can is
+    /// then easy to tell apart from a machine where neither works.
+    #[must_use]
+    pub fn backends(self) -> wgpu::Backends {
+        match self {
+            Self::Auto | Self::Gpu => wgpu::Backends::all(),
+            Self::Vulkan => wgpu::Backends::VULKAN,
+            Self::Gl => wgpu::Backends::GL,
+            Self::Software => wgpu::Backends::empty(),
+        }
+    }
 }
 
 /// Chooses the backend: the one the user asked for, within what the machine
@@ -49,7 +70,7 @@ pub fn choose_backend(choice: BackendChoice, gpu_available: bool) -> Backend {
                 Backend::Software
             }
         }
-        BackendChoice::Gpu => Backend::Gpu,
+        BackendChoice::Gpu | BackendChoice::Vulkan | BackendChoice::Gl => Backend::Gpu,
         BackendChoice::Software => Backend::Software,
     }
 }
