@@ -239,55 +239,147 @@ pub fn docked_layout(origin: (i32, i32), scale: u32, main_height: u32) -> Window
     }
 }
 
+/// The place of every window after the group moved by the delta.
+///
+/// The windows of the group move with the dragged one, the other windows
+/// keep their place.
+pub fn group_places(
+    places: &[(i32, i32)],
+    groups: &[usize],
+    group: usize,
+    delta: (i32, i32),
+) -> Vec<(i32, i32)> {
+    places
+        .iter()
+        .zip(groups)
+        .map(|(place, other)| {
+            if *other == group {
+                (place.0 + delta.0, place.1 + delta.1)
+            } else {
+                *place
+            }
+        })
+        .collect()
+}
+
+/// Tells whether the user moved the window.
+///
+/// The application moves the windows itself when they snap, and the window
+/// system answers with a move event. Following such an event would move the
+/// window again, for ever, so the events that answer a move of the
+/// application are left alone.
+pub fn moved_by_the_user(place: (i32, i32), position: (i32, i32)) -> bool {
+    (position.0 - place.0).abs() > 1 || (position.1 - place.1).abs() > 1
+}
+
+/// Remembers a candidate edge for the snapping.
+///
+/// The candidate is the closest one: the distance decides, and the first
+/// candidate of equal distance wins. `current` is where the edge is now,
+/// and `target` is where it would be if the window snapped.
+fn consider_edge(
+    best: &mut Option<(i32, i32, usize)>,
+    current: i32,
+    target: i32,
+    index: usize,
+    threshold: i32,
+) {
+    let distance = current.abs_diff(target);
+    if distance > u32::try_from(threshold).unwrap_or(u32::MAX) {
+        return;
+    }
+    let distance = i32::try_from(distance).unwrap_or(i32::MAX);
+    if best.is_none_or(|(best_distance, _, _)| distance < best_distance) {
+        *best = Some((distance, target, index));
+    }
+}
+
+/// Where the moving window snaps to, and the window it snaps to.
+///
+/// The axes are independent: the window snaps in x and in y, each to the
+/// closest edge of a nearby window. The original lines the edges of the
+/// windows up, so that they sit flush against each other.
+///
+/// A window only snaps to a neighbour it is dragged against: the windows
+/// have to be near each other in the other axis as well, or the window
+/// would jump across the screen to line up with one that is far away.
+#[must_use]
+pub fn snap_target(moving: Rect, others: &[Rect], threshold: i32) -> ((i32, i32), Option<usize>) {
+    if threshold <= 0 {
+        return ((moving.x, moving.y), None);
+    }
+
+    // (distance, snapped value, the window the edge belongs to)
+    let mut x: Option<(i32, i32, usize)> = None;
+    let mut y: Option<(i32, i32, usize)> = None;
+
+    for (index, other) in others.iter().enumerate() {
+        // The windows have to be near each other: the original snaps a
+        // window to the neighbour it is dragged against.
+        let near_x = moving.y < other.bottom() + threshold && other.y < moving.bottom() + threshold;
+        let near_y = moving.x < other.right() + threshold && other.x < moving.right() + threshold;
+        if near_x {
+            // The moving window stands to the right of the other one.
+            consider_edge(&mut x, moving.x, other.right(), index, threshold);
+            // The moving window stands to the left of the other one.
+            consider_edge(&mut x, moving.x, other.x - moving.width, index, threshold);
+            // The left edges line up.
+            consider_edge(&mut x, moving.x, other.x, index, threshold);
+            // The right edges line up.
+            consider_edge(
+                &mut x,
+                moving.x,
+                other.right() - moving.width,
+                index,
+                threshold,
+            );
+        }
+        if near_y {
+            // The moving window stands below the other one.
+            consider_edge(&mut y, moving.y, other.bottom(), index, threshold);
+            // The moving window stands above the other one.
+            consider_edge(&mut y, moving.y, other.y - moving.height, index, threshold);
+            // The top edges line up.
+            consider_edge(&mut y, moving.y, other.y, index, threshold);
+            // The bottom edges line up.
+            consider_edge(
+                &mut y,
+                moving.y,
+                other.bottom() - moving.height,
+                index,
+                threshold,
+            );
+        }
+    }
+
+    let place = (
+        x.map_or(moving.x, |(_, value, _)| value),
+        y.map_or(moving.y, |(_, value, _)| value),
+    );
+    // The window the moving window snapped to is the one with the closest
+    // edge.
+    let neighbour = match (x, y) {
+        (Some((distance, _, index)), Some((other_distance, _, other))) => {
+            if distance <= other_distance {
+                Some(index)
+            } else {
+                Some(other)
+            }
+        }
+        (Some((_, _, index)), None) | (None, Some((_, _, index))) => Some(index),
+        (None, None) => None,
+    };
+    (place, neighbour)
+}
+
 /// Snaps the moving window to a nearby window edge, if any is within `threshold` pixels.
 ///
-/// Returns the snapped position `(x, y)`. Only the axis of the closest candidate edge is
-/// adjusted; the other axis is left unchanged. Returns the input unchanged when nothing
-/// is within the threshold.
+/// Returns the snapped position `(x, y)`. The axes snap independently, each
+/// to the closest edge of a nearby window. Returns the input unchanged when
+/// nothing is within the threshold.
 #[must_use]
 pub fn snap_position(moving: Rect, others: &[Rect], threshold: i32) -> (i32, i32) {
-    if threshold <= 0 {
-        return (moving.x, moving.y);
-    }
-
-    // (distance, is_x_axis, snapped_value)
-    let mut best: Option<(i32, bool, i32)> = None;
-
-    let consider = |distance: i32, is_x: bool, value: i32, best: &mut Option<(i32, bool, i32)>| {
-        if !(1..=threshold).contains(&distance) {
-            return;
-        }
-        if best.is_none_or(|(best_distance, _, _)| distance < best_distance) {
-            *best = Some((distance, is_x, value));
-        }
-    };
-
-    for other in others {
-        // Moving's left edge near the other's right edge: snap flush on the right side.
-        consider(moving.x - other.right(), true, other.right(), &mut best);
-        // Moving's right edge near the other's left edge: snap flush on the left side.
-        consider(
-            other.x - moving.right(),
-            true,
-            other.x - moving.width,
-            &mut best,
-        );
-        // Moving's top edge near the other's bottom edge: snap flush on the bottom.
-        consider(moving.y - other.bottom(), false, other.bottom(), &mut best);
-        // Moving's bottom edge near the other's top edge: snap flush on the top.
-        consider(
-            other.y - moving.bottom(),
-            false,
-            other.y - moving.height,
-            &mut best,
-        );
-    }
-
-    match best {
-        Some((_, true, x)) => (x, moving.y),
-        Some((_, false, y)) => (moving.x, y),
-        None => (moving.x, moving.y),
-    }
+    snap_target(moving, others, threshold).0
 }
 
 /// Height of a shaded window: just its title bar.
@@ -334,6 +426,12 @@ const SLOW_FRAME: Duration = Duration::from_secs(2);
 /// waits no longer than this, and then paints the window with the software
 /// canvas.
 const CANVAS_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How far a window is dragged near another one before it snaps to it, in
+/// physical pixels.
+///
+/// The original snaps the windows when they are dragged against each other.
+const SNAP_THRESHOLD: i32 = 10;
 
 /// How long the GPU path may paint nothing before the software canvas takes
 /// over.
@@ -1052,6 +1150,17 @@ struct WindowState {
     /// The first frame of a window is worth a line of the log: it says the
     /// window reached the screen.
     painted: bool,
+    /// Where the window is, in physical pixels.
+    ///
+    /// The application keeps the places itself: a platform that does not
+    /// report where a window is (Wayland) would leave the snapping and the
+    /// groups without a place to work with.
+    place: (i32, i32),
+    /// The group of windows this one moves with.
+    ///
+    /// The original keeps the windows that were snapped together together:
+    /// dragging one of them moves the others.
+    group: usize,
 }
 
 // The switches are unrelated: the window level, the zoom and the easy move.
@@ -1104,6 +1213,11 @@ struct Host {
     /// The software canvas takes over when the GPU has had this long and
     /// has painted nothing.
     gpu_grace: Instant,
+    /// The number of groups of windows that have been formed.
+    ///
+    /// The windows that were snapped together share a group and move with
+    /// each other, the way they do in the original.
+    groups: usize,
 }
 
 impl Host {
@@ -1133,7 +1247,14 @@ impl Host {
             backend: Backend::Software,
             current_skin_path: None,
             gpu_grace: Instant::now(),
+            groups: 0,
         }
+    }
+
+    /// The number of a new group of windows.
+    fn next_group(&mut self) -> usize {
+        self.groups += 1;
+        self.groups
     }
 
     /// The user's zoom, from the configuration or the `--scale` flag.
@@ -1572,6 +1693,10 @@ impl Host {
         // pixels the window actually needs; without it a HiDPI display
         // shows every window at a fraction of its intended size.
         self.display_scale = display_scale_for(windows[0].2.scale_factor());
+        // The place of every window, in physical pixels: the application
+        // keeps them itself, so that the snapping and the groups work on a
+        // platform that does not report where a window is.
+        let mut places = Vec::with_capacity(windows.len());
         for (kind, rect, window) in &windows {
             let physical = self.display_scale;
             let _ = window.request_inner_size(winit::dpi::PhysicalSize::new(
@@ -1586,6 +1711,7 @@ impl Host {
                 rect.y * i32::try_from(physical).unwrap_or(1),
             ));
             window.set_outer_position(winit::dpi::PhysicalPosition::new(x, y));
+            places.push((x, y));
         }
 
         let display_handle = OwnedDisplayHandle(
@@ -1599,7 +1725,7 @@ impl Host {
             .map_err(|err| UiError::Host(format!("cannot create softbuffer context: {err}")))?;
 
         let mut states = Vec::new();
-        for (kind, _rect, window) in windows {
+        for ((kind, _rect, window), place) in windows.into_iter().zip(places) {
             let window_handle = OwnedWindowHandle(
                 window
                     .window_handle()
@@ -1631,6 +1757,8 @@ impl Host {
                 gpu: None,
                 shaded: false,
                 painted: false,
+                place,
+                group: self.next_group(),
             });
         }
 
@@ -2655,7 +2783,7 @@ impl Host {
         };
         let layout = docked_layout(origin, self.layout_scale(), main_height);
 
-        for state in &self.windows {
+        for state in &mut self.windows {
             let rect = match state.kind {
                 WindowKind::Main => layout.main,
                 WindowKind::Equalizer => layout.eq,
@@ -2670,12 +2798,11 @@ impl Host {
                     u32::try_from(rect.height.max(1)).unwrap_or(1)
                         * u32::try_from(display).unwrap_or(1),
                 ));
+            let place = (rect.x * display, rect.y * display);
+            state.place = place;
             state
                 .window
-                .set_outer_position(winit::dpi::PhysicalPosition::new(
-                    rect.x * display,
-                    rect.y * display,
-                ));
+                .set_outer_position(winit::dpi::PhysicalPosition::new(place.0, place.1));
         }
     }
 
@@ -2884,12 +3011,21 @@ impl Host {
         else {
             return;
         };
+        // The window is where the application put it: the event answers a
+        // move the application made itself, and following it would move the
+        // window again, for ever.
+        let place = self.windows[index].place;
+        if !moved_by_the_user(place, (position.x, position.y)) {
+            return;
+        }
+
         // The place of the window is remembered, so the window comes back
         // where it was the next time the application starts.
         let kind = self.windows[index].kind;
         self.options
             .window_positions
             .set(kind, position.x, position.y);
+
         let size = self.windows[index].window.inner_size();
         let moving = Rect::new(
             position.x,
@@ -2898,28 +3034,53 @@ impl Host {
             i32::try_from(size.height).unwrap_or(0),
         );
 
+        // The other windows, as the application knows them.
         let others: Vec<Rect> = self
             .windows
             .iter()
-            .filter(|state| state.window.id() != window_id)
-            .filter_map(|state| {
-                let other_position = state.window.outer_position().ok()?;
-                let other_size = state.window.inner_size();
-                Some(Rect::new(
-                    other_position.x,
-                    other_position.y,
-                    i32::try_from(other_size.width).unwrap_or(0),
-                    i32::try_from(other_size.height).unwrap_or(0),
-                ))
+            .enumerate()
+            .filter(|(other, _)| *other != index)
+            .map(|(_, state)| {
+                let size = state.window.inner_size();
+                Rect::new(
+                    state.place.0,
+                    state.place.1,
+                    i32::try_from(size.width).unwrap_or(0),
+                    i32::try_from(size.height).unwrap_or(0),
+                )
             })
             .collect();
 
-        let (x, y) = snap_position(moving, &others, 10);
-        if (x, y) != (position.x, position.y) {
-            self.windows[index]
+        let ((x, y), neighbour) = snap_target(moving, &others, SNAP_THRESHOLD);
+
+        // The window moved by this much, and the windows of its group move
+        // with it: the original keeps the windows that were snapped
+        // together together.
+        let group = self.windows[index].group;
+        let delta = (
+            x - self.windows[index].place.0,
+            y - self.windows[index].place.1,
+        );
+        let places: Vec<(i32, i32)> = self.windows.iter().map(|state| state.place).collect();
+        let groups: Vec<usize> = self.windows.iter().map(|state| state.group).collect();
+        let targets = group_places(&places, &groups, group, delta);
+        for (state, target) in self.windows.iter_mut().zip(targets) {
+            if target == state.place {
+                continue;
+            }
+            state.place = target;
+            state
                 .window
-                .set_outer_position(winit::dpi::PhysicalPosition::new(x, y));
+                .set_outer_position(winit::dpi::PhysicalPosition::new(target.0, target.1));
         }
+
+        // The window joins the group of the neighbour it snapped to, so that
+        // the next drag moves them together. A window that is dragged away
+        // from the others gets a group of its own and leaves theirs.
+        self.windows[index].group = match neighbour {
+            Some(other) => self.windows[other].group,
+            None => self.next_group(),
+        };
     }
 
     /// Hides or shows the window of `kind`, if it exists.

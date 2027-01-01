@@ -27,6 +27,28 @@
 
 ## Completed work
 
+### 2027-01-01 — the windows snap to one another
+
+- **The magnet.** Dragging a window near another one lines the edges up, the way the
+  original does: the left edge of one against the right edge of the other, the left
+  edges against each other, the right edges against each other, and the same for the
+  top and the bottom. A window snaps in both directions at once, and only to a
+  neighbour it is really dragged against — the two windows have to be side by side,
+  not far apart on the screen. The threshold is ten pixels.
+- **The windows move together.** A window that snapped to a neighbour joins its group,
+  and the next drag takes the whole group along: the windows that were snapped
+  together stay together, the way the original keeps them together. A window that is
+  dragged away from the others gets a group of its own and leaves theirs.
+- **The application ignores its own moves.** The window system answers a move of the
+  application with a move event, and following that event would move the window
+  again, for ever. The events that answer a move of the application are left alone.
+- **The platform limit.** On Wayland the compositor owns the geometry of the windows:
+  `winit` cannot place a window and does not report where a window is, so the magnet
+  has nothing to work with. It acts where the application can place the windows
+  itself — X11, and XWayland with `WINIT_UNIX_BACKEND=x11`. The only way to have the
+  windows behave like this on a native Wayland session is to draw them all in one
+  window, which is a different program.
+
 ### 2027-01-01 — the window backend, the menu tree and the main window
 
 - **The backend order (ADR-0015 amended).** The backends are tried in order: Vulkan

@@ -4,9 +4,9 @@
 
 use wa_ui::{
     MAIN_WINDOW_SIZE, MenuBindingAction, MenuCommand, MenuLevelRect, MenuOpenState, MenuPopupRect,
-    Rect, SHADE_WINDOW_SIZE, WindowKind, binding_for, clamped_index, docked_layout,
-    menu_popup_position, menu_tree_bounds, popup_target, shade_height, snap_position,
-    submenu_offset, submenu_opens_left,
+    Rect, SHADE_WINDOW_SIZE, WindowKind, binding_for, clamped_index, docked_layout, group_places,
+    menu_popup_position, menu_tree_bounds, moved_by_the_user, popup_target, shade_height,
+    snap_position, snap_target, submenu_offset, submenu_opens_left,
 };
 
 #[test]
@@ -296,13 +296,40 @@ fn snapping_pulls_windows_within_the_threshold() {
 }
 
 #[test]
-fn snapping_prefers_the_closest_edge() {
-    // Two candidate edges are within the threshold: the left edge is 6 px away, the
-    // top edge is 3 px away. The top edge is closer, so only `y` moves.
+fn snapping_moves_both_axes() {
+    // The window stands beside the first one and above the second: the
+    // original lines the edges of the windows up in both directions.
+    let moving = Rect::new(106, 13, 50, 50);
+    let others = [Rect::new(0, 0, 100, 50), Rect::new(100, 60, 100, 50)];
+
+    // The left edge snaps to the right edge of the first window, and the
+    // bottom edge to the top edge of the second one.
+    assert_eq!(snap_position(moving, &others, 10), (100, 10));
+}
+
+#[test]
+fn snapping_leaves_a_window_that_is_dragged_against_nothing() {
+    // The window is far from the other one: it must not jump across the
+    // screen to line up with it.
     let moving = Rect::new(106, 103, 50, 50);
     let others = [Rect::new(0, 0, 100, 50), Rect::new(0, 0, 50, 100)];
 
-    assert_eq!(snap_position(moving, &others, 10), (106, 100));
+    assert_eq!(snap_position(moving, &others, 10), (106, 103));
+}
+
+#[test]
+fn snapping_names_the_window_it_snapped_to() {
+    let moving = Rect::new(106, 0, 50, 50);
+    let others = [Rect::new(0, 0, 100, 50), Rect::new(300, 0, 100, 50)];
+
+    let (place, neighbour) = snap_target(moving, &others, 10);
+    assert_eq!(place, (100, 0));
+    assert_eq!(neighbour, Some(0));
+
+    // A window that is not near another one snaps to nothing.
+    let (place, neighbour) = snap_target(Rect::new(200, 0, 50, 50), &others, 10);
+    assert_eq!(place, (200, 0));
+    assert_eq!(neighbour, None);
 }
 
 #[test]
@@ -312,6 +339,32 @@ fn snapping_with_no_threshold_leaves_the_window_alone() {
         snap_position(moving, &[Rect::new(0, 0, 100, 50)], 0),
         (106, 0)
     );
+}
+
+#[test]
+fn the_windows_of_the_group_move_with_the_dragged_one() {
+    let places = [(0, 0), (100, 0), (200, 0)];
+    let groups = [1, 1, 2];
+
+    let moved = group_places(&places, &groups, 1, (10, 20));
+    assert_eq!(moved, [(10, 20), (110, 20), (200, 0)]);
+
+    // A window of its own group moves alone.
+    let moved = group_places(&places, &groups, 2, (10, 20));
+    assert_eq!(moved, [(0, 0), (100, 0), (210, 20)]);
+}
+
+#[test]
+fn the_move_of_the_application_itself_is_left_alone() {
+    // The window system answers the move of the application with a move
+    // event. Following it would move the window again, for ever.
+    assert!(!moved_by_the_user((100, 100), (100, 100)));
+    assert!(!moved_by_the_user((100, 100), (101, 100)));
+    assert!(!moved_by_the_user((100, 100), (100, 99)));
+
+    // A move of the user is followed.
+    assert!(moved_by_the_user((100, 100), (106, 100)));
+    assert!(moved_by_the_user((100, 100), (100, 106)));
 }
 
 #[test]
