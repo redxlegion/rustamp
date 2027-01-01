@@ -83,6 +83,25 @@ The GPU messages are `tracing` events now, so they carry a level, a timestamp an
 and they follow `--log-level` and `RUSTAMP_LOG`. `wa-ui` depends on `tracing` for them; the
 dependency is noted in the conventions.
 
+### 2027-01-01 — The menu button and the windows that never appear
+
+Two defects the diagnostics made visible on the user's Linux machine:
+
+- **The menu button closed the menu instead of opening it.** The helper that answers the
+  question takes "the menu is open" and answers "should it open", and the call site passed
+  the opposite. The button therefore did nothing when the menu was closed, in every backend.
+  The state is a type of its own now (`MenuOpenState`), so a press on the button cannot ask
+  the wrong question about the menu again.
+- **A GPU that never paints left no window at all.** The frame outcome now says whether the
+  frame reached the screen: a frame the driver had no image for is a skipped frame, not a
+  painted one. The watchdog counts painted frames only, so it tells the truth, and the
+  software canvas takes over when the GPU has had three seconds and has painted nothing. A
+  window that is never painted is a window that is not there.
+
+The user's machine runs Mesa's Intel *software* Vulkan (`libvulkan_intel_hasvk.so`), not the
+NVIDIA driver: `nvidia-offload` covers the OpenGL path, and the Vulkan path needs the NVIDIA
+ICD in `VK_ICD_FILENAMES`.
+
 ### 2026-12-20 — M0: discovery and architecture
 
 - Surveyed the upstream repository read-only: 150 buildable projects + 41 solution folders, 6,704 source files (~1.56 M lines) outside `Src/external_dependencies` (1.5 GB vendored), no tests, no CI.

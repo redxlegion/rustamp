@@ -243,7 +243,11 @@ impl GpuCanvas {
 
     /// Presents the recorded batch: uploads dirty textures, encodes the
     /// quads into the vertex buffer, draws, and submits.
-    pub fn render(&mut self) -> Result<(), UiError> {
+    ///
+    /// The result says whether the frame reached the screen: `false` means
+    /// the driver had no image ready, so the window was not painted, but
+    /// the GPU is still usable.
+    pub fn render(&mut self) -> Result<bool, UiError> {
         let Some(surface_texture) = self.acquire_surface_texture()? else {
             // The window is hidden or the driver had no image ready: the
             // frame is skipped, but the GPU is not given up on.
@@ -254,7 +258,7 @@ impl GpuCanvas {
                     "the driver had no image ready; the window is not painted"
                 );
             }
-            return Ok(());
+            return Ok(false);
         };
         tracing::debug!("the GPU frame is acquired");
 
@@ -270,7 +274,7 @@ impl GpuCanvas {
             self.rebuild_bind_group();
         }
         let Some(bind_group) = self.bind_group.clone() else {
-            return Ok(());
+            return Ok(false);
         };
 
         // Atlas growth during recording re-packed every entry; refresh the
@@ -318,7 +322,7 @@ impl GpuCanvas {
         // Dropping the surface texture presents the frame.
         drop(surface_texture);
         tracing::debug!("the GPU frame is presented");
-        Ok(())
+        Ok(true)
     }
 
     /// The texture to draw this frame into.

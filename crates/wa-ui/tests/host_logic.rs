@@ -3,10 +3,10 @@
 //! No window is created; these tests exercise the geometry decisions the host makes.
 
 use wa_ui::{
-    MAIN_WINDOW_SIZE, MenuBindingAction, MenuCommand, MenuLevelRect, MenuPopupRect, Rect,
-    SHADE_WINDOW_SIZE, WindowKind, binding_for, clamped_index, docked_layout, menu_popup_position,
-    menu_should_open, menu_tree_bounds, popup_target, shade_height, snap_position, submenu_offset,
-    submenu_opens_left,
+    MAIN_WINDOW_SIZE, MenuBindingAction, MenuCommand, MenuLevelRect, MenuOpenState, MenuPopupRect,
+    Rect, SHADE_WINDOW_SIZE, WindowKind, binding_for, clamped_index, docked_layout,
+    menu_popup_position, menu_tree_bounds, popup_target, shade_height, snap_position,
+    submenu_offset, submenu_opens_left,
 };
 
 #[test]
@@ -129,8 +129,10 @@ fn the_deepest_popup_under_the_point_wins() {
 
 #[test]
 fn the_menu_button_toggles_the_menu() {
-    assert!(menu_should_open(false));
-    assert!(!menu_should_open(true));
+    // The menu is closed: the button opens it.
+    assert!(MenuOpenState::Closed.opens_on_press());
+    // The menu is open: the button closes it.
+    assert!(!MenuOpenState::Open.opens_on_press());
 }
 
 #[test]

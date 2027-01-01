@@ -335,6 +335,14 @@ const SLOW_FRAME: Duration = Duration::from_secs(2);
 /// canvas.
 const CANVAS_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// How long the GPU path may paint nothing before the software canvas takes
+/// over.
+///
+/// A window that is never painted is a window that is not there. The GPU
+/// gets a few seconds to present a frame; after that the software canvas
+/// paints the window, whatever the driver says.
+const GPU_GRACE: Duration = Duration::from_secs(3);
+
 /// The submenu that waits to open under the pointer.
 #[derive(Debug, Clone, Copy)]
 struct PendingSubmenu {
@@ -530,6 +538,17 @@ pub fn menu_tree_bounds(levels: impl IntoIterator<Item = MenuLevelRect>) -> Menu
     }
 }
 
+/// What the GPU path did with a frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GpuFrame {
+    /// The frame reached the screen.
+    Painted,
+    /// The driver had no image ready, so the window was not painted.
+    Skipped,
+    /// The GPU path cannot be used.
+    Failed,
+}
+
 /// A physical position as whole pixels.
 ///
 /// The pointer's position is a physical offset with a fraction, and the
@@ -539,10 +558,26 @@ fn physical_pixel(value: f64) -> i32 {
     value.round() as i32
 }
 
-/// Whether clicking the menu button should open the menu.
-#[must_use]
-pub fn menu_should_open(is_open: bool) -> bool {
-    !is_open
+/// Whether the menu is open.
+///
+/// The state is a type of its own, so a press on the menu button cannot
+/// ask the wrong question about it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MenuOpenState {
+    /// The menu shows its tree.
+    Open,
+    /// There is no menu.
+    Closed,
+}
+
+impl MenuOpenState {
+    /// Whether a press on the menu button opens the menu.
+    ///
+    /// The button closes an open menu and opens a closed one.
+    #[must_use]
+    pub fn opens_on_press(self) -> bool {
+        self == Self::Closed
+    }
 }
 
 /// The menu binding a key combination performs, if any.
@@ -763,6 +798,7 @@ pub fn run(app: UiApp, options: HostOptions) -> Result<(), UiError> {
     host.backend = choose_backend(choice, context.is_some());
     if context.is_some() {
         host.gpu_context = context;
+        host.gpu_grace = Instant::now();
     }
     if choice == BackendChoice::Gpu && host.gpu_context.is_none() {
         tracing::warn!("the GPU was asked for, but no device is available");
@@ -973,6 +1009,11 @@ struct Host {
     gpu_context: Option<GpuContext>,
     backend: Backend,
     current_skin_path: Option<PathBuf>,
+    /// When the GPU path started.
+    ///
+    /// The software canvas takes over when the GPU has had this long and
+    /// has painted nothing.
+    gpu_grace: Instant,
 }
 
 impl Host {
@@ -1001,6 +1042,7 @@ impl Host {
             gpu_context: None,
             backend: Backend::Software,
             current_skin_path: None,
+            gpu_grace: Instant::now(),
         }
     }
 
@@ -1056,6 +1098,15 @@ impl Host {
         self.menu
             .as_ref()
             .is_some_and(|popup| popup.window.id() == window_id)
+    }
+
+    /// Whether the menu is open.
+    fn menu_state(&self) -> MenuOpenState {
+        if self.menu.is_some() {
+            MenuOpenState::Open
+        } else {
+            MenuOpenState::Closed
+        }
     }
 
     /// Handles a press on a window's title bar.
@@ -1244,12 +1295,14 @@ impl Host {
             .with_active(true);
 
         let Ok(window) = event_loop.create_window(attributes) else {
+            tracing::warn!("the menu popup window could not be created");
             return;
         };
         window.focus_window();
         let Some(surface) = self.popup_surface(&window) else {
             // A popup without a surface cannot be drawn, and an empty window
             // on the screen is worse than no menu at all.
+            tracing::warn!("the menu popup has no surface");
             window.set_visible(false);
             return;
         };
@@ -1268,6 +1321,7 @@ impl Host {
             pointer: None,
         };
         popup.refresh_geometry(scale);
+        tracing::debug!(window = ?popup.window.id(), "the menu popup is created");
         self.menu = Some(popup);
         // The popup may take the focus from the window that opened the menu,
         // so the wait for that starts over.
@@ -1514,8 +1568,30 @@ impl Host {
         let skin = self.app.active_skin();
         if self.backend == Backend::Gpu {
             let started = Instant::now();
-            let drawn = self.draw_window_gpu(window_id, kind, scale, width, height);
+            let frame = self.draw_window_gpu(window_id, kind, scale, width, height);
             let elapsed = started.elapsed();
+            match frame {
+                GpuFrame::Painted => {
+                    self.note_frame(index);
+                    return;
+                }
+                GpuFrame::Skipped => {
+                    // The driver had no image. A window that is not painted
+                    // is a window that is not there, so the software canvas
+                    // takes over once the GPU has had its chance.
+                    if !self.windows[index].painted && self.gpu_grace.elapsed() > GPU_GRACE {
+                        tracing::warn!(
+                            window = kind.title(),
+                            "the GPU painted nothing; falling back to software"
+                        );
+                        self.backend = Backend::Software;
+                    }
+                }
+                GpuFrame::Failed => {
+                    self.backend = Backend::Software;
+                    tracing::warn!("GPU rendering failed; falling back to software");
+                }
+            }
             if elapsed > SLOW_FRAME {
                 // A frame that takes this long means the presentation path
                 // is in trouble: the software canvas takes over.
@@ -1525,14 +1601,7 @@ impl Host {
                     "the GPU frame was slow; falling back to software"
                 );
                 self.backend = Backend::Software;
-            } else if drawn {
-                self.note_frame(index);
-                return;
             }
-        }
-        if self.backend == Backend::Gpu {
-            self.backend = Backend::Software;
-            tracing::warn!("GPU rendering failed; falling back to software");
         }
 
         let mut canvas = SoftwareCanvas::new(width.get(), height.get());
@@ -1651,34 +1720,34 @@ impl Host {
         scale: u32,
         width: NonZeroU32,
         height: NonZeroU32,
-    ) -> bool {
+    ) -> GpuFrame {
         if self.gpu_context.is_none() {
-            return false;
+            return GpuFrame::Failed;
         }
         let Some(index) = self
             .windows
             .iter()
             .position(|state| state.window.id() == window_id)
         else {
-            return false;
+            return GpuFrame::Failed;
         };
         if self.windows[index].gpu.is_none() {
             match self.create_gpu_canvas(index, (width.get(), height.get())) {
                 Ok(canvas) => self.windows[index].gpu = Some(canvas),
                 Err(err) => {
                     tracing::warn!("cannot create the GPU canvas: {err}");
-                    return false;
+                    return GpuFrame::Failed;
                 }
             }
         }
         let shaded = self.windows[index].shaded;
         let Some(canvas) = self.windows[index].gpu.as_mut() else {
-            return false;
+            return GpuFrame::Failed;
         };
         // A resize reconfigures the surface; an unchanged size does nothing.
         if let Err(err) = canvas.resize((width.get(), height.get())) {
-            eprintln!("rustamp: cannot resize the GPU canvas: {err}");
-            return false;
+            tracing::warn!("cannot resize the GPU canvas: {err}");
+            return GpuFrame::Failed;
         }
         let model = self.app.model();
         let skin = self.app.active_skin();
@@ -1702,7 +1771,14 @@ impl Host {
             }
         }
         // A skipped frame is not a failure: the GPU is still usable.
-        canvas.render().is_ok()
+        match canvas.render() {
+            Ok(true) => GpuFrame::Painted,
+            Ok(false) => GpuFrame::Skipped,
+            Err(err) => {
+                tracing::warn!("the GPU frame failed: {err}");
+                GpuFrame::Failed
+            }
+        }
     }
 
     /// Requests the next skin in the configured skins directory.
@@ -2019,7 +2095,7 @@ impl Host {
     ) -> bool {
         match target {
             HitTarget::MenuButton => {
-                if menu_should_open(self.menu.is_none()) {
+                if self.menu_state().opens_on_press() {
                     self.open_menu(event_loop, window_id);
                 } else {
                     self.close_menu();
@@ -2369,11 +2445,19 @@ impl Host {
         };
         let size = popup.window.inner_size();
         let Some(width) = NonZeroU32::new(size.width) else {
+            tracing::debug!("the menu popup has no size yet");
             return;
         };
         let Some(height) = NonZeroU32::new(size.height) else {
+            tracing::debug!("the menu popup has no size yet");
             return;
         };
+        tracing::debug!(
+            width = width.get(),
+            height = height.get(),
+            levels = popup.levels.len(),
+            "the menu popup is drawn"
+        );
 
         // Every level is drawn at its own place in the tree.
         let levels: Vec<DrawnLevel> = popup
