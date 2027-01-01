@@ -53,6 +53,36 @@
   The on-screen behaviour is verified on the user's Linux machine (NVIDIA, Wayland); the
   headless core is covered by tests.
 
+### 2027-01-01 — Presentation diagnostics
+
+The windows still did not appear on the user's NVIDIA/Wayland machine after the surface fix,
+and the application produced no output of its own to say where it stopped. The host now
+says what it is doing:
+
+- **The backend and the adapters are reported.** The host logs the backend it chose, every
+  adapter the driver names, and whether that adapter can present to the window. The
+  adapters are no longer requested with `compatible_surface`: that asks the driver about
+  every adapter in one go, and a driver that cannot present can block in that call. Each
+  adapter is asked on its own, an adapter that cannot present is skipped, and a machine
+  whose adapters cannot present stays on the software canvas.
+- **The driver is given a limit.** The GPU context and the canvas of a window are built on
+  worker threads, and the main thread waits ten seconds for them. The driver builds the
+  surface, the swapchain and the pipeline while the canvas comes up, and it can block in
+  any of them. A frame that takes more than two seconds is treated the same way: the
+  software canvas takes over and the window is painted.
+- **A watchdog watches the event loop.** It reports a stalled application ("the event loop
+  has not run for N ms") and a window that is never painted ("the event loop runs, but no
+  frame was drawn for N ms"). The first tells the two apart: the first is a blocked
+  application, the second a window that does not paint.
+- **`--backend` chooses the backend.** `auto` (the default) uses the GPU when the machine
+  has one, `gpu` asks for the GPU and falls back to the software canvas, and `software`
+  never touches the GPU at all — which is the quickest way to tell a broken presentation
+  path from a broken application.
+
+The GPU messages are `tracing` events now, so they carry a level, a timestamp and a target,
+and they follow `--log-level` and `RUSTAMP_LOG`. `wa-ui` depends on `tracing` for them; the
+dependency is noted in the conventions.
+
 ### 2026-12-20 — M0: discovery and architecture
 
 - Surveyed the upstream repository read-only: 150 buildable projects + 41 solution folders, 6,704 source files (~1.56 M lines) outside `Src/external_dependencies` (1.5 GB vendored), no tests, no CI.

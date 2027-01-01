@@ -46,7 +46,7 @@ impl GpuContext {
     /// decides for the rest of the process.
     pub fn try_acquire(display: OwnedDisplayHandle) -> Option<Self> {
         static CONTEXT: OnceLock<Option<GpuContext>> = OnceLock::new();
-        CONTEXT.get_or_init(|| acquire(display)).clone()
+        CONTEXT.get_or_init(|| acquire_within(display)).clone()
     }
 
     /// The hardware that presents `surface`, acquired once and shared.
@@ -81,6 +81,45 @@ impl GpuContext {
     }
 }
 
+/// How long the driver may take to name an adapter.
+///
+/// The driver is asked for an adapter while the instance is created, and it
+/// can block in that call. The main thread waits no longer than this, and
+/// then does without a GPU.
+const ACQUIRE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Creates the context, giving the driver a limit.
+///
+/// The instance is created on a worker thread, and the main thread waits no
+/// longer than [`ACQUIRE_TIMEOUT`]. A driver that blocks while it is asked
+/// for an adapter must not keep the windows from appearing.
+fn acquire_within(display: OwnedDisplayHandle) -> Option<GpuContext> {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let started = std::thread::Builder::new()
+        .name("rustamp-gpu-init".to_owned())
+        .spawn(move || {
+            let _ = sender.send(acquire(display));
+        });
+    if started.is_err() {
+        tracing::warn!("cannot start the GPU thread");
+        return None;
+    }
+    match receiver.recv_timeout(ACQUIRE_TIMEOUT) {
+        Ok(context) => context,
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+            tracing::warn!(
+                "the GPU did not answer within {} s",
+                ACQUIRE_TIMEOUT.as_secs()
+            );
+            None
+        }
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+            tracing::warn!("the GPU thread ended");
+            None
+        }
+    }
+}
+
 /// Creates the instance and checks that the machine has a GPU at all.
 ///
 /// Which adapter the windows use is decided later, for the surface of the
@@ -89,6 +128,8 @@ impl GpuContext {
 fn acquire(display: OwnedDisplayHandle) -> Option<GpuContext> {
     let instance = wgpu::Instance::new(instance_descriptor(Box::new(display)));
     pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).ok()?;
+        pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+            .ok()?;
     Some(GpuContext {
         instance: Arc::new(instance),
         hardware: Arc::new(Mutex::new(None)),
@@ -99,6 +140,12 @@ fn acquire(display: OwnedDisplayHandle) -> Option<GpuContext> {
 /// Requests the adapter that can present to `surface` and makes a device
 /// from it.
 ///
+/// The adapters are enumerated on their own and each one is asked about the
+/// surface separately. A request that names the surface asks the driver
+/// about every adapter in one go, and a driver that cannot present to the
+/// window can block in that call: the application then waits for a frame
+/// that never comes, and no window appears.
+///
 /// A GPU error that no window can see must not take the process down: the
 /// windows fall back to the software canvas instead.
 fn acquire_hardware(
@@ -106,15 +153,40 @@ fn acquire_hardware(
     surface: &wgpu::Surface<'_>,
     failed: &Arc<AtomicBool>,
 ) -> Result<GpuHardware, UiError> {
-    let options = wgpu::RequestAdapterOptions {
-        compatible_surface: Some(surface),
-        // A discrete GPU presents better than an integrated one, and the
-        // surface is what tells the two apart.
-        power_preference: wgpu::PowerPreference::HighPerformance,
-        ..Default::default()
+    let adapters = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::all()));
+    let mut chosen: Option<(wgpu::Adapter, u8)> = None;
+    for adapter in adapters {
+        let info = adapter.get_info();
+        // The capabilities are empty when the adapter cannot present to the
+        // surface: the driver said no, or said nothing at all.
+        let capabilities = surface.get_capabilities(&adapter);
+        let presentable = !capabilities.formats.is_empty();
+        tracing::info!(
+            adapter = %info.name,
+            backend = ?info.backend,
+            device_type = ?info.device_type,
+            driver = %info.driver,
+            presentable,
+            "GPU adapter"
+        );
+        if !presentable {
+            continue;
+        }
+        // A discrete GPU presents better than an integrated one.
+        let rank = match info.device_type {
+            wgpu::DeviceType::DiscreteGpu => 0,
+            wgpu::DeviceType::IntegratedGpu => 1,
+            _ => 2,
+        };
+        if chosen.as_ref().is_none_or(|(_, best)| rank < *best) {
+            chosen = Some((adapter, rank));
+        }
+    }
+    let Some((adapter, _)) = chosen else {
+        return Err(UiError::Host(
+            "no GPU adapter can present to this window".to_owned(),
+        ));
     };
-    let adapter = pollster::block_on(instance.request_adapter(&options))
-        .map_err(|error| UiError::Host(format!("cannot request a GPU adapter: {error}")))?;
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: None,
         required_features: wgpu::Features::empty(),
@@ -128,7 +200,7 @@ fn acquire_hardware(
     let failed = Arc::clone(failed);
     device.on_uncaptured_error(Arc::new(move |error: wgpu::Error| {
         failed.store(true, Ordering::Relaxed);
-        eprintln!("rustamp: GPU error: {error}");
+        tracing::error!("GPU error: {error}");
     }));
     Ok(GpuHardware {
         adapter,

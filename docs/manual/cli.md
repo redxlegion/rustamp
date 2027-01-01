@@ -2,8 +2,8 @@
 
 `rustamp` is a desktop audio player. Run it with no arguments and it opens
 the desktop interface; every subcommand below is a headless alternative that
-does one job and exits. The global options `--log-level`, `--log-json` and
-`--config` may appear before or after the subcommand.
+does one job and exits. The global options `--log-level`, `--log-json`,
+`--backend` and `--config` may appear before or after the subcommand.
 
 ```bash
 rustamp --help            # list the commands
@@ -157,6 +157,7 @@ declare. `plugins.output` and `plugins.settings` hold header ids instead.
 |---|---|
 | `--log-level <LEVEL>` | `trace`, `debug`, `info`, `warn` or `error`. Takes precedence over `RUSTAMP_LOG` and the configured level. |
 | `--log-json` | Emit logs as JSON lines instead of human-readable text. |
+| `--backend <BACKEND>` | `auto` uses the GPU when the machine has one, `gpu` asks for the GPU and falls back to the software canvas when it cannot be used, and `software` never touches the GPU. |
 | `--config <PATH>` | Use a specific configuration file instead of the platform default. |
 
 Environment: `RUSTAMP_LOG` sets the log level when `--log-level` is not

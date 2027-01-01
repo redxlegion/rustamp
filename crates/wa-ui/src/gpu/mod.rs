@@ -24,12 +24,32 @@ pub enum Backend {
     Software,
 }
 
-/// Chooses the backend: GPU when a device is available, software otherwise.
+/// Which backend the user asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BackendChoice {
+    /// The GPU when a device is available, the software canvas otherwise.
+    #[default]
+    Auto,
+    /// The GPU. The windows fall back to the software canvas when the GPU
+    /// cannot be used.
+    Gpu,
+    /// The software canvas. The GPU is not touched at all.
+    Software,
+}
+
+/// Chooses the backend: the one the user asked for, within what the machine
+/// offers.
 #[must_use]
-pub fn choose_backend(gpu_available: bool) -> Backend {
-    if gpu_available {
-        Backend::Gpu
-    } else {
-        Backend::Software
+pub fn choose_backend(choice: BackendChoice, gpu_available: bool) -> Backend {
+    match choice {
+        BackendChoice::Auto => {
+            if gpu_available {
+                Backend::Gpu
+            } else {
+                Backend::Software
+            }
+        }
+        BackendChoice::Gpu => Backend::Gpu,
+        BackendChoice::Software => Backend::Software,
     }
 }

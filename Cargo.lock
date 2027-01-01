@@ -4421,6 +4421,7 @@ dependencies = [
  "softbuffer",
  "thiserror 2.0.21",
  "toml",
+ "tracing",
  "wa-audio",
  "wa-codec",
  "wa-core",

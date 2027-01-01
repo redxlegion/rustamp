@@ -115,6 +115,12 @@ pub struct GpuCanvas {
     mask_dirty: bool,
     /// The vertex buffer, reused while the vertices fit into it.
     vertex_buffer: Option<wgpu::Buffer>,
+    /// The number of frames the driver had no image for.
+    ///
+    /// A window that is never painted because the driver has no image ready
+    /// looks like a window that is not there, so the count is worth a line
+    /// of the log.
+    skipped: u32,
 }
 
 impl std::fmt::Debug for GpuCanvas {
@@ -153,9 +159,19 @@ impl GpuCanvas {
             .map_err(|error| UiError::Host(format!("cannot create GPU surface: {error}")))?;
         let hardware = context.hardware(&surface)?;
         let capabilities = surface.get_capabilities(&hardware.adapter);
+        tracing::info!(
+            formats = capabilities.formats.len(),
+            "the GPU surface is ready"
+        );
         let config = surface_configuration(&capabilities, size)
             .ok_or_else(|| UiError::Host("the GPU cannot present to this window".to_owned()))?;
+        tracing::info!(
+            width = config.width,
+            height = config.height,
+            "configuring the GPU surface"
+        );
         configure_surface(&hardware.device, &surface, &config)?;
+        tracing::info!("the GPU surface is configured");
 
         let module = hardware
             .device
@@ -203,6 +219,7 @@ impl GpuCanvas {
             bind_group: None,
             mask_dirty: true,
             vertex_buffer: None,
+            skipped: 0,
         })
     }
 
@@ -219,6 +236,7 @@ impl GpuCanvas {
         }
         self.config.width = size.0.max(1);
         self.config.height = size.1.max(1);
+        tracing::info!(width = size.0, height = size.1, "resizing the GPU surface");
         configure_surface(&self.device, &self.surface, &self.config)?;
         self.size = size;
         // The mask is generated at the canvas size, so it has to be
@@ -233,8 +251,16 @@ impl GpuCanvas {
         let Some(surface_texture) = self.acquire_surface_texture()? else {
             // The window is hidden or the driver had no image ready: the
             // frame is skipped, but the GPU is not given up on.
+            self.skipped = self.skipped.saturating_add(1);
+            if self.skipped == 1 || self.skipped % 120 == 0 {
+                tracing::info!(
+                    skipped = self.skipped,
+                    "the driver had no image ready; the window is not painted"
+                );
+            }
             return Ok(());
         };
+        tracing::debug!("the GPU frame is acquired");
 
         let mut views_changed = false;
         if self.atlas.take_dirty() {
@@ -292,8 +318,10 @@ impl GpuCanvas {
             pass.draw(0..vertex_count, 0..1);
         }
         self.queue.submit([encoder.finish()]);
+        tracing::debug!("the GPU frame is submitted");
         // Dropping the surface texture presents the frame.
         drop(surface_texture);
+        tracing::debug!("the GPU frame is presented");
         Ok(())
     }
 

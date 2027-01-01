@@ -9,6 +9,7 @@
 pub mod active;
 pub mod app;
 pub mod canvas;
+pub mod diagnostics;
 pub mod error;
 pub mod font;
 pub mod gpu;
@@ -31,7 +32,7 @@ pub use active::ActiveSkin;
 pub use app::{SkinLoadEvent, UiApp, UiSettings};
 pub use canvas::{Canvas, Color, Rect, Shape, Sprite};
 pub use error::UiError;
-pub use gpu::{Backend, GpuCanvas, GpuContext, GpuHardware, choose_backend};
+pub use gpu::{Backend, BackendChoice, GpuCanvas, GpuContext, GpuHardware, choose_backend};
 pub use host::reduced_motion;
 pub use host::{
     HostOptions, MenuLevelRect, MenuPopupRect, MenuTreeBounds, SkinSource, WindowLayout,

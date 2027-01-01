@@ -25,12 +25,25 @@ rasteriser.
    `GpuCanvas` path is verified manually.
 
    The adapter is chosen for the surface that presents, not at startup: the
-   adapter is requested with `compatible_surface`, so wgpu offers only the
-   adapters that can present to that surface, and the device is created from
-   that same adapter — a surface is validated against the adapter of its
-   device, so the two have to be one and the same. A hybrid machine (an
-   integrated GPU that cannot present, a discrete GPU that can) therefore
-   lands on the adapter that works.
+   adapters are enumerated on their own and each one is asked about the
+   surface on its own, and the device is created from the adapter that can
+   present to it — a surface is validated against the adapter of its device,
+   so the two have to be one and the same. A hybrid machine (an integrated
+   GPU that cannot present, a discrete GPU that can) therefore lands on the
+   adapter that works. The adapters are not requested with
+   `compatible_surface`: that asks the driver about every adapter in one go,
+   and a driver that cannot present to the window can block in that call.
+   The host then waits for a frame that never comes, and no window appears.
+   An adapter that cannot present is skipped, and an adapter that cannot
+   present at all leaves the windows on the software canvas.
+
+   The GPU canvas of a window is built on a worker thread, and the main
+   thread waits ten seconds for it. The driver builds the surface, the
+   swapchain and the pipeline when the canvas is created, and it can block
+   in any of them; a canvas that does not arrive in time is given up on and
+   the window is painted with the software canvas. A frame that takes more
+   than two seconds is treated the same way. The user can also ask for a
+   backend: `--backend software` never touches the GPU at all.
 
    A GPU failure never aborts the process. `Surface::configure` runs inside a
    validation error scope and the device carries an uncaptured-error handler,

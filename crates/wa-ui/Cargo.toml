@@ -24,6 +24,7 @@ winit = { workspace = true }
 softbuffer = { workspace = true }
 wgpu = { workspace = true }
 pollster = { workspace = true }
+tracing = { workspace = true }
 rfd = "0.17.2"
 
 [target.'cfg(target_os = "macos")'.dependencies]

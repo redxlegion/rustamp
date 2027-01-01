@@ -1,7 +1,8 @@
 //! Command implementations.
 
 use crate::cli::{
-    Cli, Command, ConfigAction, LibraryAction, PlaylistAction, PluginsAction, TagAction,
+    BackendChoice, Cli, Command, ConfigAction, LibraryAction, PlaylistAction, PluginsAction,
+    TagAction,
 };
 use crate::logging;
 use anyhow::{Context, bail};
@@ -26,6 +27,7 @@ use wa_playlist::Playlist;
 use wa_plugin_host::{
     Category, PluginDecoderOpener, PluginDspStage, PluginHost, PluginOutputSink, PluginVis,
 };
+use wa_ui::gpu::BackendChoice as UiBackend;
 use wa_ui::{
     HostOptions, PlaylistRow, UiAction, UiApp, UiModel, UiSettings, host, render_snapshot,
 };
@@ -56,7 +58,7 @@ pub fn run(cli: &Cli) -> anyhow::Result<()> {
     }
 
     match &cli.command {
-        None => ui(&[], false, None, None, None, config)?,
+        None => ui(&[], false, None, None, None, cli.backend, config)?,
         Some(Command::Version) => print_version(),
         Some(Command::Config { action }) => match action {
             ConfigAction::Path => println!("{}", config_path.display()),
@@ -157,6 +159,7 @@ pub fn run(cli: &Cli) -> anyhow::Result<()> {
             *scale,
             snapshot.as_deref(),
             skin.as_deref(),
+            cli.backend,
             config,
         )?,
     }
@@ -496,8 +499,10 @@ fn ui(
     scale: Option<u32>,
     snapshot: Option<&Path>,
     skin: Option<&Path>,
+    backend: Option<BackendChoice>,
     config: &wa_config::Config,
 ) -> anyhow::Result<()> {
+    let backend = backend.unwrap_or_default();
     let scale = scale.unwrap_or(config.ui.scale).max(1);
 
     let locale = config.ui.locale.clone().unwrap_or_else(|| "en".to_owned());
@@ -582,6 +587,11 @@ fn ui(
         app,
         HostOptions {
             scale,
+            backend: match backend {
+                BackendChoice::Auto => UiBackend::Auto,
+                BackendChoice::Gpu => UiBackend::Gpu,
+                BackendChoice::Software => UiBackend::Software,
+            },
             always_on_top,
             skin: host_skin,
             skins_dir,

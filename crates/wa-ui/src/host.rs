@@ -95,7 +95,7 @@ use crate::active::ActiveSkin;
 use crate::app::{SkinLoadEvent, UiApp};
 use crate::canvas::Rect;
 use crate::error::UiError;
-use crate::gpu::{Backend, GpuCanvas, GpuContext, choose_backend};
+use crate::gpu::{Backend, BackendChoice, GpuCanvas, GpuContext, choose_backend};
 use crate::menu::{
     BINDINGS, HostCommand, MenuBinding, MenuBindingAction, MenuContext, MenuItem, MenuKey,
     MenuLayout, MenuMetrics, MenuOutcome, draw_menu, hit_test_menu, layout_menu, menu_outcome,
@@ -319,6 +319,21 @@ const FOCUS_GRACE_TURNS: u8 = 5;
 /// The pointer must rest on the entry before its submenu opens, so that a
 /// pointer sweeping over the menu opens nothing.
 const SUBMENU_HOVER_DELAY: Duration = Duration::from_millis(25);
+
+/// How long a GPU frame may take before the software canvas takes over.
+///
+/// A frame that takes seconds means the presentation path is in trouble:
+/// the driver is either blocked or has no image ready. The software canvas
+/// is slower, but it paints.
+const SLOW_FRAME: Duration = Duration::from_secs(2);
+
+/// How long the GPU canvas may take to come up.
+///
+/// The driver builds the surface, the swapchain and the pipeline when the
+/// canvas is created, and it can block in any of them. The main thread
+/// waits no longer than this, and then paints the window with the software
+/// canvas.
+const CANVAS_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The submenu that waits to open under the pointer.
 #[derive(Debug, Clone, Copy)]
@@ -677,6 +692,8 @@ pub enum SkinSource {
 pub struct HostOptions {
     /// Integer scale factor applied to every window.
     pub scale: u32,
+    /// Which canvas backend the windows use.
+    pub backend: BackendChoice,
     /// Whether the windows stay above other applications.
     pub always_on_top: bool,
     /// The skin to load at startup, if any.
@@ -689,6 +706,7 @@ impl Default for HostOptions {
     fn default() -> Self {
         Self {
             scale: 1,
+            backend: BackendChoice::default(),
             always_on_top: false,
             skin: None,
             skins_dir: None,
@@ -727,13 +745,29 @@ pub fn skins_in_dir(dir: &std::path::Path) -> Vec<PathBuf> {
 /// Returns an error when the event loop or any window cannot be created, or when
 /// rendering a surface fails fatally.
 pub fn run(app: UiApp, options: HostOptions) -> Result<(), UiError> {
+    // The watchdog says whether the application is stuck or idle, which is
+    // the difference between a frozen window and a window that is not
+    // painted.
+    crate::diagnostics::start_watchdog();
     let event_loop = EventLoop::new().map_err(|err| UiError::Host(err.to_string()))?;
     let initial_skin = options.skin.clone();
+    let choice = options.backend;
     let mut host = Host::new(app, options);
-    if let Some(context) = GpuContext::try_acquire(event_loop.owned_display_handle()) {
-        host.backend = choose_backend(true);
-        host.gpu_context = Some(context);
+    // The software backend does not touch the GPU at all: no driver is
+    // asked anything, so nothing can block in one.
+    let context = if choice == BackendChoice::Software {
+        None
+    } else {
+        GpuContext::try_acquire(event_loop.owned_display_handle())
+    };
+    host.backend = choose_backend(choice, context.is_some());
+    if context.is_some() {
+        host.gpu_context = context;
     }
+    if choice == BackendChoice::Gpu && host.gpu_context.is_none() {
+        tracing::warn!("the GPU was asked for, but no device is available");
+    }
+    tracing::info!(backend = ?host.backend, "the window backend");
     if let Some(SkinSource::Path(path)) = &initial_skin {
         match wa_skin::load_file(path) {
             Ok(skin) => {
@@ -887,6 +921,11 @@ struct WindowState {
     /// pipeline per frame, which is what wedged the presentation path.
     gpu: Option<GpuCanvas>,
     shaded: bool,
+    /// Whether the window has painted a frame.
+    ///
+    /// The first frame of a window is worth a line of the log: it says the
+    /// window reached the screen.
+    painted: bool,
 }
 
 // The switches are unrelated: the window level, the zoom and the easy move.
@@ -1431,12 +1470,19 @@ impl Host {
                     .map_err(|err| UiError::Host(format!("cannot resize surface: {err}")))?;
             }
 
+            tracing::info!(
+                window = kind.title(),
+                width = size.width,
+                height = size.height,
+                "the window is created"
+            );
             states.push(WindowState {
                 kind,
                 window,
                 surface,
                 gpu: None,
                 shaded: false,
+                painted: false,
             });
         }
 
@@ -1466,14 +1512,27 @@ impl Host {
         };
 
         let skin = self.app.active_skin();
-        if self.backend == Backend::Gpu
-            && self.draw_window_gpu(window_id, kind, scale, width, height)
-        {
-            return;
+        if self.backend == Backend::Gpu {
+            let started = Instant::now();
+            let drawn = self.draw_window_gpu(window_id, kind, scale, width, height);
+            let elapsed = started.elapsed();
+            if elapsed > SLOW_FRAME {
+                // A frame that takes this long means the presentation path
+                // is in trouble: the software canvas takes over.
+                tracing::warn!(
+                    window = kind.title(),
+                    ms = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX),
+                    "the GPU frame was slow; falling back to software"
+                );
+                self.backend = Backend::Software;
+            } else if drawn {
+                self.note_frame(index);
+                return;
+            }
         }
         if self.backend == Backend::Gpu {
             self.backend = Backend::Software;
-            eprintln!("rustamp: GPU rendering failed; falling back to software");
+            tracing::warn!("GPU rendering failed; falling back to software");
         }
 
         let mut canvas = SoftwareCanvas::new(width.get(), height.get());
@@ -1523,8 +1582,10 @@ impl Host {
         }
 
         let _ = buffer.present();
+        self.note_frame(index);
     }
 
+    fn create_gpu_canvas(&mut self, index: usize, size: (u32, u32)) -> Result<GpuCanvas, UiError> {
     /// Renders `window_id` through a [`GpuCanvas`] for this frame. Returns
     /// `false` when the GPU path cannot be used, so the caller falls back
     /// to the software canvas.
@@ -1541,9 +1602,9 @@ impl Host {
         width: NonZeroU32,
         height: NonZeroU32,
     ) -> bool {
-        let Some(context) = &self.gpu_context else {
+        if self.gpu_context.is_none() {
             return false;
-        };
+        }
         let Some(index) = self
             .windows
             .iter()
@@ -1552,11 +1613,10 @@ impl Host {
             return false;
         };
         if self.windows[index].gpu.is_none() {
-            let window = Arc::clone(&self.windows[index].window);
-            match GpuCanvas::new(window, context, (width.get(), height.get())) {
+            match self.create_gpu_canvas(index, (width.get(), height.get())) {
                 Ok(canvas) => self.windows[index].gpu = Some(canvas),
                 Err(err) => {
-                    eprintln!("rustamp: cannot create GPU canvas: {err}");
+                    tracing::warn!("cannot create the GPU canvas: {err}");
                     return false;
                 }
             }
@@ -2801,6 +2861,9 @@ impl ApplicationHandler for Host {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        // The watchdog watches this tick: it says the application is
+        // working, whatever the windows do.
+        crate::diagnostics::tick();
         let now = Instant::now();
         let dt = self
             .last_tick

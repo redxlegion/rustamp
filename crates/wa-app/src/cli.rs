@@ -21,6 +21,14 @@ pub struct Cli {
     #[arg(long, global = true)]
     pub log_json: bool,
 
+    /// Which canvas backend the windows use.
+    ///
+    /// `auto` uses the GPU when the machine has one, `gpu` asks for the
+    /// GPU and falls back to the software canvas when it cannot be used,
+    /// and `software` never touches the GPU.
+    #[arg(long, global = true, value_name = "BACKEND")]
+    pub backend: Option<BackendChoice>,
+
     /// Use a specific configuration file instead of the platform default.
     #[arg(long, global = true, value_name = "PATH")]
     pub config: Option<PathBuf>,
@@ -28,6 +36,18 @@ pub struct Cli {
     /// The command to run. Omit it to open the desktop interface.
     #[command(subcommand)]
     pub command: Option<Command>,
+}
+
+/// Which canvas backend the windows use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, clap::ValueEnum)]
+pub enum BackendChoice {
+    /// The GPU when the machine has one, the software canvas otherwise.
+    #[default]
+    Auto,
+    /// The GPU, falling back to the software canvas when it cannot be used.
+    Gpu,
+    /// The software canvas. The GPU is not touched at all.
+    Software,
 }
 
 /// Top-level commands.
@@ -294,7 +314,7 @@ pub enum PlaylistAction {
 
 #[cfg(test)]
 mod tests {
-    use super::{Cli, Command, ConfigAction, LibraryAction, PlaylistAction};
+    use super::{BackendChoice, Cli, Command, ConfigAction, LibraryAction, PlaylistAction};
     use clap::{CommandFactory, Parser};
 
     #[test]
@@ -308,6 +328,17 @@ mod tests {
             Cli::try_parse_from(["rustamp", "--log-level", "debug", "doctor"]).expect("parse");
         assert_eq!(cli.log_level.as_deref(), Some("debug"));
         assert!(matches!(cli.command, Some(Command::Doctor)));
+    }
+
+    #[test]
+    fn the_backend_can_be_chosen() {
+        let cli = Cli::try_parse_from(["rustamp", "--backend", "software"]).expect("parse");
+        assert_eq!(cli.backend, Some(BackendChoice::Software));
+        let cli = Cli::try_parse_from(["rustamp", "ui", "--backend", "gpu"]).expect("parse");
+        assert_eq!(cli.backend, Some(BackendChoice::Gpu));
+        // Without the flag the backend is the machine's choice.
+        let cli = Cli::try_parse_from(["rustamp"]).expect("parse");
+        assert_eq!(cli.backend, None);
     }
 
     #[test]

@@ -117,8 +117,17 @@ declared behind `[target.'cfg(target_os = "macos")'.dependencies]` with the
 `NSAccessibility` module of the crate — so the Windows and Linux builds do not
 carry it and the macOS build pulls no other AppKit bindings. Its licence is
 `Zlib OR Apache-2.0 OR MIT`, all of which the allow list of `deny.toml` already
-covers, and the binding itself needs no `unsafe` in this crate. The setting is
-read once at startup, so changing it needs a restart.
+covers, and the binding itself needs no `unsafe` in this crate. The setting
+is read once at startup, so changing it needs a restart.
+
+`tracing` is a direct dependency of `wa-ui` as well as of `wa-app`: the host
+reports what the window backend does — which adapter was chosen, whether it
+can present to the window, whether a frame reached the screen — and a
+watchdog thread reports a stalled application. The diagnostics belong to the
+crate that owns the windows, and `tracing` is already on the approved list,
+so nothing new is pulled in. The messages are not localised: they are
+diagnostics for the developer, like the GPU errors the host printed on
+standard error before.
 
 The fuzz targets live in `fuzz/`, a separate workspace that the root manifest
 excludes. The crate takes path dependencies on the workspace crates and needs
