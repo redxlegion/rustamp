@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use winit::event_loop::OwnedDisplayHandle;
+use winit::window::Window;
 
 use crate::error::UiError;
 
@@ -79,6 +80,9 @@ impl GpuContext {
     pub fn failed(&self) -> bool {
         self.failed.load(Ordering::Relaxed)
     }
+            .create_surface(wgpu::SurfaceTarget::from_window_without_display(
+                Arc::clone(window),
+            ))
 }
 
 /// How long the driver may take to name an adapter.

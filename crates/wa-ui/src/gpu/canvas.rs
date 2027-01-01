@@ -138,10 +138,12 @@ impl GpuCanvas {
     /// Creates a GPU canvas for `window` at `size`, borrowing GPU resources
     /// from `context`.
     ///
-    /// The surface is created here, once. Every later frame presents
-    /// through it, and [`GpuCanvas::resize`] reconfigures it.
+    /// The surface is created by the caller, on the main thread, and is
+    /// used here. Every later frame presents through it, and
+    /// [`GpuCanvas::resize`] reconfigures it.
     pub fn new(
         window: Arc<Window>,
+        surface: wgpu::Surface<'static>,
         context: &GpuContext,
         size: (u32, u32),
     ) -> Result<Self, UiError> {
@@ -151,12 +153,6 @@ impl GpuCanvas {
         // The surface keeps the handle it was made from alive, so the
         // window outlives the surface; the canvas keeps a handle of its
         // own as well.
-        let surface = context
-            .instance
-            .create_surface(wgpu::SurfaceTarget::from_window_without_display(
-                Arc::clone(&window),
-            ))
-            .map_err(|error| UiError::Host(format!("cannot create GPU surface: {error}")))?;
         let hardware = context.hardware(&surface)?;
         let capabilities = surface.get_capabilities(&hardware.adapter);
         tracing::info!(

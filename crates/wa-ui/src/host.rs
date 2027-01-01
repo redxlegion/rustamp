@@ -1611,11 +1611,14 @@ impl Host {
             return Err(UiError::Host("there is no GPU context".to_owned()));
         };
         let window = Arc::clone(&self.windows[index].window);
+        // The surface is created here, on the main thread: some platforms
+        // only hand out the window handle there.
+        let surface = context.surface(&window)?;
         let (sender, receiver) = std::sync::mpsc::channel();
         let started = std::thread::Builder::new()
             .name("rustamp-gpu-init".to_owned())
             .spawn(move || {
-                let _ = sender.send(GpuCanvas::new(window, &context, size));
+                let _ = sender.send(GpuCanvas::new(window, surface, &context, size));
             });
         if started.is_err() {
             return Err(UiError::Host("cannot start the GPU thread".to_owned()));
