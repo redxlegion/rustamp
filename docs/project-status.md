@@ -7,7 +7,7 @@
 | Project | `rustamp` — clean-room Rust reimplementation of the Winamp desktop player |
 | Upstream reference | `alexfreud/winamp` `community` @ `0954e03b3acbc11b6c90298598db6b6469568d72` (read-only) |
 | Rewrite root | `/Users/redlegion/Documents/rustrewrite/winamp-rs` (separate git repository) |
-| Last update | 2026-12-27 |
+| Last update | 2027-01-01 |
 | Current milestone | **M8 — Production readiness** ✅ complete (release CI not yet run on a remote; see Known limitations) |
 
 ## Milestone status
@@ -26,6 +26,32 @@
 | M8 — Production readiness | ✅ complete | fmt / clippy `-D warnings` / **594 tests**, `cargo deny --locked check` green locally, manual checks recorded below |
 
 ## Completed work
+
+### 2027-01-01 — GPU presentation and menu tree
+
+- **One surface per window (ADR-0015 amended).** The host built a new `wgpu::Surface` for
+  every window on every frame, so a Vulkan surface, a swapchain, a shader module, a render
+  pipeline, a sampler, an atlas texture and a mask texture were created per frame. On an
+  NVIDIA/Wayland machine that churn wedged the presentation path: the application froze with
+  no windows. Each window now owns one surface, created with its first GPU frame; a resize
+  reconfigures it, the atlas and the mask are uploaded only when their content changed, and
+  the vertex buffer is grown in place. The surface owns the window handle (`Arc<Window>`), so
+  the window outlives it without a self-reference.
+- **One window for the whole menu tree.** The host opened one popup window per menu level.
+  Wayland cannot place a window, so the compositor put every level in the same place and the
+  submenus covered the main menu. The menu is now a single popup window that holds every
+  open level: the root at the menu button and each submenu beside the entry that opened it,
+  with the window resized and moved as the tree grows. A submenu that does not fit on the
+  screen opens to the left of its parent.
+- **Verification (macOS 27.3.0, rustc/cargo 1.101.0):**
+  ```
+  cargo fmt --all -- --check                              → clean
+  cargo clippy --workspace --all-targets --locked -- -D warnings → clean
+  cargo test --workspace --locked                         → all passed
+  cargo build --workspace --locked                        → clean
+  ```
+  The on-screen behaviour is verified on the user's Linux machine (NVIDIA, Wayland); the
+  headless core is covered by tests.
 
 ### 2026-12-20 — M0: discovery and architecture
 

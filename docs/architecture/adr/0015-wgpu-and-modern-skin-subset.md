@@ -44,6 +44,17 @@ rasteriser.
    canvas. The usage flags are checked by a test that runs the real write
    against wgpu's noop backend, which validates exactly as a real adapter
    does, so CI catches the mistake without a GPU.
+
+   Each window has exactly one `wgpu::Surface`. It is created with the
+   window's first GPU frame and kept for the rest of the window's life; a
+   resize reconfigures that surface instead of building a new one. The
+   surface owns the window handle (an `Arc<Window>` handed to
+   `SurfaceTarget::from_window_without_display`), so the window outlives the
+   surface without a self-reference. A surface per frame means a new Vulkan
+   surface, swapchain, shader module, render pipeline, sampler and atlas
+   texture per frame, and that churn wedges the presentation path on some
+   drivers. The atlas and the shape mask are uploaded only when their
+   content changed, and the vertex buffer is grown in place.
 2. **Modern skins are a static subset (backdrop model).** `skin.xml` +
    the first window XML: the first `<Background>` and static `<Image>`
    elements are decoded (BMP/PNG); `<Script>`/`.m` elements set

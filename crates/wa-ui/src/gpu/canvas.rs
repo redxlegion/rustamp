@@ -5,6 +5,15 @@
 //! expands the batch into a vertex buffer, uploads the atlas (and any
 //! shape mask) when dirty, and presents one frame through the surface.
 //! Draw calls never touch the GPU; only `render` does.
+//!
+//! The canvas owns everything it needs for as long as the window lives.
+//! The surface is created once, when the canvas is created, and a resize
+//! reconfigures that same surface instead of making a new one. The atlas
+//! texture, the shape-mask texture and the vertex buffer are reused
+//! between frames and are only rewritten when their contents actually
+//! changed. Rebuilding them per frame makes the driver churn through
+//! swapchains, pipelines and buffers, which is what wedged the
+//! presentation path on the NVIDIA Wayland driver.
 
 use std::borrow::Cow;
 use std::sync::Arc;
@@ -68,9 +77,21 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
 /// Bytes per vertex: position, uv, colour, textured flag, screen position.
 const VERTEX_STRIDE: u32 = 44;
 
+/// The smallest vertex buffer the canvas allocates. A frame without any
+/// quad still needs a buffer to bind, and a zero-sized buffer is a
+/// validation error.
+const MIN_VERTEX_BUFFER_SIZE: u64 = 256;
+
 /// A wgpu-backed canvas for one window.
-pub struct GpuCanvas<'window> {
-    surface: wgpu::Surface<'window>,
+///
+/// The canvas keeps the window alive for as long as it presents to it,
+/// and it presents through a single surface for its whole life.
+pub struct GpuCanvas {
+    /// The window the surface presents to. Held so that the window
+    /// outlives the surface.
+    window: Arc<Window>,
+    /// The surface of the window. Created once, reconfigured on resize.
+    surface: wgpu::Surface<'static>,
     device: Arc<wgpu::Device>,
     queue: Arc<wgpu::Queue>,
     config: wgpu::SurfaceConfiguration,
@@ -82,38 +103,53 @@ pub struct GpuCanvas<'window> {
     clear_color: Color,
     shape: Shape,
     size: (u32, u32),
+    /// The atlas texture, reused while the atlas keeps its size.
     atlas_texture: Option<wgpu::Texture>,
     atlas_view: Option<wgpu::TextureView>,
+    atlas_texture_size: (u32, u32),
+    /// The shape-mask texture, reused while the mask keeps its size.
+    mask_texture: Option<wgpu::Texture>,
     mask_view: Option<wgpu::TextureView>,
+    mask_texture_size: (u32, u32),
     bind_group: Option<wgpu::BindGroup>,
-    atlas_dirty: bool,
     mask_dirty: bool,
+    /// The vertex buffer, reused while the vertices fit into it.
+    vertex_buffer: Option<wgpu::Buffer>,
 }
 
-impl std::fmt::Debug for GpuCanvas<'_> {
+impl std::fmt::Debug for GpuCanvas {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("GpuCanvas")
+            .field("window", &self.window.id())
             .field("size", &self.size)
             .field("quads", &self.batch.quads().len())
             .field("atlas", &self.atlas.size())
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
-impl<'window> GpuCanvas<'window> {
+impl GpuCanvas {
     /// Creates a GPU canvas for `window` at `size`, borrowing GPU resources
     /// from `context`.
+    ///
+    /// The surface is created here, once. Every later frame presents
+    /// through it, and [`GpuCanvas::resize`] reconfigures it.
     pub fn new(
-        window: &'window Window,
+        window: Arc<Window>,
         context: &GpuContext,
         size: (u32, u32),
     ) -> Result<Self, UiError> {
         if context.failed() {
             return Err(UiError::Host("the GPU has failed".to_owned()));
         }
+        // The surface keeps the handle it was made from alive, so the
+        // window outlives the surface; the canvas keeps a handle of its
+        // own as well.
         let surface = context
             .instance
-            .create_surface(wgpu::SurfaceTarget::from_window_without_display(window))
+            .create_surface(wgpu::SurfaceTarget::from_window_without_display(
+                Arc::clone(&window),
+            ))
             .map_err(|error| UiError::Host(format!("cannot create GPU surface: {error}")))?;
         let hardware = context.hardware(&surface)?;
         let capabilities = surface.get_capabilities(&hardware.adapter);
@@ -145,6 +181,7 @@ impl<'window> GpuCanvas<'window> {
         });
 
         Ok(Self {
+            window,
             surface,
             device: Arc::clone(&hardware.device),
             queue: Arc::clone(&hardware.queue),
@@ -159,50 +196,58 @@ impl<'window> GpuCanvas<'window> {
             size,
             atlas_texture: None,
             atlas_view: None,
+            atlas_texture_size: (0, 0),
+            mask_texture: None,
             mask_view: None,
+            mask_texture_size: (0, 0),
             bind_group: None,
-            atlas_dirty: true,
             mask_dirty: true,
+            vertex_buffer: None,
         })
     }
 
+    /// Prepares the canvas for a surface of `size`; reconfigures the
+    /// existing surface when the size changed. Never creates a new
+    /// surface.
+    ///
+    /// A resize that does not change the size does nothing at all: this
+    /// runs for every frame, and a needless reconfigure makes the driver
+    /// rebuild the swapchain.
+    pub fn resize(&mut self, size: (u32, u32)) -> Result<(), UiError> {
+        if size == self.size {
+            return Ok(());
+        }
+        self.config.width = size.0.max(1);
+        self.config.height = size.1.max(1);
+        configure_surface(&self.device, &self.surface, &self.config)?;
+        self.size = size;
+        // The mask is generated at the canvas size, so it has to be
+        // rebuilt.
+        self.mask_dirty = true;
+        Ok(())
+    }
+
     /// Presents the recorded batch: uploads dirty textures, encodes the
-    /// quads into a vertex buffer, draws, and submits.
+    /// quads into the vertex buffer, draws, and submits.
     pub fn render(&mut self) -> Result<(), UiError> {
-        let current = self.surface.get_current_texture();
-        let surface_texture = match current {
-            wgpu::CurrentSurfaceTexture::Success(texture)
-            | wgpu::CurrentSurfaceTexture::Suboptimal(texture) => texture,
-            wgpu::CurrentSurfaceTexture::Timeout => {
-                return Err(UiError::Host("GPU surface timed out".to_owned()));
-            }
-            wgpu::CurrentSurfaceTexture::Occluded => {
-                return Err(UiError::Host("GPU surface occluded".to_owned()));
-            }
-            wgpu::CurrentSurfaceTexture::Lost => {
-                return Err(UiError::Host("GPU surface lost".to_owned()));
-            }
-            wgpu::CurrentSurfaceTexture::Validation => {
-                return Err(UiError::Host("GPU surface validation failed".to_owned()));
-            }
-            wgpu::CurrentSurfaceTexture::Outdated => {
-                // Reconfigure with the current size, then report the failure
-                // so the host falls back to the software backend.
-                let mut config = self.config.clone();
-                config.width = self.size.0.max(1);
-                config.height = self.size.1.max(1);
-                configure_surface(&self.device, &self.surface, &config)?;
-                return Err(UiError::Host("GPU surface outdated".to_owned()));
-            }
+        let Some(surface_texture) = self.acquire_surface_texture()? else {
+            // The window is hidden or the driver had no image ready: the
+            // frame is skipped, but the GPU is not given up on.
+            return Ok(());
         };
 
-        if self.atlas_dirty {
-            self.upload_atlas();
+        let mut views_changed = false;
+        if self.atlas.take_dirty() {
+            views_changed |= self.upload_atlas();
         }
         if self.mask_dirty {
-            self.upload_mask();
+            self.mask_dirty = false;
+            views_changed |= self.upload_mask();
         }
-        let Some(bind_group) = self.bind_group.as_ref() else {
+        if views_changed {
+            self.rebuild_bind_group();
+        }
+        let Some(bind_group) = self.bind_group.clone() else {
             return Ok(());
         };
 
@@ -210,7 +255,7 @@ impl<'window> GpuCanvas<'window> {
         // recorded UVs before expanding into vertices.
         self.batch.resolve_uvs(&self.atlas);
         let vertices = build_vertices(self.batch.quads(), self.size, self.atlas.size());
-        let vertex_buffer = upload_vertices(&self.device, &self.queue, &vertices);
+        let vertex_buffer = self.upload_vertices(&vertices);
 
         let view = surface_texture
             .texture
@@ -241,7 +286,7 @@ impl<'window> GpuCanvas<'window> {
                 multiview_mask: None,
             });
             pass.set_pipeline(&self.pipeline);
-            pass.set_bind_group(0, bind_group, &[]);
+            pass.set_bind_group(0, &bind_group, &[]);
             pass.set_vertex_buffer(0, vertex_buffer.slice(..));
             let vertex_count = u32::try_from(vertices.len() / VERTEX_STRIDE as usize).unwrap_or(0);
             pass.draw(0..vertex_count, 0..1);
@@ -252,20 +297,90 @@ impl<'window> GpuCanvas<'window> {
         Ok(())
     }
 
-    /// Recreates the atlas texture from the current atlas contents.
-    fn upload_atlas(&mut self) {
+    /// The texture to draw this frame into.
+    ///
+    /// `None` means the frame is skipped: the window is hidden or the
+    /// driver had no image ready. Neither is a reason to give up on the
+    /// GPU, so neither is an error.
+    fn acquire_surface_texture(&mut self) -> Result<Option<wgpu::SurfaceTexture>, UiError> {
+        match self.surface.get_current_texture() {
+            wgpu::CurrentSurfaceTexture::Success(texture)
+            | wgpu::CurrentSurfaceTexture::Suboptimal(texture) => Ok(Some(texture)),
+            wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
+                Ok(None)
+            }
+            wgpu::CurrentSurfaceTexture::Lost => Err(UiError::Host("GPU surface lost".to_owned())),
+            wgpu::CurrentSurfaceTexture::Validation => {
+                Err(UiError::Host("GPU surface validation failed".to_owned()))
+            }
+            wgpu::CurrentSurfaceTexture::Outdated => {
+                // The surface was resized behind our back: reconfigure it
+                // and take the texture once more.
+                self.reconfigure()?;
+                match self.surface.get_current_texture() {
+                    wgpu::CurrentSurfaceTexture::Success(texture)
+                    | wgpu::CurrentSurfaceTexture::Suboptimal(texture) => Ok(Some(texture)),
+                    wgpu::CurrentSurfaceTexture::Timeout
+                    | wgpu::CurrentSurfaceTexture::Occluded => Ok(None),
+                    wgpu::CurrentSurfaceTexture::Lost => {
+                        Err(UiError::Host("GPU surface lost".to_owned()))
+                    }
+                    wgpu::CurrentSurfaceTexture::Validation => {
+                        Err(UiError::Host("GPU surface validation failed".to_owned()))
+                    }
+                    wgpu::CurrentSurfaceTexture::Outdated => {
+                        Err(UiError::Host("GPU surface outdated".to_owned()))
+                    }
+                }
+            }
+        }
+    }
+
+    /// Reconfigures the surface for the current size.
+    fn reconfigure(&mut self) -> Result<(), UiError> {
+        self.config.width = self.size.0.max(1);
+        self.config.height = self.size.1.max(1);
+        configure_surface(&self.device, &self.surface, &self.config)
+    }
+
+    /// Uploads the atlas contents into the atlas texture.
+    ///
+    /// The texture is reused while the atlas keeps its size; only a grown
+    /// atlas needs a new one. Returns whether the texture view changed,
+    /// which is what the bind group is rebuilt for.
+    fn upload_atlas(&mut self) -> bool {
         let (width, height) = self.atlas.size();
-        let mut data = Vec::with_capacity(width as usize * height as usize * 4);
-        for pixel in self.atlas.pixels() {
-            data.extend_from_slice(&[pixel.r, pixel.g, pixel.b, pixel.a]);
+        let data = atlas_bytes(self.atlas.pixels());
+        let queue = Arc::clone(&self.queue);
+        let extent = wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        };
+        let layout = wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(width * 4),
+            rows_per_image: Some(height),
+        };
+        if self.atlas_texture_size == (width, height)
+            && let Some(texture) = self.atlas_texture.as_ref()
+        {
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                &data,
+                layout,
+                extent,
+            );
+            return false;
         }
         let texture = self.device.create_texture(&wgpu::TextureDescriptor {
             label: None,
-            size: wgpu::Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
-            },
+            size: extent,
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
@@ -274,7 +389,7 @@ impl<'window> GpuCanvas<'window> {
             view_formats: &[],
             texture_binding_view_dimension: None,
         });
-        self.queue.write_texture(
+        queue.write_texture(
             wgpu::TexelCopyTextureInfo {
                 texture: &texture,
                 mip_level: 0,
@@ -282,38 +397,54 @@ impl<'window> GpuCanvas<'window> {
                 aspect: wgpu::TextureAspect::All,
             },
             &data,
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(width * 4),
-                rows_per_image: Some(height),
-            },
-            wgpu::Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
-            },
+            layout,
+            extent,
         );
         self.atlas_view = Some(texture.create_view(&wgpu::TextureViewDescriptor::default()));
         self.atlas_texture = Some(texture);
-        self.atlas_dirty = false;
-        self.rebuild_bind_group();
+        self.atlas_texture_size = (width, height);
+        true
     }
 
-    /// Recreates the shape-mask texture from the current shape.
-    fn upload_mask(&mut self) {
+    /// Uploads the shape mask into the mask texture.
+    ///
+    /// The texture is reused while the mask keeps its dimensions; only a
+    /// mask of a different size needs a new one. Returns whether the
+    /// texture view changed.
+    fn upload_mask(&mut self) -> bool {
         let mask = self.shape_mask();
         let (width, height) = (mask.0, mask.1);
-        let mut data = Vec::with_capacity(mask.2.len());
-        for opaque in &mask.2 {
-            data.push(if *opaque { 255 } else { 0 });
+        let data = mask_bytes(&mask.2);
+        let queue = Arc::clone(&self.queue);
+        let extent = wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        };
+        let layout = wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(width),
+            rows_per_image: Some(height),
+        };
+        if self.mask_texture_size == (width, height)
+            && let Some(texture) = self.mask_texture.as_ref()
+        {
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                &data,
+                layout,
+                extent,
+            );
+            return false;
         }
         let texture = self.device.create_texture(&wgpu::TextureDescriptor {
             label: None,
-            size: wgpu::Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
-            },
+            size: extent,
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
@@ -322,7 +453,7 @@ impl<'window> GpuCanvas<'window> {
             view_formats: &[],
             texture_binding_view_dimension: None,
         });
-        self.queue.write_texture(
+        queue.write_texture(
             wgpu::TexelCopyTextureInfo {
                 texture: &texture,
                 mip_level: 0,
@@ -330,20 +461,13 @@ impl<'window> GpuCanvas<'window> {
                 aspect: wgpu::TextureAspect::All,
             },
             &data,
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(width),
-                rows_per_image: Some(height),
-            },
-            wgpu::Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
-            },
+            layout,
+            extent,
         );
         self.mask_view = Some(texture.create_view(&wgpu::TextureViewDescriptor::default()));
-        self.mask_dirty = false;
-        self.rebuild_bind_group();
+        self.mask_texture = Some(texture);
+        self.mask_texture_size = (width, height);
+        true
     }
 
     /// The shape as a `(width, height, opaque flags)` mask. `Rect` shapes
@@ -400,9 +524,24 @@ impl<'window> GpuCanvas<'window> {
             ],
         }));
     }
+
+    /// Writes `vertices` into the vertex buffer, growing the buffer when
+    /// the vertices no longer fit.
+    ///
+    /// The buffer is reused between frames: it is only replaced when the
+    /// vertex data outgrows it.
+    fn upload_vertices(&mut self, vertices: &[u8]) -> wgpu::Buffer {
+        let needed = u64::try_from(vertices.len()).unwrap_or(0);
+        let buffer = vertex_buffer_for(&self.device, self.vertex_buffer.as_ref(), needed);
+        if !vertices.is_empty() {
+            self.queue.write_buffer(&buffer, 0, vertices);
+        }
+        self.vertex_buffer = Some(buffer.clone());
+        buffer
+    }
 }
 
-impl Canvas for GpuCanvas<'_> {
+impl Canvas for GpuCanvas {
     fn size(&self) -> (u32, u32) {
         self.size
     }
@@ -421,13 +560,9 @@ impl Canvas for GpuCanvas<'_> {
     }
 
     fn blit(&mut self, source: &Sprite, dest: Rect) {
-        if self
-            .batch
-            .record_sprite(source, dest, &mut self.atlas)
-            .is_some()
-        {
-            self.atlas_dirty = true;
-        }
+        // The atlas knows whether it changed: a sprite that is already in
+        // the atlas leaves it untouched.
+        self.batch.record_sprite(source, dest, &mut self.atlas);
     }
 
     fn draw_text(&mut self, x: i32, y: i32, text: &str, color: Color, scale: u32) {
@@ -440,6 +575,11 @@ impl Canvas for GpuCanvas<'_> {
     }
 
     fn apply_shape(&mut self, shape: &Shape) {
+        if self.shape == *shape {
+            // The same shape would produce the same mask; rebuilding it
+            // would upload the same bytes again.
+            return;
+        }
         self.shape = shape.clone();
         self.mask_dirty = true;
     }
@@ -563,22 +703,43 @@ fn configure_surface(
     }
 }
 
-/// Creates the vertex buffer the quads are drawn from and writes the
-/// vertices into it.
+/// The atlas pixels as RGBA bytes, row-major.
+fn atlas_bytes(pixels: &[Color]) -> Vec<u8> {
+    let mut data = Vec::with_capacity(pixels.len() * 4);
+    for pixel in pixels {
+        data.extend_from_slice(&[pixel.r, pixel.g, pixel.b, pixel.a]);
+    }
+    data
+}
+
+/// The mask flags as single bytes, row-major.
+fn mask_bytes(flags: &[bool]) -> Vec<u8> {
+    flags
+        .iter()
+        .map(|opaque| if *opaque { 255 } else { 0 })
+        .collect()
+}
+
+/// The buffer to draw `needed` bytes from: the existing one when it
+/// still fits, a bigger one otherwise.
 ///
-/// The queue writes the vertices into the buffer, so the buffer carries
-/// `COPY_DST` as well as `VERTEX`: writing into a buffer that is not a
-/// copy destination is a validation error, and it takes the GPU down for
-/// good.
-fn upload_vertices(device: &wgpu::Device, queue: &wgpu::Queue, vertices: &[u8]) -> wgpu::Buffer {
-    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-        label: None,
-        size: vertices.len() as u64,
-        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-        mapped_at_creation: false,
-    });
-    queue.write_buffer(&buffer, 0, vertices);
-    buffer
+/// The buffer carries `COPY_DST` as well as `VERTEX`: the queue writes the
+/// vertices into it, and writing into a buffer that is not a copy
+/// destination is a validation error that takes the GPU down for good.
+fn vertex_buffer_for(
+    device: &wgpu::Device,
+    existing: Option<&wgpu::Buffer>,
+    needed: u64,
+) -> wgpu::Buffer {
+    match existing {
+        Some(buffer) if buffer.size() >= needed => buffer.clone(),
+        _ => device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: needed.next_power_of_two().max(MIN_VERTEX_BUFFER_SIZE),
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        }),
+    }
 }
 
 /// Expands quads into vertex data: six vertices (two triangles) per quad.
@@ -644,7 +805,7 @@ fn build_vertices(quads: &[Quad], canvas: (u32, u32), atlas: (u32, u32)) -> Vec<
 
 #[cfg(test)]
 mod tests {
-    use super::{VERTEX_STRIDE, surface_configuration, upload_vertices};
+    use super::{MIN_VERTEX_BUFFER_SIZE, VERTEX_STRIDE, surface_configuration, vertex_buffer_for};
     use wgpu::{PresentMode, SurfaceCapabilities, TextureFormat};
 
     /// The queue must be able to write the vertices into the buffer.
@@ -657,13 +818,52 @@ mod tests {
     fn the_queue_can_write_the_vertices() {
         let (device, queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
         let vertices = vec![0u8; VERTEX_STRIDE as usize];
+        let needed = u64::try_from(vertices.len()).unwrap_or(0);
+        let buffer = vertex_buffer_for(&device, None, needed);
         let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
-        upload_vertices(&device, &queue, &vertices);
+        queue.write_buffer(&buffer, 0, &vertices);
         let error = pollster::block_on(scope.pop());
         assert!(
             error.is_none(),
             "writing the vertices must not be a validation error: {error:?}"
         );
+    }
+
+    /// The vertex buffer must be a copy destination, or the queue cannot
+    /// write the vertices into it.
+    #[test]
+    fn the_vertex_buffer_is_a_copy_destination() {
+        let (device, _queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
+        let buffer = vertex_buffer_for(&device, None, u64::from(VERTEX_STRIDE));
+        assert!(buffer.usage().contains(wgpu::BufferUsages::VERTEX));
+        assert!(buffer.usage().contains(wgpu::BufferUsages::COPY_DST));
+    }
+
+    /// The buffer is reused while the vertices fit into it.
+    #[test]
+    fn the_vertex_buffer_is_reused_while_the_vertices_fit() {
+        let (device, _queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
+        let buffer = vertex_buffer_for(&device, None, u64::from(VERTEX_STRIDE));
+        let reused = vertex_buffer_for(&device, Some(&buffer), u64::from(VERTEX_STRIDE));
+        assert_eq!(reused.size(), buffer.size());
+    }
+
+    /// The buffer grows when the vertices no longer fit into it.
+    #[test]
+    fn the_vertex_buffer_grows_when_the_vertices_do_not_fit() {
+        let (device, _queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
+        let buffer = vertex_buffer_for(&device, None, u64::from(VERTEX_STRIDE));
+        let needed = buffer.size() * 4;
+        let grown = vertex_buffer_for(&device, Some(&buffer), needed);
+        assert!(grown.size() >= needed);
+    }
+
+    /// A frame without any quad still needs a buffer to bind.
+    #[test]
+    fn the_vertex_buffer_is_never_empty() {
+        let (device, _queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
+        let buffer = vertex_buffer_for(&device, None, 0);
+        assert!(buffer.size() >= MIN_VERTEX_BUFFER_SIZE);
     }
 
     #[test]

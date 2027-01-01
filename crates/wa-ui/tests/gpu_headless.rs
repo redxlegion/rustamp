@@ -135,6 +135,47 @@ fn choose_backend_matches_availability() {
 }
 
 #[test]
+fn a_new_atlas_has_never_been_uploaded() {
+    let mut atlas = Atlas::new(64, 64);
+    assert!(atlas.take_dirty(), "a new atlas has to be uploaded");
+    assert!(!atlas.take_dirty(), "the flag is cleared when it is taken");
+}
+
+#[test]
+fn a_new_sprite_makes_the_atlas_dirty() {
+    let mut atlas = Atlas::new(64, 64);
+    let sprite = solid(4, 4, Color::rgb(1, 2, 3));
+    atlas.insert(&sprite).expect("the sprite fits");
+    assert!(atlas.take_dirty(), "the new sprite changed the atlas");
+}
+
+#[test]
+fn a_sprite_that_is_already_in_the_atlas_leaves_it_clean() {
+    let mut atlas = Atlas::new(64, 64);
+    let sprite = solid(4, 4, Color::rgb(1, 2, 3));
+    atlas.insert(&sprite).expect("the sprite fits");
+    assert!(atlas.take_dirty(), "the new sprite changed the atlas");
+    atlas.insert(&sprite).expect("the sprite fits");
+    assert!(!atlas.take_dirty(), "the same sprite changed nothing");
+}
+
+#[test]
+fn a_grown_atlas_is_dirty() {
+    let mut atlas = Atlas::new(8, 8);
+    let sprite = solid(4, 4, Color::rgb(1, 2, 3));
+    atlas.insert(&sprite).expect("the sprite fits");
+    assert!(atlas.take_dirty(), "the new sprite changed the atlas");
+    for shade in 0..8u8 {
+        let other = solid(4, 4, Color::rgb(shade, shade, shade));
+        atlas
+            .insert(&other)
+            .expect("the sprite fits after the growth");
+    }
+    assert_ne!(atlas.size(), (8, 8), "the atlas grew");
+    assert!(atlas.take_dirty(), "a growth re-packs every entry");
+}
+
+#[test]
 fn resolve_uvs_repairs_quads_after_atlas_growth() {
     // A tiny atlas forces growth while recording: quads recorded before
     // the growth carry stale UVs until resolve_uvs refreshes them.

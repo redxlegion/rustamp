@@ -75,6 +75,7 @@ impl MenuTree {
 
 use std::collections::HashMap;
 use std::num::NonZeroU32;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use raw_window_handle::{
@@ -420,6 +421,109 @@ pub fn popup_target(popups: &[MenuPopupRect], point: (i32, i32)) -> Option<usize
         .map(|(index, _)| index)
 }
 
+/// The place of one level of a menu tree.
+///
+/// The offset is measured from the menu button, in logical pixels: the root
+/// of the tree starts at the button, and a submenu starts beside the entry
+/// that opened it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MenuLevelRect {
+    /// The level's top-left corner, relative to the menu button.
+    pub offset: (i32, i32),
+    /// The level's width and height.
+    pub size: (i32, i32),
+}
+
+/// The offset of a submenu that opens beside the entry at `entry_y`.
+///
+/// The submenu opens to the right of its parent, with its top at the entry
+/// that opened it. A submenu that would not fit on the screen opens to the
+/// left of the parent instead.
+#[must_use]
+pub fn submenu_offset(
+    parent: &MenuLevelRect,
+    entry_y: i32,
+    child_width: i32,
+    opens_left: bool,
+) -> (i32, i32) {
+    let x = if opens_left {
+        parent.offset.0 - child_width
+    } else {
+        parent.offset.0 + parent.size.0
+    };
+    (x, parent.offset.1 + entry_y)
+}
+
+/// Whether a submenu opens to the left of its parent.
+///
+/// The submenu opens to the right of the parent. It opens to the left when
+/// it would not fit there and it fits on the left.
+///
+/// The parent and the submenu are measured in logical pixels, the screen in
+/// physical ones, and `scale` is the physical pixels per logical pixel.
+#[must_use]
+pub fn submenu_opens_left(
+    parent_left: i32,
+    parent_width: i32,
+    child_width: i32,
+    scale: i32,
+    screen_left: i32,
+    screen_width: i32,
+) -> bool {
+    let right = parent_left + (parent_width + child_width) * scale;
+    let left = parent_left - child_width * scale;
+    right > screen_left + screen_width && left >= screen_left
+}
+
+/// The bounds of a menu tree.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MenuTreeBounds {
+    /// The tree's top-left corner, relative to the menu button.
+    pub origin: (i32, i32),
+    /// The tree's width and height.
+    pub size: (i32, i32),
+}
+
+/// The bounds of the open levels of a menu tree.
+///
+/// The origin is the smallest offset of the levels, and the size reaches
+/// from there to the largest right and bottom edge. A tree without levels
+/// has no bounds.
+#[must_use]
+pub fn menu_tree_bounds(levels: impl IntoIterator<Item = MenuLevelRect>) -> MenuTreeBounds {
+    let mut left = i32::MAX;
+    let mut top = i32::MAX;
+    let mut right = i32::MIN;
+    let mut bottom = i32::MIN;
+    let mut any = false;
+    for level in levels {
+        any = true;
+        left = left.min(level.offset.0);
+        top = top.min(level.offset.1);
+        right = right.max(level.offset.0 + level.size.0);
+        bottom = bottom.max(level.offset.1 + level.size.1);
+    }
+    if !any {
+        return MenuTreeBounds {
+            origin: (0, 0),
+            size: (0, 0),
+        };
+    }
+    MenuTreeBounds {
+        origin: (left, top),
+        size: (right - left, bottom - top),
+    }
+}
+
+/// A physical position as whole pixels.
+///
+/// The pointer's position is a physical offset with a fraction, and the
+/// menus are laid out in whole pixels.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn physical_pixel(value: f64) -> i32 {
+    value.round() as i32
+}
+
 /// Whether clicking the menu button should open the menu.
 #[must_use]
 pub fn menu_should_open(is_open: bool) -> bool {
@@ -655,12 +759,9 @@ pub fn run(app: UiApp, options: HostOptions) -> Result<(), UiError> {
     Ok(())
 }
 
-/// One open menu level.
-struct MenuPopup {
-    /// The popup's window.
-    window: Window,
-    /// The popup's surface.
-    surface: Surface<OwnedDisplayHandle, OwnedWindowHandle>,
+/// One open level of the menu tree.
+#[derive(Clone)]
+struct MenuLevel {
     /// The items of this level.
     items: Vec<MenuItem>,
     /// The item indices from the root to this level.
@@ -671,15 +772,120 @@ struct MenuPopup {
     pending: Option<PendingSubmenu>,
     /// The menu's layout, in logical pixels.
     layout: MenuLayout,
-    /// The popup's rectangle, in physical pixels.
-    rect: MenuPopupRect,
+    /// The level's offset from the menu button, in logical pixels.
+    ///
+    /// The offset is negative when the level opens to the left of its
+    /// parent, which happens when the submenu would not fit on the screen.
+    offset: (i32, i32),
+}
+
+/// One level of the menu tree, ready to be drawn.
+struct DrawnLevel {
+    /// The items of the level.
+    items: Vec<MenuItem>,
+    /// The layout of the level.
+    layout: MenuLayout,
+    /// The highlighted item of the level.
+    hovered: Option<usize>,
+    /// The level's place in the window, in logical pixels.
+    at: (i32, i32),
+}
+
+/// The open menu: one window that shows every level of the tree.
+///
+/// The levels are drawn into one window instead of one window per level.
+/// A platform that cannot place a window would otherwise pile every level
+/// on top of the others, and the menu would be unusable.
+struct MenuPopup {
+    /// The popup's window.
+    window: Window,
+    /// The popup's surface.
+    surface: Surface<OwnedDisplayHandle, OwnedWindowHandle>,
+    /// The open levels, the root first.
+    levels: Vec<MenuLevel>,
+    /// The menu button's place on the screen, in physical pixels.
+    ///
+    /// The root of the tree starts there, so the tree's own origin is
+    /// measured from it.
+    button: (i32, i32),
+    /// The tree's origin, in logical pixels from the menu button.
+    ///
+    /// The window starts there, so the level with this offset sits at the
+    /// window's top-left corner.
+    origin: (i32, i32),
+    /// The tree's size, in logical pixels.
+    size: (i32, i32),
+    /// The rectangle of every level within the window, in physical pixels.
+    rects: Vec<MenuPopupRect>,
+    /// The size the window was last asked for, in physical pixels.
+    requested: (u32, u32),
+    /// The size the window had when it was last looked at.
+    observed: (u32, u32),
+    /// The window's place on the screen, in physical pixels.
+    position: (i32, i32),
+    /// The pointer's last place in the popup, in physical pixels.
+    pointer: Option<(i32, i32)>,
+}
+
+impl MenuPopup {
+    /// Recomputes the tree's geometry after the levels changed.
+    ///
+    /// The levels are drawn into one window, so the window's size and the
+    /// place of every level within it follow the tree.
+    fn refresh_geometry(&mut self, scale: i32) {
+        let bounds = menu_tree_bounds(self.levels.iter().map(|level| MenuLevelRect {
+            offset: level.offset,
+            size: (level.layout.width, level.layout.height),
+        }));
+        self.origin = bounds.origin;
+        self.size = bounds.size;
+        self.rects = self
+            .levels
+            .iter()
+            .map(|level| {
+                let offset = (
+                    level.offset.0 - bounds.origin.0,
+                    level.offset.1 - bounds.origin.1,
+                );
+                MenuPopupRect {
+                    x: offset.0 * scale,
+                    y: offset.1 * scale,
+                    width: level.layout.width * scale,
+                    height: level.layout.height * scale,
+                }
+            })
+            .collect();
+    }
+
+    /// Asks the window for the size the tree needs.
+    ///
+    /// The window has no decorations and the user cannot resize it, but the
+    /// tree grows when a submenu opens. The size hints tell the window
+    /// manager that the window is exactly this big.
+    fn request_size(&mut self, physical: (u32, u32), logical: (u32, u32)) {
+        self.requested = physical;
+        self.window
+            .set_min_inner_size(Some(winit::dpi::LogicalSize::new(logical.0, logical.1)));
+        self.window
+            .set_max_inner_size(Some(winit::dpi::LogicalSize::new(logical.0, logical.1)));
+        let _ = self
+            .window
+            .request_inner_size(winit::dpi::PhysicalSize::new(physical.0, physical.1));
+    }
 }
 
 /// Per-window state owned by the host.
 struct WindowState {
     kind: WindowKind,
-    window: Window,
+    /// The window, shared with the GPU canvas that presents to it.
+    window: Arc<Window>,
     surface: Surface<OwnedDisplayHandle, OwnedWindowHandle>,
+    /// The GPU canvas of this window.
+    ///
+    /// It is created with the first GPU frame and kept for the rest of the
+    /// window's life: a canvas per frame means a surface, a swapchain and a
+    /// pipeline per frame, which is what wedged the presentation path.
+    gpu: Option<GpuCanvas>,
     shaded: bool,
 }
 
@@ -689,8 +895,8 @@ struct WindowState {
 struct Host {
     app: UiApp,
     options: HostOptions,
-    /// The open menu levels, the deepest last.
-    menu: Vec<MenuPopup>,
+    /// The open menu, with all of its levels.
+    menu: Option<MenuPopup>,
     /// Whether the windows stay above the other applications.
     always_on_top: bool,
     /// Whether the windows are drawn at twice the size.
@@ -736,7 +942,7 @@ impl Host {
         Self {
             app,
             options,
-            menu: Vec::new(),
+            menu: None,
             always_on_top,
             double_size: false,
             easy_move: false,
@@ -789,31 +995,28 @@ impl Host {
         }
     }
 
-    /// Closes every open menu level.
+    /// Closes the open menu.
     fn close_menu(&mut self) {
-        for popup in &self.menu {
-            // The pointer's position belongs to the window it was measured in,
-            // and the next popup may reuse the window's id.
-            self.cursor.remove(&popup.window.id());
-        }
-        self.menu.clear();
+        self.menu = None;
         self.focus_outside_menu = 0;
     }
 
-    /// Drops the popup of `window_id` from the stack, if it is one.
+    /// Drops the popup of `window_id`, if it is one.
     ///
-    /// A popup the window manager closed must not stay in the stack, or the
-    /// menu would keep a level whose window is gone.
+    /// A popup the window manager closed must not stay open, or the menu
+    /// would keep a level whose window is gone.
     fn drop_popup(&mut self, window_id: WindowId) {
         self.cursor.remove(&window_id);
-        self.menu.retain(|popup| popup.window.id() != window_id);
+        if self.is_menu_window(window_id) {
+            self.close_menu();
+        }
     }
 
-    /// The index of the menu level the window `window_id` shows, if any.
-    fn menu_level(&self, window_id: WindowId) -> Option<usize> {
+    /// Whether the window `window_id` shows the menu.
+    fn is_menu_window(&self, window_id: WindowId) -> bool {
         self.menu
-            .iter()
-            .position(|popup| popup.window.id() == window_id)
+            .as_ref()
+            .is_some_and(|popup| popup.window.id() == window_id)
     }
 
     /// Handles a press on a window's title bar.
@@ -863,7 +1066,7 @@ impl Host {
         else {
             return;
         };
-        let scale = i32::try_from(self.logical_scale()).unwrap_or(1);
+        let scale = i32::try_from(self.logical_scale()).unwrap_or(1).max(1);
         // The menu opens under the button it belongs to. Wayland does not
         // report where the window is, so the button's place on the screen
         // falls back to the monitor's origin.
@@ -872,80 +1075,138 @@ impl Host {
             .outer_position()
             .ok()
             .map(|position| (position.x, position.y));
-        let position = menu_button_position(
+        let button = menu_button_position(
             origin,
             self.screen_rect().0,
             (tree.x() * scale, tree.y() * scale),
         );
-        self.create_menu_popup(event_loop, items, Vec::new(), position, true);
+        let layout = layout_menu(&items, &MenuMetrics::default());
+        let level = MenuLevel {
+            items,
+            path: Vec::new(),
+            hovered: None,
+            pending: None,
+            layout,
+            // The root of the tree starts at the button.
+            offset: (0, 0),
+        };
+        self.create_menu_popup(event_loop, level, button);
     }
 
     /// Opens the submenu of the item at `index` of the level `level`.
-    fn open_submenu(&mut self, event_loop: &ActiveEventLoop, level: usize, index: usize) {
+    fn open_submenu(&mut self, level: usize, index: usize) {
         // The submenu opens now: nothing waits for it any more.
         self.cancel_pending_submenu(level);
-        let Some(popup) = self.menu.get(level) else {
+        let Some((items, parent, entry_y)) = self.menu.as_ref().and_then(|popup| {
+            let parent = popup.levels.get(level)?;
+            let MenuItem::Submenu { items, .. } = parent.items.get(index)? else {
+                return None;
+            };
+            Some((items.clone(), parent.clone(), parent.layout.items[index].y))
+        }) else {
             return;
         };
-        let Some(MenuItem::Submenu { items, .. }) = popup.items.get(index) else {
-            return;
-        };
-        let items = items.clone();
-        let item_rect = popup.layout.items[index];
-        let parent = popup.rect;
-        let scale = i32::try_from(self.logical_scale()).unwrap_or(1);
-        let position = (parent.x + parent.width, parent.y + item_rect.y * scale);
-        let mut path = popup.path.clone();
+        let layout = layout_menu(&items, &MenuMetrics::default());
+        let mut path = parent.path.clone();
         path.push(index);
+        // The submenu opens beside the entry that opened it.
+        let offset = self.submenu_offset(&parent, entry_y, layout.width);
+        let Some(popup) = self.menu.as_mut() else {
+            return;
+        };
         // A parent has one submenu at a time, so the level that is open is
         // closed before the new one is built.
-        self.menu.truncate(level + 1);
-        self.create_menu_popup(event_loop, items, path, position, false);
+        popup.levels.truncate(level + 1);
+        popup.levels.push(MenuLevel {
+            items,
+            path,
+            hovered: None,
+            pending: None,
+            layout,
+            offset,
+        });
+        // The tree grew, so the window grows with it.
+        self.sync_menu_window();
     }
 
-    /// Creates the window of a menu level.
+    /// The offset of a submenu that opens beside the entry at `entry_y`.
+    ///
+    /// The submenu opens to the right of its parent. It opens to the left
+    /// when it would not fit on the screen there.
+    fn submenu_offset(&self, parent: &MenuLevel, entry_y: i32, child_width: i32) -> (i32, i32) {
+        let scale = i32::try_from(self.logical_scale()).unwrap_or(1).max(1);
+        let (screen_origin, screen) = self.screen_rect();
+        let Some(popup) = self.menu.as_ref() else {
+            return (0, 0);
+        };
+        let parent_left = popup.button.0 + parent.offset.0 * scale;
+        let opens_left = submenu_opens_left(
+            parent_left,
+            parent.layout.width,
+            child_width,
+            scale,
+            screen_origin.0,
+            screen.0,
+        );
+        submenu_offset(
+            &MenuLevelRect {
+                offset: parent.offset,
+                size: (parent.layout.width, parent.layout.height),
+            },
+            entry_y,
+            child_width,
+            opens_left,
+        )
+    }
+
+    /// Creates the window of the menu tree.
+    ///
+    /// Every level of the tree is drawn into this one window. A platform
+    /// that cannot place a window would otherwise pile the levels on top of
+    /// the others, and the menu would be unusable.
     fn create_menu_popup(
         &mut self,
         event_loop: &ActiveEventLoop,
-        items: Vec<MenuItem>,
-        path: Vec<usize>,
-        position: (i32, i32),
-        active: bool,
+        level: MenuLevel,
+        button: (i32, i32),
     ) {
-        let layout = layout_menu(&items, &MenuMetrics::default());
-        let scale = i32::try_from(self.logical_scale()).unwrap_or(1);
-        let size = (layout.width * scale, layout.height * scale);
+        let scale = i32::try_from(self.logical_scale()).unwrap_or(1).max(1);
+        let size = (
+            u32::try_from((level.layout.width * scale).max(1)).unwrap_or(1),
+            u32::try_from((level.layout.height * scale).max(1)).unwrap_or(1),
+        );
         // The popup stays on the monitor the main window is on, so the
         // clamp uses the monitor's own rectangle, not the desktop's.
         let (origin, screen) = self.screen_rect();
-        let (x, y) =
-            menu_popup_position((position.0 - origin.0, position.1 - origin.1), size, screen);
+        let (x, y) = menu_popup_position(
+            (button.0 - origin.0, button.1 - origin.1),
+            (
+                i32::try_from(size.0).unwrap_or(0),
+                i32::try_from(size.1).unwrap_or(0),
+            ),
+            screen,
+        );
         let (x, y) = (x + origin.0, y + origin.1);
 
-        let mut attributes = Window::default_attributes()
+        let attributes = Window::default_attributes()
             .with_title("rustamp")
             .with_decorations(false)
             .with_resizable(false)
-            .with_inner_size(winit::dpi::PhysicalSize::new(
-                u32::try_from(size.0.max(1)).unwrap_or(1),
-                u32::try_from(size.1.max(1)).unwrap_or(1),
-            ))
+            .with_inner_size(winit::dpi::PhysicalSize::new(size.0, size.1))
             .with_position(winit::dpi::PhysicalPosition::new(x, y))
             .with_window_level(if self.always_on_top {
                 WindowLevel::AlwaysOnTop
             } else {
                 WindowLevel::Normal
-            });
-        if active {
-            attributes = attributes.with_active(true);
-        }
+            })
+            // The popup takes the key focus, so the keyboard drives the
+            // menu. Not every window manager gives a new window the focus,
+            // and the menu works without it.
+            .with_active(true);
 
         let Ok(window) = event_loop.create_window(attributes) else {
             return;
         };
-        // The popup takes the key focus, so the keyboard drives the menu.
-        // Not every window manager gives a new window the focus, and the
-        // menu works without it.
         window.focus_window();
         let Some(surface) = self.popup_surface(&window) else {
             // A popup without a surface cannot be drawn, and an empty window
@@ -954,24 +1215,80 @@ impl Host {
             return;
         };
 
-        self.menu.push(MenuPopup {
+        let mut popup = MenuPopup {
             window,
             surface,
-            items,
-            path,
-            hovered: None,
-            pending: None,
-            layout,
-            rect: MenuPopupRect {
-                x,
-                y,
-                width: size.0,
-                height: size.1,
-            },
-        });
+            levels: vec![level],
+            button,
+            origin: (0, 0),
+            size: (0, 0),
+            rects: Vec::new(),
+            requested: size,
+            observed: size,
+            position: (x, y),
+            pointer: None,
+        };
+        popup.refresh_geometry(scale);
+        self.menu = Some(popup);
         // The popup may take the focus from the window that opened the menu,
         // so the wait for that starts over.
         self.focus_outside_menu = 0;
+    }
+
+    /// Puts the popup window where the tree belongs and makes it big enough.
+    ///
+    /// The tree grows to the side when a submenu opens, so the window is
+    /// resized with it. A platform that cannot place a window keeps it
+    /// where the compositor put it.
+    fn sync_menu_window(&mut self) {
+        let scale = i32::try_from(self.logical_scale()).unwrap_or(1).max(1);
+        let layout_scale = i32::try_from(self.layout_scale()).unwrap_or(1).max(1);
+        let (screen_origin, screen) = self.screen_rect();
+        let Some(popup) = self.menu.as_mut() else {
+            return;
+        };
+        popup.refresh_geometry(scale);
+        let size = (
+            u32::try_from((popup.size.0 * scale).max(1)).unwrap_or(1),
+            u32::try_from((popup.size.1 * scale).max(1)).unwrap_or(1),
+        );
+        let logical = (
+            u32::try_from((popup.size.0 * layout_scale).max(1)).unwrap_or(1),
+            u32::try_from((popup.size.1 * layout_scale).max(1)).unwrap_or(1),
+        );
+        let actual = popup.window.inner_size();
+        let actual = (actual.width, actual.height);
+        if size != popup.requested {
+            // The tree changed size: the window is asked for the new one.
+            popup.request_size(size, logical);
+        } else if actual != size && actual != popup.observed {
+            // The window changed size and does not match the tree, so the
+            // compositor applied a size of its own: the tree's size is asked
+            // for again.
+            popup.request_size(size, logical);
+        }
+        popup.observed = actual;
+        // The window's place follows the tree: a submenu that opens to the
+        // left of the button moves the window with it.
+        let wanted = (
+            popup.button.0 + popup.origin.0 * scale,
+            popup.button.1 + popup.origin.1 * scale,
+        );
+        let (x, y) = menu_popup_position(
+            (wanted.0 - screen_origin.0, wanted.1 - screen_origin.1),
+            (
+                i32::try_from(size.0).unwrap_or(0),
+                i32::try_from(size.1).unwrap_or(0),
+            ),
+            screen,
+        );
+        let (x, y) = (x + screen_origin.0, y + screen_origin.1);
+        if (x, y) != popup.position {
+            popup.position = (x, y);
+            popup
+                .window
+                .set_outer_position(winit::dpi::PhysicalPosition::new(x, y));
+        }
     }
 
     /// The size of the monitor the main window is on, in physical pixels.
@@ -1041,7 +1358,7 @@ impl Host {
             (WindowKind::Visualization, layout.vis),
         ];
 
-        let mut windows: Vec<(WindowKind, Rect, Window)> = Vec::new();
+        let mut windows: Vec<(WindowKind, Rect, Arc<Window>)> = Vec::new();
         for (kind, rect) in rects {
             let attributes = Window::default_attributes()
                 .with_title(kind.title())
@@ -1065,7 +1382,7 @@ impl Host {
                     &[("window", kind.title()), ("error", error.as_str())],
                 ))
             })?;
-            windows.push((kind, rect, window));
+            windows.push((kind, rect, Arc::new(window)));
         }
 
         // The display's scale factor turns logical sizes into the physical
@@ -1118,6 +1435,7 @@ impl Host {
                 kind,
                 window,
                 surface,
+                gpu: None,
                 shaded: false,
             });
         }
@@ -1164,7 +1482,7 @@ impl Host {
         // The main window keeps the highlight while its menu is open, the way
         // the original keeps the owner of a popup highlighted.
         let active =
-            self.focused == Some(window_id) || (kind == WindowKind::Main && !self.menu.is_empty());
+            self.focused == Some(window_id) || (kind == WindowKind::Main && self.menu.is_some());
         match kind {
             WindowKind::Main => {
                 if shaded {
@@ -1210,6 +1528,11 @@ impl Host {
     /// Renders `window_id` through a [`GpuCanvas`] for this frame. Returns
     /// `false` when the GPU path cannot be used, so the caller falls back
     /// to the software canvas.
+    ///
+    /// The canvas of a window is created with its first GPU frame and kept
+    /// for the rest of the window's life. A canvas per frame means a
+    /// surface, a swapchain and a pipeline per frame, and that churn is
+    /// what wedged the presentation path.
     fn draw_window_gpu(
         &mut self,
         window_id: WindowId,
@@ -1221,50 +1544,54 @@ impl Host {
         let Some(context) = &self.gpu_context else {
             return false;
         };
-        let Some(state) = self
+        let Some(index) = self
             .windows
-            .iter_mut()
-            .find(|state| state.window.id() == window_id)
+            .iter()
+            .position(|state| state.window.id() == window_id)
         else {
             return false;
         };
-        let shaded = state.shaded;
-        let mut canvas = match GpuCanvas::new(&state.window, context, (width.get(), height.get())) {
-            Ok(canvas) => canvas,
-            Err(err) => {
-                eprintln!("rustamp: cannot create GPU canvas: {err}");
-                return false;
+        if self.windows[index].gpu.is_none() {
+            let window = Arc::clone(&self.windows[index].window);
+            match GpuCanvas::new(window, context, (width.get(), height.get())) {
+                Ok(canvas) => self.windows[index].gpu = Some(canvas),
+                Err(err) => {
+                    eprintln!("rustamp: cannot create GPU canvas: {err}");
+                    return false;
+                }
             }
+        }
+        let shaded = self.windows[index].shaded;
+        let Some(canvas) = self.windows[index].gpu.as_mut() else {
+            return false;
         };
+        // A resize reconfigures the surface; an unchanged size does nothing.
+        if let Err(err) = canvas.resize((width.get(), height.get())) {
+            eprintln!("rustamp: cannot resize the GPU canvas: {err}");
+            return false;
+        }
         let model = self.app.model();
         let skin = self.app.active_skin();
         // The main window keeps the highlight while its menu is open, the way
         // the original keeps the owner of a popup highlighted.
         let active =
-            self.focused == Some(window_id) || (kind == WindowKind::Main && !self.menu.is_empty());
+            self.focused == Some(window_id) || (kind == WindowKind::Main && self.menu.is_some());
         match kind {
             WindowKind::Main => {
                 if shaded {
-                    render_main_shaded(&mut canvas, model, &skin, scale, active, self.pressed);
+                    render_main_shaded(canvas, model, &skin, scale, active, self.pressed);
                 } else {
-                    render_main(
-                        &mut canvas,
-                        model,
-                        &skin,
-                        scale,
-                        active,
-                        false,
-                        self.pressed,
-                    );
+                    render_main(canvas, model, &skin, scale, active, false, self.pressed);
                 }
             }
-            WindowKind::Equalizer => render_equalizer(&mut canvas, model, &skin, scale, shaded),
-            WindowKind::Playlist => render_playlist(&mut canvas, model, &skin, scale, shaded),
+            WindowKind::Equalizer => render_equalizer(canvas, model, &skin, scale, shaded),
+            WindowKind::Playlist => render_playlist(canvas, model, &skin, scale, shaded),
             WindowKind::Visualization => {
                 let vis = self.app.render_vis_plugin(&model.spectrum);
-                render_visualization(&mut canvas, model, &skin, scale, vis.as_ref(), shaded);
+                render_visualization(canvas, model, &skin, scale, vis.as_ref(), shaded);
             }
         }
+        // A skipped frame is not a failure: the GPU is still usable.
         canvas.render().is_ok()
     }
 
@@ -1553,22 +1880,6 @@ impl Host {
         self.app.set_active_skin(ActiveSkin::from_skin(skin));
     }
 
-    /// The pointer's position in a menu popup, in logical pixels.
-    ///
-    /// The popups live on the same monitor as the main window, so the
-    /// display's scale factor is the same.
-    fn menu_position(&self, position: winit::dpi::PhysicalPosition<f64>) -> (f32, f32) {
-        let factor = f64::from(self.display_scale);
-        let scale = self.layout_scale() as f32;
-        // The pointer's position in a whole pixel is exact for any position a
-        // window can have.
-        #[allow(clippy::cast_possible_truncation)]
-        let x = (position.x / factor) as f32 / scale;
-        #[allow(clippy::cast_possible_truncation)]
-        let y = (position.y / factor) as f32 / scale;
-        (x, y)
-    }
-
     /// Handles a press outside the open menu.
     ///
     /// The menu closes and the click is consumed, so it does not press the
@@ -1598,7 +1909,7 @@ impl Host {
     ) -> bool {
         match target {
             HitTarget::MenuButton => {
-                if menu_should_open(!self.menu.is_empty()) {
+                if menu_should_open(self.menu.is_none()) {
                     self.open_menu(event_loop, window_id);
                 } else {
                     self.close_menu();
@@ -1652,30 +1963,55 @@ impl Host {
         state.window.set_visible(false);
     }
 
-    /// Handles the pointer moving over a menu level.
-    fn handle_menu_hover(&mut self, level: usize, position: (f32, f32)) {
-        let Some(popup) = self.menu.get(level) else {
+    /// The level under the pointer, and the pointer's place in it.
+    ///
+    /// Every level is drawn into one window, so the pointer's place in the
+    /// window says which level it is over. The place is in the level's own
+    /// pixels.
+    fn menu_level_at(&self, point: (i32, i32)) -> Option<(usize, i32, i32)> {
+        let popup = self.menu.as_ref()?;
+        let scale = i32::try_from(self.logical_scale()).unwrap_or(1).max(1);
+        let level = popup_target(&popup.rects, point)?;
+        let rect = popup.rects[level];
+        Some((
+            level,
+            (point.0 - rect.x) / scale,
+            (point.1 - rect.y) / scale,
+        ))
+    }
+
+    /// Handles the pointer moving over the menu.
+    fn handle_menu_hover(&mut self, point: (i32, i32)) {
+        let Some((level, x, y)) = self.menu_level_at(point) else {
+            // The pointer is not over the menu, so nothing waits for it.
+            self.cancel_pending_submenus();
             return;
         };
-        let index = hit_test_menu(
-            &popup.layout,
-            round_to_i32(position.0),
-            round_to_i32(position.1),
-        );
-        let submenu = index.and_then(|index| match &popup.items[index] {
-            MenuItem::Submenu { .. } => Some(index),
-            _ => None,
-        });
-        if let Some(popup) = self.menu.get_mut(level) {
-            popup.hovered = index;
+        // The entry under the pointer, the submenu it opens and the submenu
+        // that is open already.
+        let (index, submenu, open) = {
+            let Some(popup) = self.menu.as_ref() else {
+                return;
+            };
+            let Some(level_data) = popup.levels.get(level) else {
+                return;
+            };
+            let index = hit_test_menu(&level_data.layout, x, y);
+            let submenu = index.and_then(|index| match &level_data.items[index] {
+                MenuItem::Submenu { .. } => Some(index),
+                _ => None,
+            });
+            let open = popup
+                .levels
+                .get(level + 1)
+                .and_then(|child| child.path.last().copied());
+            (index, submenu, open)
+        };
+        if let Some(popup) = self.menu.as_mut()
+            && let Some(level_data) = popup.levels.get_mut(level)
+        {
+            level_data.hovered = index;
         }
-        // The submenu that is already open, if it is this one: the pointer
-        // moving over the same entry must not tear the popup down and build
-        // it again.
-        let open = self
-            .menu
-            .get(level + 1)
-            .and_then(|child| child.path.last().copied());
         if open == submenu {
             // The submenu of the entry under the pointer is open already, so
             // nothing waits for it.
@@ -1683,7 +2019,17 @@ impl Host {
             return;
         }
         // The pointer left the deeper levels.
-        self.menu.truncate(level + 1);
+        let deeper = self
+            .menu
+            .as_ref()
+            .is_some_and(|popup| popup.levels.len() > level + 1);
+        if let Some(popup) = self.menu.as_mut() {
+            popup.levels.truncate(level + 1);
+        }
+        if deeper {
+            // The tree shrank, so the window shrinks with it.
+            self.sync_menu_window();
+        }
         // The submenu of the entry under the pointer waits for the pointer to
         // rest on it, so that a pointer sweeping over the menu opens nothing.
         self.arm_pending_submenu(level, submenu);
@@ -1695,9 +2041,12 @@ impl Host {
     /// level cancels the wait.
     fn arm_pending_submenu(&mut self, level: usize, index: Option<usize>) {
         let now = Instant::now();
-        for (other, popup) in self.menu.iter_mut().enumerate() {
-            popup.pending = if other == level {
-                pending_submenu(popup.pending, index, now)
+        let Some(popup) = self.menu.as_mut() else {
+            return;
+        };
+        for (other, level_data) in popup.levels.iter_mut().enumerate() {
+            level_data.pending = if other == level {
+                pending_submenu(level_data.pending, index, now)
             } else {
                 None
             };
@@ -1706,8 +2055,10 @@ impl Host {
 
     /// Cancels the submenu that waits for the pointer to rest on an entry.
     fn cancel_pending_submenu(&mut self, level: usize) {
-        if let Some(popup) = self.menu.get_mut(level) {
-            popup.pending = None;
+        if let Some(popup) = self.menu.as_mut()
+            && let Some(level_data) = popup.levels.get_mut(level)
+        {
+            level_data.pending = None;
         }
     }
 
@@ -1716,61 +2067,65 @@ impl Host {
     /// The keyboard and the mouse take turns at the menu, so a wait that the
     /// pointer started does not survive either of them.
     fn cancel_pending_submenus(&mut self) {
-        for popup in &mut self.menu {
-            popup.pending = None;
+        if let Some(popup) = self.menu.as_mut() {
+            for level_data in &mut popup.levels {
+                level_data.pending = None;
+            }
         }
     }
 
-    /// Handles the pointer leaving a menu level.
+    /// Handles the pointer leaving the menu.
     ///
     /// A submenu that waits for the pointer must not open once the pointer
     /// is gone.
     fn handle_cursor_left(&mut self, window_id: WindowId) {
-        if let Some(level) = self.menu_level(window_id) {
-            self.cancel_pending_submenu(level);
+        if self.is_menu_window(window_id) {
+            self.cancel_pending_submenus();
         }
     }
 
     /// Opens the submenu under the pointer, once the pointer has rested on it.
     ///
     /// Returns the time the next waiting submenu is due.
-    fn open_pending_submenu(
-        &mut self,
-        event_loop: &ActiveEventLoop,
-        now: Instant,
-    ) -> Option<Instant> {
-        let due = self.menu.iter().enumerate().find_map(|(level, popup)| {
-            let pending = popup.pending?;
-            submenu_hover_elapsed(&pending, now).then_some((level, pending.index))
+    fn open_pending_submenu(&mut self, now: Instant) -> Option<Instant> {
+        let due = self.menu.as_ref().and_then(|popup| {
+            popup
+                .levels
+                .iter()
+                .enumerate()
+                .find_map(|(level, level_data)| {
+                    let pending = level_data.pending?;
+                    submenu_hover_elapsed(&pending, now).then_some((level, pending.index))
+                })
         });
         if let Some((level, index)) = due {
-            self.open_submenu(event_loop, level, index);
+            self.open_submenu(level, index);
         }
-        self.menu
-            .iter()
-            .filter_map(|popup| popup.pending)
-            .map(|pending| pending_deadline(&pending))
-            .min()
+        self.menu.as_ref().and_then(|popup| {
+            popup
+                .levels
+                .iter()
+                .filter_map(|level_data| level_data.pending)
+                .map(|pending| pending_deadline(&pending))
+                .min()
+        })
     }
 
-    /// Handles a click in a menu level.
-    fn handle_menu_click(
-        &mut self,
-        event_loop: &ActiveEventLoop,
-        level: usize,
-        position: (f32, f32),
-    ) {
-        let Some(popup) = self.menu.get(level) else {
+    /// Handles a click in the menu.
+    fn handle_menu_click(&mut self, event_loop: &ActiveEventLoop, point: (i32, i32)) {
+        let Some((level, x, y)) = self.menu_level_at(point) else {
             return;
         };
-        let Some(index) = hit_test_menu(
-            &popup.layout,
-            round_to_i32(position.0),
-            round_to_i32(position.1),
-        ) else {
+        let Some(popup) = self.menu.as_ref() else {
             return;
         };
-        let Some(item) = popup.items.get(index).cloned() else {
+        let Some(level_data) = popup.levels.get(level) else {
+            return;
+        };
+        let Some(index) = hit_test_menu(&level_data.layout, x, y) else {
+            return;
+        };
+        let Some(item) = level_data.items.get(index).cloned() else {
             return;
         };
         // The click acts now, so the pointer no longer waits for a submenu to
@@ -1785,7 +2140,7 @@ impl Host {
                 self.close_menu();
                 self.perform(event_loop, outcome);
             }
-            MenuItem::Submenu { .. } => self.open_submenu(event_loop, level, index),
+            MenuItem::Submenu { .. } => self.open_submenu(level, index),
         }
     }
 
@@ -1809,13 +2164,16 @@ impl Host {
 
     /// Performs the highlighted entry of a menu level.
     fn activate_highlighted(&mut self, event_loop: &ActiveEventLoop, level: usize) {
-        let Some(popup) = self.menu.get(level) else {
+        let Some(popup) = self.menu.as_ref() else {
             return;
         };
-        let Some(index) = popup.hovered else {
+        let Some(level_data) = popup.levels.get(level) else {
             return;
         };
-        let Some(item) = popup.items.get(index).cloned() else {
+        let Some(index) = level_data.hovered else {
+            return;
+        };
+        let Some(item) = level_data.items.get(index).cloned() else {
             return;
         };
         // The key acts now, so the pointer no longer waits for a submenu to
@@ -1830,22 +2188,25 @@ impl Host {
                 self.close_menu();
                 self.perform(event_loop, outcome);
             }
-            MenuItem::Submenu { .. } => self.open_submenu(event_loop, level, index),
+            MenuItem::Submenu { .. } => self.open_submenu(level, index),
         }
     }
 
     /// Moves the highlight of a menu level to the next entry.
     fn move_highlight(&mut self, level: usize, delta: i32) {
-        let Some(popup) = self.menu.get(level) else {
+        let Some(popup) = self.menu.as_ref() else {
             return;
         };
-        let count = i64::try_from(popup.items.len()).unwrap_or(0);
+        let Some(level_data) = popup.levels.get(level) else {
+            return;
+        };
+        let count = i64::try_from(level_data.items.len()).unwrap_or(0);
         if count == 0 {
             return;
         }
         // Nothing is highlighted yet: the first step lands on the first entry,
         // or on the last one when the highlight moves up.
-        let start = popup
+        let start = level_data
             .hovered
             .map_or(if delta > 0 { -1_i64 } else { 0_i64 }, |index| {
                 i64::try_from(index).unwrap_or(0)
@@ -1853,14 +2214,16 @@ impl Host {
         let mut index = start;
         for _ in 0..count {
             index = (index + i64::from(delta)).rem_euclid(count);
-            let Some(item) = popup.items.get(usize::try_from(index).unwrap_or(0)) else {
+            let Some(item) = level_data.items.get(usize::try_from(index).unwrap_or(0)) else {
                 continue;
             };
             if matches!(item, MenuItem::Separator) {
                 continue;
             }
-            if let Some(popup) = self.menu.get_mut(level) {
-                popup.hovered = Some(usize::try_from(index).unwrap_or(0));
+            if let Some(popup) = self.menu.as_mut()
+                && let Some(level_data) = popup.levels.get_mut(level)
+            {
+                level_data.hovered = Some(usize::try_from(index).unwrap_or(0));
             }
             // The keyboard drives the menu now, so the pointer no longer
             // waits for a submenu to open.
@@ -1869,9 +2232,29 @@ impl Host {
         }
     }
 
-    /// Draws a menu level into its popup's surface.
-    fn draw_menu_popup(&mut self, index: usize) {
-        let Some(popup) = self.menu.get(index) else {
+    /// Draws the menu tree into its popup's surface.
+    fn draw_menu_popup(&mut self) {
+        let scale = self.logical_scale();
+        let (origin, wanted, actual) = {
+            let Some(popup) = self.menu.as_ref() else {
+                return;
+            };
+            let size = popup.window.inner_size();
+            let scale = i32::try_from(scale).unwrap_or(1);
+            (
+                popup.origin,
+                (popup.size.0 * scale, popup.size.1 * scale),
+                (
+                    i32::try_from(size.width).unwrap_or(0),
+                    i32::try_from(size.height).unwrap_or(0),
+                ),
+            )
+        };
+        // The window may not have taken the size the tree needs yet.
+        if actual != wanted {
+            self.sync_menu_window();
+        }
+        let Some(popup) = self.menu.as_ref() else {
             return;
         };
         let size = popup.window.inner_size();
@@ -1882,9 +2265,17 @@ impl Host {
             return;
         };
 
-        let items = popup.items.clone();
-        let layout = popup.layout.clone();
-        let hovered = popup.hovered;
+        // Every level is drawn at its own place in the tree.
+        let levels: Vec<DrawnLevel> = popup
+            .levels
+            .iter()
+            .map(|level| DrawnLevel {
+                items: level.items.clone(),
+                layout: level.layout.clone(),
+                hovered: level.hovered,
+                at: (level.offset.0 - origin.0, level.offset.1 - origin.1),
+            })
+            .collect();
         let context = self.menu_context();
         let skin = self.app.active_skin();
         let scale = self.logical_scale();
@@ -1892,17 +2283,22 @@ impl Host {
         let mut canvas = SoftwareCanvas::new(width.get(), height.get());
         {
             let mut scaled = ScaledCanvas::new(&mut canvas, scale);
-            draw_menu(
-                &mut scaled,
-                &items,
-                &layout,
-                &context,
-                hovered,
-                skin.palette,
-            );
+            for level in &levels {
+                draw_menu(
+                    &mut scaled,
+                    &level.items,
+                    &level.layout,
+                    level.at,
+                    &context,
+                    level.hovered,
+                    skin.palette,
+                );
+            }
         }
 
-        let popup = &mut self.menu[index];
+        let Some(popup) = self.menu.as_mut() else {
+            return;
+        };
         if popup.surface.resize(width, height).is_err() {
             return;
         }
@@ -1928,7 +2324,7 @@ impl Host {
         for state in &self.windows {
             state.window.set_window_level(level);
         }
-        for popup in &self.menu {
+        if let Some(popup) = &self.menu {
             popup.window.set_window_level(level);
         }
     }
@@ -2303,8 +2699,8 @@ impl ApplicationHandler for Host {
                 }
             }
             WindowEvent::RedrawRequested => {
-                if let Some(level) = self.menu_level(window_id) {
-                    self.draw_menu_popup(level);
+                if self.is_menu_window(window_id) {
+                    self.draw_menu_popup();
                 } else {
                     self.draw_window(window_id);
                 }
@@ -2318,8 +2714,8 @@ impl ApplicationHandler for Host {
                     // window, and that one must not close the menu that the
                     // new window belongs to.
                     self.focused = None;
-                    // The focus may move to another popup of the same menu,
-                    // so the menu is closed once the focus has stayed outside
+                    // The focus may still move to the popup of the menu, so
+                    // the menu is closed once the focus has stayed outside
                     // it.
                     self.focus_outside_menu = 1;
                 }
@@ -2328,10 +2724,12 @@ impl ApplicationHandler for Host {
                 position,
                 device_id: _,
             } => {
-                if let Some(level) = self.menu_level(window_id) {
-                    let logical = self.menu_position(position);
-                    self.cursor.insert(window_id, logical);
-                    self.handle_menu_hover(level, logical);
+                if self.is_menu_window(window_id) {
+                    let point = (physical_pixel(position.x), physical_pixel(position.y));
+                    if let Some(popup) = self.menu.as_mut() {
+                        popup.pointer = Some(point);
+                    }
+                    self.handle_menu_hover(point);
                 } else {
                     // The pointer left the menu, so nothing waits for it.
                     self.cancel_pending_submenus();
@@ -2343,14 +2741,14 @@ impl ApplicationHandler for Host {
                 state,
                 device_id: _,
             } => {
-                if let Some(level) = self.menu_level(window_id) {
+                if self.is_menu_window(window_id) {
                     if button == MouseButton::Left
                         && state == ElementState::Pressed
-                        && let Some(position) = self.cursor.get(&window_id).copied()
+                        && let Some(point) = self.menu.as_ref().and_then(|popup| popup.pointer)
                     {
-                        self.handle_menu_click(event_loop, level, position);
+                        self.handle_menu_click(event_loop, point);
                     }
-                } else if !self.menu.is_empty() && state == ElementState::Pressed {
+                } else if self.menu.is_some() && state == ElementState::Pressed {
                     // A click outside the menu closes it and does not press the
                     // widget underneath.
                     self.handle_click_outside_menu(event_loop, window_id);
@@ -2365,13 +2763,13 @@ impl ApplicationHandler for Host {
                 phase: _,
             } => self.handle_mouse_wheel(window_id, delta),
             WindowEvent::KeyboardInput { event, .. } => {
-                // The keys go to the root popup, but they belong to the
-                // deepest open level, the one the pointer is in.
-                if self.menu.is_empty() {
-                    self.handle_keyboard(event_loop, window_id, &event);
-                } else {
-                    let level = self.menu.len() - 1;
+                // The keys go to the popup, but they belong to the deepest
+                // open level, the one the pointer is in.
+                if let Some(popup) = self.menu.as_ref() {
+                    let level = popup.levels.len().saturating_sub(1);
                     self.handle_menu_key(event_loop, level, &event);
+                } else {
+                    self.handle_keyboard(event_loop, window_id, &event);
                 }
             }
             WindowEvent::ModifiersChanged(modifiers) => {
@@ -2433,10 +2831,10 @@ impl ApplicationHandler for Host {
         // The menu closes when the focus left it, unless the focus moved to
         // another popup of the same menu. The compositor sends the focus
         // events a turn apart, so the menu waits before it closes.
-        if !self.menu.is_empty() && self.focus_outside_menu > 0 {
+        if self.menu.is_some() && self.focus_outside_menu > 0 {
             let focus_in_menu = self
                 .focused
-                .is_some_and(|window_id| self.menu_level(window_id).is_some());
+                .is_some_and(|window_id| self.is_menu_window(window_id));
             let (turns, close) = focus_outside_menu_turn(self.focus_outside_menu, focus_in_menu);
             self.focus_outside_menu = turns;
             if close {
@@ -2446,16 +2844,16 @@ impl ApplicationHandler for Host {
 
         // The submenu under the pointer opens once the pointer has rested on
         // it, so that a pointer sweeping over the menu opens nothing.
-        let due = self.open_pending_submenu(event_loop, now);
+        let due = self.open_pending_submenu(now);
 
         for state in &self.windows {
             if !self.hidden.contains(&state.window.id()) {
                 state.window.request_redraw();
             }
         }
-        // The popups are redrawn too, so the highlighted item follows the
+        // The popup is redrawn too, so the highlighted item follows the
         // pointer and the keyboard.
-        for popup in &self.menu {
+        if let Some(popup) = &self.menu {
             popup.window.request_redraw();
         }
 

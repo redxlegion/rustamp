@@ -272,6 +272,7 @@ fn the_hovered_item_is_highlighted() {
         &mut canvas,
         &items,
         &layout,
+        (0, 0),
         &context(),
         Some(0),
         Skin::builtin(),
@@ -285,6 +286,34 @@ fn the_hovered_item_is_highlighted() {
         )
         .expect("a pixel");
     assert_eq!(pixel, Skin::builtin().button_active);
+}
+
+#[test]
+fn a_level_is_drawn_at_its_origin() {
+    let items = main_menu(&context());
+    let layout = layout_menu(&items, &MenuMetrics::default());
+    let origin = (10, 20);
+    let mut canvas = SoftwareCanvas::new(
+        u32::try_from(layout.width + 20).expect("width"),
+        u32::try_from(layout.height + 30).expect("height"),
+    );
+
+    draw_menu(
+        &mut canvas,
+        &items,
+        &layout,
+        origin,
+        &context(),
+        None,
+        Skin::builtin(),
+    );
+
+    // The frame of the level is drawn at its origin.
+    let frame = canvas.pixel(10, 20).expect("a pixel");
+    assert_eq!(frame, Skin::builtin().background);
+    // The canvas' corner is outside the level, so it keeps its own colour.
+    let corner = canvas.pixel(0, 0).expect("a pixel");
+    assert_ne!(corner, Skin::builtin().background);
 }
 
 #[test]

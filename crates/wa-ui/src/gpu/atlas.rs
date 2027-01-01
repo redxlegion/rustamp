@@ -26,6 +26,8 @@ pub struct Atlas {
     cursor_x: u32,
     cursor_y: u32,
     row_height: u32,
+    /// Whether the contents changed since the last [`Atlas::take_dirty`].
+    dirty: bool,
 }
 
 impl Atlas {
@@ -45,6 +47,7 @@ impl Atlas {
             cursor_x: 0,
             cursor_y: 0,
             row_height: 0,
+            dirty: true,
         }
     }
 
@@ -56,6 +59,20 @@ impl Atlas {
     /// The packed pixel buffer, row-major, `width * height` entries.
     pub fn pixels(&self) -> &[Color] {
         &self.pixels
+    }
+
+    /// Whether the atlas contents changed since the last call, and clears
+    /// the flag.
+    ///
+    /// The flag is set when a sprite is placed into the atlas, and when
+    /// the atlas grows: a growth re-packs every entry, so every pixel
+    /// moves. A sprite that is already in the atlas leaves it untouched
+    /// and does not set the flag.
+    ///
+    /// A new atlas counts as changed: its contents have never been
+    /// uploaded.
+    pub fn take_dirty(&mut self) -> bool {
+        std::mem::replace(&mut self.dirty, false)
     }
 
     /// Whether `rect` lies fully inside the atlas bounds.
@@ -119,6 +136,8 @@ impl Atlas {
         self.cursor_x += w;
         self.row_height = self.row_height.max(h);
         self.entries.push((hash, rect, source.clone()));
+        // A new sprite changed the atlas contents.
+        self.dirty = true;
         Some(rect)
     }
 
@@ -168,6 +187,8 @@ impl Atlas {
         self.cursor_x = 0;
         self.cursor_y = 0;
         self.row_height = 0;
+        // The growth re-packed every entry: every pixel moved.
+        self.dirty = true;
         for sprite in &sprites {
             if let Some(rect) = self.place(sprite, hash_sprite(sprite)) {
                 self.write_pixels(sprite, rect);

@@ -310,43 +310,59 @@ fn draw_arrow(canvas: &mut impl Canvas, x: i32, y: i32, color: crate::canvas::Co
 }
 
 /// Draws a menu level into `canvas`.
+///
+/// The level is drawn at `origin`, in logical pixels: the root of a menu
+/// tree starts at the canvas' top-left corner, and a submenu starts beside
+/// the entry that opened it.
 pub fn draw_menu(
     canvas: &mut impl Canvas,
     items: &[MenuItem],
     layout: &MenuLayout,
+    origin: (i32, i32),
     context: &MenuContext,
     hovered: Option<usize>,
     skin: &Skin,
 ) {
     let metrics = MenuMetrics::default();
-    let whole = Rect::new(0, 0, layout.width, layout.height);
+    // The level's own coordinates are moved by its origin.
+    let at = |rect: Rect| {
+        Rect::new(
+            rect.x + origin.0,
+            rect.y + origin.1,
+            rect.width,
+            rect.height,
+        )
+    };
+    let x = |value: i32| value + origin.0;
+    let y = |value: i32| value + origin.1;
+    let whole = at(Rect::new(0, 0, layout.width, layout.height));
     canvas.fill_rect(whole, skin.panel);
 
     // The frame and the separators share the background colour.
     canvas.fill_rect(
-        Rect::new(0, 0, layout.width, metrics.border),
+        at(Rect::new(0, 0, layout.width, metrics.border)),
         skin.background,
     );
     canvas.fill_rect(
-        Rect::new(
+        at(Rect::new(
             0,
             layout.height - metrics.border,
             layout.width,
             metrics.border,
-        ),
+        )),
         skin.background,
     );
     canvas.fill_rect(
-        Rect::new(0, 0, metrics.border, layout.height),
+        at(Rect::new(0, 0, metrics.border, layout.height)),
         skin.background,
     );
     canvas.fill_rect(
-        Rect::new(
+        at(Rect::new(
             layout.width - metrics.border,
             0,
             metrics.border,
             layout.height,
-        ),
+        )),
         skin.background,
     );
 
@@ -354,12 +370,12 @@ pub fn draw_menu(
         let rect = layout.items[index];
         if matches!(item, MenuItem::Separator) {
             canvas.fill_rect(
-                Rect::new(
+                at(Rect::new(
                     metrics.border,
                     rect.y,
                     layout.width - 2 * metrics.border,
                     rect.height,
-                ),
+                )),
                 skin.background,
             );
             continue;
@@ -371,7 +387,7 @@ pub fn draw_menu(
         let hovered_item = hovered == Some(index);
 
         if hovered_item {
-            canvas.fill_rect(rect, skin.button_active);
+            canvas.fill_rect(at(rect), skin.button_active);
         }
 
         let text = if hovered_item {
@@ -384,16 +400,22 @@ pub fn draw_menu(
 
         let label = current(command.label());
         let label_x = rect.x + metrics.check_width;
-        canvas.draw_text(label_x, rect.y + 2, label, text, 1);
+        canvas.draw_text(x(label_x), y(rect.y + 2), label, text, 1);
 
         if let Some(accelerator) = command.accelerator_text() {
             let width = text_width(accelerator);
             let right = rect.right() - metrics.arrow_width;
-            canvas.draw_text(right - width, rect.y + 2, accelerator, skin.dim_text, 1);
+            canvas.draw_text(
+                x(right - width),
+                y(rect.y + 2),
+                accelerator,
+                skin.dim_text,
+                1,
+            );
         }
 
         if state == MenuState::Checked {
-            draw_check(canvas, rect.x, rect.y + 4, skin.text);
+            draw_check(canvas, x(rect.x), y(rect.y + 4), skin.text);
         }
     }
 
@@ -405,7 +427,7 @@ pub fn draw_menu(
         let Some(rect) = layout.arrows.get(arrow) else {
             break;
         };
-        draw_arrow(canvas, rect.x + 1, rect.y + 4, skin.text);
+        draw_arrow(canvas, x(rect.x + 1), y(rect.y + 4), skin.text);
         arrow += 1;
     }
 }

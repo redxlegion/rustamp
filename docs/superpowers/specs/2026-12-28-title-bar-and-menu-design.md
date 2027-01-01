@@ -147,7 +147,9 @@ analyser where the title would be.
 - **A1 — a real popup window (chosen).** The host opens a borderless window at the button's
   screen position, sized to the menu, and draws the menu into it. A click outside or Escape
   dismisses it. This is what the original does (`DoTrackPopup`), the menu is never clipped,
-  and submenus fly out to the right as the original's do.
+  and submenus fly out to the right as the original's do. The window holds the whole menu
+  tree, because a platform that cannot place a window would pile one window per level on top
+  of the others.
 - A2 — an overlay painted into the main window's own 275×116 surface. Much less host work, but
   the menu is clipped by the window and covers the window it belongs to.
 - A3 — a native OS menu. winit has no menu API, so this needs per-platform code and does not
@@ -319,33 +321,50 @@ alongside the existing `ToggleTimeMode`.
 
 ### 3. The menu popup window
 
-The host owns the popup. It is a stack of windows, one per open menu level, because the
-original's submenus fly out to the right.
+The host owns the popup. It is **one** window that holds every open level of the menu tree.
 
 ```rust
 struct MenuPopup {
     window: Window,
     surface: Surface<OwnedDisplayHandle, OwnedWindowHandle>,
-    items: Vec<MenuItem>,   // the items of this level
-    path: Vec<usize>,        // the item indices from the root to this level
+    levels: Vec<MenuLevel>,  // the open levels, the root first
+    button: (i32, i32),       // the menu button's place on the screen, in physical pixels
+    origin: (i32, i32),       // the tree's origin, in logical pixels from the button
+}
+
+struct MenuLevel {
+    items: Vec<MenuItem>,     // the items of this level
+    path: Vec<usize>,         // the item indices from the root to this level
     hovered: Option<usize>,
-    kind: MenuLevel,         // Root or Submenu { parent: usize }
+    layout: MenuLayout,
+    offset: (i32, i32),       // the level's offset from the menu button, in logical pixels
 }
 ```
 
-The host holds `menu: Vec<MenuPopup>`; the last element is the deepest open menu.
+The host holds `menu: Option<MenuPopup>`.
+
+**Why one window.** The original opens one native menu window per level and cascades them.
+winit cannot do that on every platform: Wayland has no way to place a window, so every popup
+would land wherever the compositor puts it, and the levels would pile up on top of each other.
+One window for the whole tree keeps the levels in their own places on every platform: the root
+at the button and each submenu beside the entry that opened it.
 
 **Opening.** Clicking the menu button builds the tree from the current model and host state,
 lays it out, and creates a borderless window at the button's bottom-left corner in screen
 coordinates: the main window's outer position plus `(6, 12)` in logical pixels, times the full
 logical scale (the user's scale times the display's scale factor). The window is as large as
 the menu needs, and the position is clamped to the monitor's bounds, since winit exposes no
-work area.
+work area. On a platform that cannot place a window the compositor decides where it goes; the
+tree's own layout stays correct either way.
 
-The root popup is created with `with_active(true)` so it takes the key focus; submenu popups
-are created without it, so moving the pointer from the root into a submenu does not dismiss
-the root. winit has no way to move the focus back, so the focus return is whatever the OS
-does when the popup is destroyed.
+The popup is created with `with_active(true)` so it takes the key focus. winit has no way to
+move the focus back, so the focus return is whatever the OS does when the popup is destroyed.
+
+**Growing.** A submenu opens beside its parent, so the tree grows to the right. The host
+resizes the popup window to the tree's bounds when a level opens or closes: the window's size
+hints say that the window is exactly as big as the tree, and the window is moved when the
+tree's origin moves (a submenu that opens to the left of the button pulls the window with it).
+A submenu that would not fit on the screen opens to the left of its parent instead.
 
 **Layout.** The menu's size in logical pixels:
 
@@ -377,8 +396,9 @@ reach the player. The original behaves the same way: the system menu owns the ke
 
 The popup is drawn with the software canvas. The GPU path (`draw_window_gpu`) is built per
 window kind and would need a second quad builder for the menu; the menu is small and
-short-lived, so it uses the software path and the pixels are identical. The popup needs its
-own softbuffer `Context`, because the one `create_windows` builds is dropped when it returns.
+short-lived, so it uses the software path and the pixels are identical. The popup draws
+through the same softbuffer `Context` as the windows: a second context would open a second
+connection to the display, which the Wayland backend cannot share with the event loop.
 
 ### 4. The windowshade bar
 

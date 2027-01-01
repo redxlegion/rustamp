@@ -3,9 +3,10 @@
 //! No window is created; these tests exercise the geometry decisions the host makes.
 
 use wa_ui::{
-    MAIN_WINDOW_SIZE, MenuBindingAction, MenuCommand, MenuPopupRect, Rect, SHADE_WINDOW_SIZE,
-    WindowKind, binding_for, clamped_index, docked_layout, menu_popup_position, menu_should_open,
-    popup_target, shade_height, snap_position,
+    MAIN_WINDOW_SIZE, MenuBindingAction, MenuCommand, MenuLevelRect, MenuPopupRect, Rect,
+    SHADE_WINDOW_SIZE, WindowKind, binding_for, clamped_index, docked_layout, menu_popup_position,
+    menu_should_open, menu_tree_bounds, popup_target, shade_height, snap_position, submenu_offset,
+    submenu_opens_left,
 };
 
 #[test]
@@ -130,6 +131,90 @@ fn the_deepest_popup_under_the_point_wins() {
 fn the_menu_button_toggles_the_menu() {
     assert!(menu_should_open(false));
     assert!(!menu_should_open(true));
+}
+
+#[test]
+fn a_submenu_opens_beside_the_entry_that_opened_it() {
+    // The root of the tree is 90 wide and starts at the button.
+    let root = MenuLevelRect {
+        offset: (0, 0),
+        size: (90, 120),
+    };
+
+    // The entry that opens the submenu is the fourth one, 40 pixels down.
+    let offset = submenu_offset(&root, 40, 70, false);
+
+    assert_eq!(
+        offset,
+        (90, 40),
+        "the submenu must open to the right of its parent, at the entry"
+    );
+}
+
+#[test]
+fn a_submenu_that_does_not_fit_opens_to_the_left_of_its_parent() {
+    // The parent starts 700 pixels from the left edge of an 800 wide screen
+    // and the submenu is 200 wide: it does not fit on the right.
+    assert!(submenu_opens_left(700, 90, 200, 1, 0, 800));
+    // On the left there is room, so the submenu goes there.
+    assert_eq!(
+        submenu_offset(
+            &MenuLevelRect {
+                offset: (700, 0),
+                size: (90, 120),
+            },
+            40,
+            200,
+            true,
+        ),
+        (500, 40),
+        "the submenu must open to the left of its parent"
+    );
+}
+
+#[test]
+fn a_submenu_that_fits_stays_to_the_right_of_its_parent() {
+    assert!(!submenu_opens_left(100, 90, 70, 1, 0, 800));
+    // The submenu does not fit on the right of a narrow screen, and there is
+    // no room on the left either, so it opens to the right all the same.
+    assert!(!submenu_opens_left(100, 90, 200, 1, 0, 250));
+}
+
+#[test]
+fn the_tree_reaches_from_the_button_to_the_farthest_level() {
+    let levels = [
+        MenuLevelRect {
+            offset: (0, 0),
+            size: (90, 120),
+        },
+        MenuLevelRect {
+            offset: (90, 40),
+            size: (70, 60),
+        },
+    ];
+
+    let bounds = menu_tree_bounds(levels.iter().copied());
+    assert_eq!(bounds.origin, (0, 0));
+    assert_eq!(bounds.size, (160, 120));
+
+    // A submenu that opens to the left of the button grows the tree to the
+    // left of it.
+    let bounds = menu_tree_bounds([
+        levels[0],
+        MenuLevelRect {
+            offset: (-70, 40),
+            size: (70, 60),
+        },
+    ]);
+    assert_eq!(bounds.origin, (-70, 0));
+    assert_eq!(bounds.size, (160, 120));
+}
+
+#[test]
+fn a_tree_without_levels_has_no_bounds() {
+    let bounds = menu_tree_bounds([]);
+    assert_eq!(bounds.origin, (0, 0));
+    assert_eq!(bounds.size, (0, 0));
 }
 
 #[test]
