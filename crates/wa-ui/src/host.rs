@@ -2197,7 +2197,7 @@ impl Host {
                 }
             }
             WindowKind::Equalizer => crate::windows::equalizer_hit_test(x, y, skin),
-            WindowKind::Playlist => crate::windows::playlist_hit_test(x, y, self.app.model(), skin),
+            WindowKind::Playlist => crate::windows::playlist_hit_test(x, y, self.app.model()),
             WindowKind::Visualization => crate::windows::visualization_hit_test(x, y, skin),
         }
     }

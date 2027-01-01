@@ -51,10 +51,12 @@ pub struct PlaylistButtonArt {
 pub fn playlist_button_art(skin: &ActiveSkin) -> Option<PlaylistButtonArt> {
     let mut normal = Vec::new();
     let mut pressed = Vec::new();
-    // The buttons sit in `pledit.bmp` at row 111, 50 pixels apart, with the
-    // pressed art 23 pixels to the right of the button's own.
+    // The buttons sit in `pledit.bmp` 50 pixels apart, with the pressed art
+    // 23 pixels to the right of the button's own. The classic keeps three
+    // rows of them: the pressed one at the top, the one under the pointer
+    // in the middle and the plain one at the bottom.
     for column in [0_u32, 54, 104, 154, 204] {
-        normal.push(skin.cut("pledit.bmp", column, 111, 22, 18)?);
+        normal.push(skin.cut("pledit.bmp", column, 149, 22, 18)?);
         pressed.push(skin.cut("pledit.bmp", column + 23, 111, 22, 18)?);
     }
     Some(PlaylistButtonArt {

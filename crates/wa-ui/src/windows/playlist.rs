@@ -3,7 +3,7 @@
 use wa_core::time::format_mmss;
 
 use super::draw_backdrop;
-use crate::active::ActiveSkin;
+use crate::active::{ActiveSkin, PlaylistFrame};
 use crate::canvas::{Canvas, Rect};
 use crate::model::{HitTarget, UiAction, UiModel};
 use crate::scale::ScaledCanvas;
@@ -16,6 +16,18 @@ pub const PLAYLIST_ROW_HEIGHT: i32 = 16;
 
 /// Size of the playlist window in logical pixels.
 pub const PLAYLIST_WINDOW_SIZE: (u32, u32) = (275, 232);
+
+/// The height of the playlist window's title bar.
+///
+/// The classic's title bar is drawn out of `pledit.bmp` and is twenty
+/// pixels tall.
+const PLAYLIST_TITLE_BAR_HEIGHT: i32 = 20;
+/// The width of the playlist window's border column.
+const PLAYLIST_BORDER: i32 = 12;
+/// The width the playlist window's scrollbar takes.
+const PLAYLIST_SCROLLBAR: i32 = 20;
+/// The height of the playlist window's bottom strip.
+const PLAYLIST_FOOTER: i32 = 38;
 
 /// Geometry of every part of the playlist window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -31,16 +43,19 @@ pub struct PlaylistLayout {
 }
 
 /// Returns the geometry of the playlist window.
+///
+/// The arrangement is the original's: the title bar at the top, the track
+/// list between the border columns and the bottom strip at the foot.
 #[must_use]
-pub fn playlist_layout(skin: &Skin) -> PlaylistLayout {
-    let title_bar = Rect::new(0, 0, 275, skin.title_bar_height);
+pub fn playlist_layout() -> PlaylistLayout {
+    let title_bar = Rect::new(0, 0, 275, PLAYLIST_TITLE_BAR_HEIGHT);
     let list = Rect::new(
-        0,
+        PLAYLIST_BORDER,
         title_bar.bottom(),
-        275,
-        PLAYLIST_WINDOW_SIZE.1.cast_signed() - 14 - title_bar.height,
+        275 - PLAYLIST_BORDER - PLAYLIST_SCROLLBAR,
+        PLAYLIST_WINDOW_SIZE.1.cast_signed() - PLAYLIST_TITLE_BAR_HEIGHT - PLAYLIST_FOOTER,
     );
-    let footer = Rect::new(0, list.bottom(), 275, 14);
+    let footer = Rect::new(0, list.bottom(), 275, PLAYLIST_FOOTER);
 
     PlaylistLayout {
         title_bar,
@@ -71,7 +86,7 @@ pub fn render_playlist(
 
 /// Draws the window at logical scale.
 fn draw_playlist(canvas: &mut impl Canvas, model: &UiModel, skin: &ActiveSkin, shaded: bool) {
-    let layout = playlist_layout(skin.palette);
+    let layout = playlist_layout();
     canvas.clear(skin.palette.background);
     draw_backdrop(canvas, skin);
     if let Some(background) = skin.sprite("plext.bmp") {
@@ -86,16 +101,25 @@ fn draw_playlist(canvas: &mut impl Canvas, model: &UiModel, skin: &ActiveSkin, s
         );
     }
 
-    canvas.fill_rect(layout.title_bar, skin.palette.title_bar);
-    // The classic draws the playlist's text with a proportional font of its
-    // own, not with the skin's bitmap font, so the entries keep the case of
-    // the song titles.
-    draw_centred_text(
-        canvas,
-        layout.title_bar,
-        current(StringId::PlaylistTitle),
-        skin.palette.title_text,
-    );
+    // The classic draws the playlist window's frame out of `pledit.bmp`:
+    // the title bar, the border columns, the bottom strip and the
+    // scrollbar. A skin without that art gets the palette's frame.
+    let frame = skin.playlist_frame(true);
+    if let Some(frame) = &frame {
+        draw_playlist_title_bar(canvas, frame, &layout);
+        draw_playlist_borders(canvas, frame, &layout);
+    } else {
+        canvas.fill_rect(layout.title_bar, skin.palette.title_bar);
+        // The classic draws the playlist's text with a proportional font of
+        // its own, not with the skin's bitmap font, so the entries keep the
+        // case of the song titles.
+        draw_centred_text(
+            canvas,
+            layout.title_bar,
+            current(StringId::PlaylistTitle),
+            skin.palette.title_text,
+        );
+    }
 
     crate::windows::chrome::draw_title_buttons(canvas, skin, &layout.buttons, shaded, None);
 
@@ -157,6 +181,58 @@ fn draw_playlist(canvas: &mut impl Canvas, model: &UiModel, skin: &ActiveSkin, s
     }
 }
 
+/// Draws the playlist window's title bar out of the skin's own art.
+///
+/// The classic's bar is in three pieces: a cap at the left, a strip that
+/// is repeated and a cap at the right. The art carries the window's name.
+fn draw_playlist_title_bar(
+    canvas: &mut impl Canvas,
+    frame: &PlaylistFrame,
+    layout: &PlaylistLayout,
+) {
+    canvas.blit(&frame.title_left, Rect::new(0, 0, 25, 20));
+    let width = layout.title_bar.width - 25 - 100;
+    let mut x = 25;
+    while x + 25 <= 25 + width {
+        canvas.blit(&frame.title_middle, Rect::new(x, 0, 25, 20));
+        x += 25;
+    }
+    canvas.blit(
+        &frame.title_right,
+        Rect::new(layout.title_bar.right() - 100, 0, 100, 20),
+    );
+}
+
+/// Draws the playlist window's borders, bottom strip and scrollbar.
+fn draw_playlist_borders(canvas: &mut impl Canvas, frame: &PlaylistFrame, layout: &PlaylistLayout) {
+    // The border columns are 29 pixels tall and are repeated down the
+    // window.
+    let bottom = layout.footer.y;
+    let mut y = 20;
+    while y + 29 <= bottom {
+        canvas.blit(&frame.left, Rect::new(0, y, 12, 29));
+        canvas.blit(
+            &frame.right,
+            Rect::new(layout.title_bar.right() - 20, y, 5, 29),
+        );
+        canvas.blit(
+            &frame.scroll_frame,
+            Rect::new(layout.title_bar.right() - 7, y, 7, 29),
+        );
+        y += 29;
+    }
+    // The scrollbar's track and its thumb.
+    let track_x = layout.title_bar.right() - 15;
+    canvas.blit(&frame.scroll_track, Rect::new(track_x, 20, 8, 29));
+    canvas.blit(&frame.scroll_thumb, Rect::new(track_x, 20 + 29, 8, 29));
+    // The bottom strip.
+    canvas.blit(&frame.bottom_left, Rect::new(0, bottom, 125, 38));
+    canvas.blit(
+        &frame.bottom_right,
+        Rect::new(125, bottom, layout.title_bar.width - 125, 38),
+    );
+}
+
 /// Number of rows that fit in the list.
 fn visible_rows(layout: &PlaylistLayout) -> usize {
     usize::try_from((layout.list.height / PLAYLIST_ROW_HEIGHT).max(0)).unwrap_or(0)
@@ -199,8 +275,8 @@ fn truncate_to_width(text: &str, width: i32) -> String {
 /// The row is reported by its position in the playlist, resolved through the model's
 /// scroll offset.
 #[must_use]
-pub fn playlist_hit_test(x: i32, y: i32, model: &UiModel, skin: &Skin) -> Option<HitTarget> {
-    let layout = playlist_layout(skin);
+pub fn playlist_hit_test(x: i32, y: i32, model: &UiModel) -> Option<HitTarget> {
+    let layout = playlist_layout();
 
     if let Some(button) = crate::windows::chrome::title_button_at(&layout.buttons, x, y) {
         return Some(button);

@@ -8,10 +8,11 @@ use wa_player::{PlayerStatus, RepeatMode};
 use wa_plugin_host::VisBuffer;
 use wa_ui::widgets::{analyser_fraction, grouped_bands};
 use wa_ui::{
-    ActiveSkin, EQ_WINDOW_SIZE, HitTarget, PLAYLIST_WINDOW_SIZE, PlaylistButton, PlaylistRow, Rect,
-    Skin, SoftwareCanvas, UiAction, UiModel, VIS_WINDOW_SIZE, equalizer_action, equalizer_hit_test,
-    equalizer_layout, playlist_action, playlist_hit_test, playlist_layout, render_equalizer,
-    render_playlist, render_visualization, visualization_hit_test, visualization_layout,
+    ActiveSkin, EQ_WINDOW_SIZE, HitTarget, PLAYLIST_ROW_HEIGHT, PLAYLIST_WINDOW_SIZE,
+    PlaylistButton, PlaylistRow, Rect, Skin, SoftwareCanvas, UiAction, UiModel, VIS_WINDOW_SIZE,
+    equalizer_action, equalizer_hit_test, equalizer_layout, playlist_action, playlist_hit_test,
+    playlist_layout, render_equalizer, render_playlist, render_visualization,
+    visualization_hit_test, visualization_layout,
 };
 
 fn status(position: Duration, duration: Option<Duration>) -> PlayerStatus {
@@ -93,9 +94,8 @@ fn pixel_at(canvas: &SoftwareCanvas, rect: Rect) -> wa_ui::Color {
 
 #[test]
 fn the_playlist_lists_the_tracks_it_is_given() {
-    let skin = Skin::builtin();
     let model = playlist_model();
-    let layout = playlist_layout(skin);
+    let layout = playlist_layout();
     let canvas = rendered_playlist(&model);
 
     assert_eq!(canvas.width(), 275);
@@ -137,7 +137,6 @@ fn the_playlist_lists_the_tracks_it_is_given() {
 
 #[test]
 fn playlist_scrolling_stays_in_range() {
-    let skin = Skin::builtin();
     let mut model = UiModel::new(status(Duration::ZERO, Some(Duration::from_secs(10))));
     model.playlist = (0..30)
         .map(|index| PlaylistRow {
@@ -149,13 +148,18 @@ fn playlist_scrolling_stays_in_range() {
         .collect();
     model.scroll = usize::MAX;
 
-    let layout = playlist_layout(skin);
+    let layout = playlist_layout();
     let canvas = rendered_playlist(&model);
 
     let first_row_y = layout.list.y + 2;
-    let last_row_y = layout.list.y + 11 * 16 + 2;
-    let first = playlist_hit_test(layout.list.x + 2, first_row_y, &model, skin);
-    let last = playlist_hit_test(layout.list.x + 2, last_row_y, &model, skin);
+    // The last row that fits in the list.
+    let rows = layout.list.height / PLAYLIST_ROW_HEIGHT;
+    let last_row_y = layout.list.y + (rows - 1) * PLAYLIST_ROW_HEIGHT + 2;
+    // The classic draws its buttons over the bottom left of the track list,
+    // so the rows are hit to the right of them.
+    let x = layout.list.x + 160;
+    let first = playlist_hit_test(x, first_row_y, &model);
+    let last = playlist_hit_test(x, last_row_y, &model);
 
     assert!(
         matches!(first, Some(HitTarget::PlaylistRow(index)) if (1..30).contains(&index)),
@@ -180,11 +184,11 @@ fn playlist_scrolling_stays_in_range() {
 fn double_clicking_a_row_plays_it() {
     let skin = Skin::builtin();
     let model = playlist_model();
-    let layout = playlist_layout(skin);
+    let layout = playlist_layout();
 
     let x = layout.list.x + 2;
     let y = layout.list.y + 2 * 16 + 2;
-    let target = playlist_hit_test(x, y, &model, skin);
+    let target = playlist_hit_test(x, y, &model);
 
     assert_eq!(target, Some(HitTarget::PlaylistRow(2)));
     assert_eq!(
@@ -273,7 +277,6 @@ fn equalizer_sliders_clamp_to_plus_minus_twelve_db() {
 
 #[test]
 fn the_playlist_has_the_originals_buttons() {
-    let skin = Skin::builtin();
     let model = playlist_model();
 
     // The classic draws add, remove, select and misc at the bottom left of
@@ -285,13 +288,13 @@ fn the_playlist_has_the_originals_buttons() {
         (PlaylistButton::Misc, 101),
     ] {
         assert_eq!(
-            playlist_hit_test(x, 232 - 66 + 9, &model, skin),
+            playlist_hit_test(x, 232 - 66 + 9, &model),
             Some(HitTarget::PlaylistButton(button)),
             "the {button:?} button"
         );
     }
     assert_eq!(
-        playlist_hit_test(231, 232 - 66 + 9, &model, skin),
+        playlist_hit_test(231, 232 - 66 + 9, &model),
         Some(HitTarget::PlaylistButton(PlaylistButton::List)),
         "the list button"
     );

@@ -186,6 +186,66 @@ def shuffle_repeat(x, y):
     return gradient(local_x, y % 15, width, 15, colour, (24, 24, 30))
 
 
+def playlist_title(x, y, active):
+    """The playlist window's title bar: a cap, a strip and a cap."""
+    if x < 25:
+        return button(x, y, 25, 20, 0)
+    if 127 <= x < 152:
+        return button(x - 127, y, 25, 20, 1)
+    if 26 <= x < 126:
+        return button(x - 26, y, 100, 20, 2)
+    return (0, 0, 0)
+
+
+def playlist_button(x, y, is_pressed):
+    """One of the five buttons at the foot of the playlist window."""
+    for column, index in ((0, 0), (54, 1), (104, 2), (154, 3), (204, 4)):
+        start = column + 23 if is_pressed else column
+        if start <= x < start + 22:
+            if is_pressed:
+                return pressed(x - start, y, 22, 18, index)
+            return button(x - start, y, 22, 18, index)
+    return (0, 0, 0)
+
+
+def playlist_skin(x, y):
+    """The classic's playlist window art.
+
+    The title bar is in the first two rows, the borders and the scrollbar
+    in the third, the bottom strip in the fourth and the buttons at the
+    foot.
+    """
+    if y < 20:
+        return playlist_title(x, y, True)
+    if 21 <= y < 41:
+        return playlist_title(x, y - 21, False)
+    if 42 <= y < 71:
+        if x < 12:
+            return gradient(x, y - 42, 12, 29, (60, 60, 70), (24, 24, 30))
+        if 31 <= x < 36:
+            return gradient(x - 31, y - 42, 5, 29, (60, 60, 70), (24, 24, 30))
+        if 36 <= x < 44:
+            return gradient(x - 36, y - 42, 8, 29, (40, 40, 50), (20, 20, 26))
+        if 44 <= x < 51:
+            return gradient(x - 44, y - 42, 7, 29, (60, 60, 70), (24, 24, 30))
+        if 52 <= x < 60:
+            return button(x - 52, y - 53, 8, 29, 0)
+        if 61 <= x < 69:
+            return pressed(x - 61, y - 53, 8, 29, 0)
+        return (0, 0, 0)
+    if 72 <= y < 110:
+        if x < 125:
+            return gradient(x, y - 72, 125, 38, (60, 60, 70), (24, 24, 30))
+        return gradient(x - 126, y - 72, 150, 38, (60, 60, 70), (24, 24, 30))
+    if 111 <= y < 129:
+        return playlist_button(x, y - 111, True)
+    if 130 <= y < 148:
+        return playlist_button(x, y - 130, False)
+    if 149 <= y < 167:
+        return playlist_button(x, y - 149, False)
+    return (0, 0, 0)
+
+
 def make_text_bmp():
     """155x18: 5x6 glyphs, 31 cells per row, 3 rows (ASCII 32-126)."""
     def pixel(x, y):
@@ -263,6 +323,8 @@ def main():
     entries["genex.bmp"] = make_gen_bmp()
     entries["eqmain.bmp"] = bmp24(275, 116, lambda x, y: panel(x, y, 275, 116))
     entries["plext.bmp"] = bmp24(275, 232, lambda x, y: panel(x, y, 275, 232))
+    # The playlist window's frame, in the classic's own places.
+    entries["pledit.bmp"] = bmp24(280, 186, playlist_skin)
     entries["eq_ex.bmp"] = bmp24(288, 18, lambda x, y: panel(x, y, 288, 18))
 
     entries["pledit.txt"] = (

@@ -281,6 +281,56 @@ impl ActiveSkin {
     pub fn position_thumb(&self, pressed: bool) -> Option<Sprite> {
         self.cut("posbar.bmp", if pressed { 278 } else { 248 }, 0, 29, 10)
     }
+
+    /// The classic's playlist window frame, when the skin has one.
+    ///
+    /// The frame is in `pledit.bmp`: the title bar in its three pieces,
+    /// the border columns, the bottom strip and the scrollbar.
+    pub fn playlist_frame(&self, active: bool) -> Option<PlaylistFrame> {
+        // The title bar has a row for the focused window and one for the
+        // window that is not focused.
+        let row = if active { 0 } else { 21 };
+        Some(PlaylistFrame {
+            title_left: self.cut("pledit.bmp", 0, row, 25, 20)?,
+            title_middle: self.cut("pledit.bmp", 127, row, 25, 20)?,
+            title_right: self.cut("pledit.bmp", 26, row, 100, 20)?,
+            left: self.cut("pledit.bmp", 0, 42, 12, 29)?,
+            right: self.cut("pledit.bmp", 31, 42, 5, 29)?,
+            scroll_frame: self.cut("pledit.bmp", 44, 42, 7, 29)?,
+            bottom_left: self.cut("pledit.bmp", 0, 72, 125, 38)?,
+            bottom_right: self.cut("pledit.bmp", 126, 72, 150, 38)?,
+            scroll_track: self.cut("pledit.bmp", 36, 42, 8, 29)?,
+            scroll_thumb: self.cut("pledit.bmp", 52, 53, 8, 29)?,
+            scroll_thumb_pressed: self.cut("pledit.bmp", 61, 53, 8, 29)?,
+        })
+    }
+}
+
+/// The classic's playlist window frame, cut out of `pledit.bmp`.
+#[derive(Debug)]
+pub struct PlaylistFrame {
+    /// The title bar's left cap.
+    pub title_left: Sprite,
+    /// The title bar's middle strip, which is repeated.
+    pub title_middle: Sprite,
+    /// The title bar's right cap.
+    pub title_right: Sprite,
+    /// The left border column.
+    pub left: Sprite,
+    /// The right border column.
+    pub right: Sprite,
+    /// The scrollbar's frame.
+    pub scroll_frame: Sprite,
+    /// The bottom strip's left part.
+    pub bottom_left: Sprite,
+    /// The bottom strip's right part.
+    pub bottom_right: Sprite,
+    /// The scrollbar's track.
+    pub scroll_track: Sprite,
+    /// The scrollbar's thumb.
+    pub scroll_thumb: Sprite,
+    /// The scrollbar's thumb, while it is pressed.
+    pub scroll_thumb_pressed: Sprite,
 }
 
 /// The classic title bar button art, when the skin has it.

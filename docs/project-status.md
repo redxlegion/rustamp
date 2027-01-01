@@ -54,6 +54,11 @@
   balance sliders from `volume.bmp` and `balance.bmp` and the position bar from
   `posbar.bmp`. A skin without the art keeps the built-in buttons. The equalizer and
   playlist buttons are lit while their windows are open, the way the original lights them.
+- **The playlist window is skinned too.** Its frame comes from `pledit.bmp`: the title
+  bar in its three pieces, the border columns, the bottom strip and the scrollbar. Its
+  five buttons come from the same sprite, the plain art in the bottom row and the
+  pressed art beside it, the way the original keeps them. The list sits between the
+  border columns, the way the original puts it.
 
 ### 2027-01-01 — the GPU path does not keep the pointer waiting
 
