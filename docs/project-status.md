@@ -38,7 +38,9 @@
   pointer. A submenu now stays open while the pointer is over the panel it belongs to.
 - **The windows keep their places.** The place of every window is written to the
   configuration file when the application closes, and the windows come back where they
-  were the next time it starts.
+  were the next time it starts. A platform that cannot place a window ignores the
+  places: Wayland lets the compositor choose where a window appears, and it does not
+  tell the application where the window is.
 - **The main window follows the original.** The spectrum analyzer sits directly under
   the time, the bitrate and the sample rate between the song title and the volume
   slider, and the position bar between the transport buttons and the top of the window.

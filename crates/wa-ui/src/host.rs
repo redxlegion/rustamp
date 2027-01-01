@@ -463,6 +463,10 @@ pub struct WindowPlacement {
 ///
 /// The host reads the places when it creates the windows and writes them
 /// when the user moves one, so the windows come back where they were.
+///
+/// A platform that cannot place a window ignores the places: Wayland lets
+/// the compositor choose where a window appears, and it does not tell the
+/// application where the window is.
 #[derive(Debug, Clone, Default)]
 pub struct WindowPositions {
     inner: Arc<Mutex<Vec<WindowPlacement>>>,
