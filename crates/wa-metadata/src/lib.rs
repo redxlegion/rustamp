@@ -16,7 +16,7 @@ use lofty::picture::PictureType;
 use lofty::tag::{ItemKey, ItemValue, Tag};
 use std::collections::BTreeMap;
 use std::fs::File;
-use std::io::{BufReader, Cursor, Read, Seek};
+use std::io::{BufReader, Cursor, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use thiserror::Error;
 
@@ -194,7 +194,10 @@ pub fn read_bytes(bytes: &[u8]) -> Result<FileMetadata, MetadataError> {
 ///
 /// `path` names the source in errors; it is the file path for `read` and
 /// [`BYTES_PATH`] for [`read_bytes`].
-fn read_from<R: Read + Seek>(reader: R, path: &Path) -> Result<FileMetadata, MetadataError> {
+fn read_from<R: Read + Seek>(mut reader: R, path: &Path) -> Result<FileMetadata, MetadataError> {
+    // The size of the source, for a bitrate the container does not declare.
+    let size = reader.seek(SeekFrom::End(0)).unwrap_or(0);
+    let _ = reader.seek(SeekFrom::Start(0));
     let tagged = lofty::probe::Probe::new(reader)
         .guess_file_type()
         .map_err(|err| MetadataError::Parse {
@@ -212,7 +215,7 @@ fn read_from<R: Read + Seek>(reader: R, path: &Path) -> Result<FileMetadata, Met
     Ok(FileMetadata {
         tags: tag.map(extract_tags).unwrap_or_default(),
         artwork: tag.map(extract_artwork).unwrap_or_default(),
-        properties: extract_properties(tagged.properties()),
+        properties: extract_properties(tagged.properties(), size),
         container: Some(format!("{:?}", tagged.file_type())),
     })
 }
@@ -230,6 +233,7 @@ pub fn read_properties(path: &Path) -> Result<AudioProperties, MetadataError> {
         path: path.to_path_buf(),
         source,
     })?;
+    let size = file.metadata().map_or(0, |metadata| metadata.len());
     let tagged = lofty::probe::Probe::new(BufReader::new(file))
         .guess_file_type()
         .map_err(|err| MetadataError::Parse {
@@ -241,7 +245,7 @@ pub fn read_properties(path: &Path) -> Result<AudioProperties, MetadataError> {
             path: path.to_path_buf(),
             reason: err.to_string(),
         })?;
-    Ok(extract_properties(tagged.properties()))
+    Ok(extract_properties(tagged.properties(), size))
 }
 
 /// Reads only the tags of `path`.
@@ -473,20 +477,33 @@ fn extract_artwork(tag: &Tag) -> Vec<Artwork> {
         .collect()
 }
 
-fn extract_properties(properties: &lofty::properties::FileProperties) -> AudioProperties {
+fn extract_properties(
+    properties: &lofty::properties::FileProperties,
+    size: u64,
+) -> AudioProperties {
     // Durations are bounded by file length, so narrowing milliseconds to u64 is safe.
     #[allow(clippy::cast_possible_truncation)]
     let duration_ms = properties.duration().as_millis() as u64;
+
+    // Some containers declare no bitrate at all: Ogg Vorbis, for example,
+    // reports none, and only the average is known. It is the file's size
+    // over its length, the way the classic measures it.
+    let declared = properties
+        .audio_bitrate()
+        .or_else(|| properties.overall_bitrate())
+        .filter(|bitrate| *bitrate > 0);
+    let bitrate = declared.or_else(|| {
+        (size > 0 && duration_ms > 0)
+            .then(|| u32::try_from(size.saturating_mul(8) / duration_ms).ok())
+            .flatten()
+            .filter(|kbps| *kbps > 0)
+    });
 
     AudioProperties {
         duration_ms: Some(duration_ms),
         sample_rate: properties.sample_rate(),
         channels: properties.channels().map(u16::from),
-        // Some containers report an unknown bitrate as zero.
-        bitrate: properties
-            .audio_bitrate()
-            .or_else(|| properties.overall_bitrate())
-            .filter(|bitrate| *bitrate > 0),
+        bitrate,
     }
 }
 
@@ -594,6 +611,23 @@ fn sniff_mime(data: &[u8]) -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_container_that_declares_no_bitrate_gets_one_from_its_size() {
+        // Ogg Vorbis declares no bitrate, so the average is the file's size
+        // over its length.
+        for name in ["chirp_44100_stereo.ogg", "tagged_44100_stereo.ogg"] {
+            let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../../fixtures/audio")
+                .join(name);
+            let properties = crate::read_properties(&path).expect("read properties");
+            assert!(
+                properties.bitrate.is_some_and(|kbps| kbps > 0),
+                "{name} should have a bitrate, got {:?}",
+                properties.bitrate
+            );
+        }
+    }
+
     use super::{MetadataError, ReplayGain, Tags, extract_tags, read, read_bytes, sniff_mime};
     use lofty::tag::{ItemKey, Tag, TagType};
     use std::path::{Path, PathBuf};

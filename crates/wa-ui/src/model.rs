@@ -53,6 +53,13 @@ pub struct UiModel {
     pub spectrum: SpectrumFrame,
     /// The focused widget of the main window, when one has the focus.
     pub focus: Option<FocusTarget>,
+    /// Whether the equalizer window is open.
+    ///
+    /// The main window lights its equalizer button while the window is
+    /// open, the way the original does.
+    pub equalizer_open: bool,
+    /// Whether the playlist window is open.
+    pub playlist_open: bool,
 }
 
 impl UiModel {
@@ -73,6 +80,8 @@ impl UiModel {
             },
             bands: Vec::new(),
             focus: None,
+            equalizer_open: false,
+            playlist_open: false,
         }
     }
 

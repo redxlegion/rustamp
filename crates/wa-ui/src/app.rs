@@ -214,6 +214,15 @@ impl UiApp {
         &self.model
     }
 
+    /// Says which of the child windows are open.
+    ///
+    /// The main window lights its equalizer and playlist buttons while
+    /// their windows are open, the way the original does.
+    pub fn set_open_windows(&mut self, equalizer: bool, playlist: bool) {
+        self.model.equalizer_open = equalizer;
+        self.model.playlist_open = playlist;
+    }
+
     /// Returns the latest status published by the player.
     #[must_use]
     pub fn player_status(&self) -> PlayerStatus {

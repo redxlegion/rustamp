@@ -1247,7 +1247,6 @@ struct Host {
     drag: Option<(WindowId, HitTarget)>,
     last_title_click: Option<(WindowId, Instant)>,
     last_row_click: Option<(WindowId, usize, Instant)>,
-    hidden: std::collections::HashSet<WindowId>,
     cursor: HashMap<WindowId, (f32, f32)>,
     last_tick: Option<Instant>,
     /// The last modifier state the window manager reported.
@@ -1301,7 +1300,6 @@ impl Host {
             drag: None,
             last_title_click: None,
             last_row_click: None,
-            hidden: std::collections::HashSet::new(),
             cursor: HashMap::new(),
             last_tick: None,
             modifiers: ModifiersState::empty(),
@@ -1729,111 +1727,111 @@ impl Host {
             (WindowKind::Visualization, layout.vis),
         ];
 
-        let mut windows: Vec<(WindowKind, Rect, Arc<Window>)> = Vec::new();
+        let mut states = Vec::new();
         for (kind, rect) in rects {
-            let attributes = Window::default_attributes()
-                .with_title(kind.title())
-                .with_inner_size(winit::dpi::PhysicalSize::new(
-                    u32::try_from(rect.width.max(1)).unwrap_or(1),
-                    u32::try_from(rect.height.max(1)).unwrap_or(1),
-                ))
-                .with_position(winit::dpi::PhysicalPosition::new(rect.x, rect.y))
-                .with_resizable(false)
-                .with_decorations(false)
-                .with_window_level(if self.options.always_on_top {
-                    WindowLevel::AlwaysOnTop
-                } else {
-                    WindowLevel::Normal
-                });
-
-            let window = event_loop.create_window(attributes).map_err(|err| {
-                let error = err.to_string();
-                UiError::Host(current_format(
-                    StringId::ErrorWindowCreate,
-                    &[("window", kind.title()), ("error", error.as_str())],
-                ))
-            })?;
-            windows.push((kind, rect, Arc::new(window)));
+            states.push(self.make_window(event_loop, kind, rect)?);
         }
+        self.windows = states;
+        Ok(())
+    }
+
+    /// Creates one window of `kind` at `rect`, with its surface.
+    ///
+    /// The window comes back where it was moved to the last time, or at
+    /// the place the layout gives it.
+    fn make_window(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        kind: WindowKind,
+        rect: Rect,
+    ) -> Result<WindowState, UiError> {
+        let attributes = Window::default_attributes()
+            .with_title(kind.title())
+            .with_inner_size(winit::dpi::PhysicalSize::new(
+                u32::try_from(rect.width.max(1)).unwrap_or(1),
+                u32::try_from(rect.height.max(1)).unwrap_or(1),
+            ))
+            .with_position(winit::dpi::PhysicalPosition::new(rect.x, rect.y))
+            .with_resizable(false)
+            .with_decorations(false)
+            .with_window_level(if self.options.always_on_top {
+                WindowLevel::AlwaysOnTop
+            } else {
+                WindowLevel::Normal
+            });
+
+        let window = event_loop.create_window(attributes).map_err(|err| {
+            let error = err.to_string();
+            UiError::Host(current_format(
+                StringId::ErrorWindowCreate,
+                &[("window", kind.title()), ("error", error.as_str())],
+            ))
+        })?;
 
         // The display's scale factor turns logical sizes into the physical
         // pixels the window actually needs; without it a HiDPI display
         // shows every window at a fraction of its intended size.
-        self.display_scale = display_scale_for(windows[0].2.scale_factor());
-        // The place of every window, in physical pixels: the application
-        // keeps them itself, so that the snapping and the groups work on a
-        // platform that does not report where a window is.
-        let mut places = Vec::with_capacity(windows.len());
-        for (kind, rect, window) in &windows {
-            let physical = self.display_scale;
-            let _ = window.request_inner_size(winit::dpi::PhysicalSize::new(
-                u32::try_from(rect.width.max(1)).unwrap_or(1) * physical,
-                u32::try_from(rect.height.max(1)).unwrap_or(1) * physical,
-            ));
-            // A window that was moved the last time comes back where it
-            // was; the others take the place the layout gives them.
-            let place = self.options.window_positions.get(*kind);
-            let (x, y) = place.unwrap_or((
-                rect.x * i32::try_from(physical).unwrap_or(1),
-                rect.y * i32::try_from(physical).unwrap_or(1),
-            ));
-            window.set_outer_position(winit::dpi::PhysicalPosition::new(x, y));
-            places.push((x, y));
-        }
+        self.display_scale = display_scale_for(window.scale_factor());
+        let physical = self.display_scale;
+        let _ = window.request_inner_size(winit::dpi::PhysicalSize::new(
+            u32::try_from(rect.width.max(1)).unwrap_or(1) * physical,
+            u32::try_from(rect.height.max(1)).unwrap_or(1) * physical,
+        ));
+        // A window that was moved the last time comes back where it was;
+        // the others take the place the layout gives them.
+        let (x, y) = self.options.window_positions.get(kind).unwrap_or((
+            rect.x * i32::try_from(physical).unwrap_or(1),
+            rect.y * i32::try_from(physical).unwrap_or(1),
+        ));
+        window.set_outer_position(winit::dpi::PhysicalPosition::new(x, y));
 
-        let display_handle = OwnedDisplayHandle(
-            windows[0]
-                .2
-                .display_handle()
-                .map_err(|err| UiError::Host(format!("cannot read display handle: {err}")))?
-                .as_raw(),
-        );
-        let context = Context::new(display_handle)
-            .map_err(|err| UiError::Host(format!("cannot create softbuffer context: {err}")))?;
-
-        let mut states = Vec::new();
-        for ((kind, _rect, window), place) in windows.into_iter().zip(places) {
-            let window_handle = OwnedWindowHandle(
+        // The popups draw through the same context as the windows.
+        if self.context.is_none() {
+            let display_handle = OwnedDisplayHandle(
                 window
-                    .window_handle()
-                    .map_err(|err| UiError::Host(format!("cannot read window handle: {err}")))?
+                    .display_handle()
+                    .map_err(|err| UiError::Host(format!("cannot read display handle: {err}")))?
                     .as_raw(),
             );
-            let mut surface = Surface::new(&context, window_handle)
-                .map_err(|err| UiError::Host(format!("cannot create surface: {err}")))?;
+            let context = Context::new(display_handle)
+                .map_err(|err| UiError::Host(format!("cannot create softbuffer context: {err}")))?;
+            self.context = Some(context);
+        }
+        let window_handle = OwnedWindowHandle(
+            window
+                .window_handle()
+                .map_err(|err| UiError::Host(format!("cannot read window handle: {err}")))?
+                .as_raw(),
+        );
+        let mut surface = Surface::new(self.context.as_ref().expect("context"), window_handle)
+            .map_err(|err| UiError::Host(format!("cannot create surface: {err}")))?;
 
-            let size = window.inner_size();
-            if let (Some(width), Some(height)) =
-                (NonZeroU32::new(size.width), NonZeroU32::new(size.height))
-            {
-                surface
-                    .resize(width, height)
-                    .map_err(|err| UiError::Host(format!("cannot resize surface: {err}")))?;
-            }
-
-            tracing::info!(
-                window = kind.title(),
-                width = size.width,
-                height = size.height,
-                "the window is created"
-            );
-            states.push(WindowState {
-                kind,
-                window,
-                surface,
-                gpu: None,
-                pending_gpu: None,
-                shaded: false,
-                painted: false,
-                place,
-                group: self.next_group(),
-            });
+        let size = window.inner_size();
+        if let (Some(width), Some(height)) =
+            (NonZeroU32::new(size.width), NonZeroU32::new(size.height))
+        {
+            surface
+                .resize(width, height)
+                .map_err(|err| UiError::Host(format!("cannot resize surface: {err}")))?;
         }
 
-        self.windows = states;
-        // The popups draw through the same context as the windows.
-        self.context = Some(context);
-        Ok(())
+        tracing::info!(
+            window = kind.title(),
+            width = size.width,
+            height = size.height,
+            "the window is created"
+        );
+        Ok(WindowState {
+            kind,
+            window: Arc::new(window),
+            surface,
+            gpu: None,
+            pending_gpu: None,
+            shaded: false,
+            painted: false,
+            place: (x, y),
+            group: self.next_group(),
+        })
     }
 
     fn draw_window(&mut self, window_id: WindowId) {
@@ -1883,6 +1881,10 @@ impl Host {
                     // not given up on.
                 }
                 GpuFrame::Skipped => {
+                    // The driver had no image, and the wait for one took the
+                    // frame's time. The pointer waited too, so the frame
+                    // counts against the GPU path.
+                    self.note_gpu_frame(elapsed);
                     // The driver had no image. A window that is not painted
                     // is a window that is not there, so the software canvas
                     // takes over once the GPU has had its chance.
@@ -1902,6 +1904,7 @@ impl Host {
         }
 
         let mut canvas = SoftwareCanvas::new(width.get(), height.get());
+        self.note_open_windows();
         let model = self.app.model();
         let shaded = self.windows[index].shaded;
         // The main window keeps the highlight while its menu is open, the way
@@ -2308,13 +2311,14 @@ impl Host {
             return;
         }
 
-        // The EQ and playlist toggles hide or show their window.
+        // The EQ and playlist toggles take their window away or bring it
+        // back.
         if matches!(target, HitTarget::EqualizerToggle) {
-            self.toggle_window_visible(WindowKind::Equalizer);
+            self.toggle_window_visible(event_loop, WindowKind::Equalizer);
             return;
         }
         if matches!(target, HitTarget::PlaylistToggle) {
-            self.toggle_window_visible(WindowKind::Playlist);
+            self.toggle_window_visible(event_loop, WindowKind::Playlist);
             return;
         }
 
@@ -2379,7 +2383,7 @@ impl Host {
             HostCommand::SetAlwaysOnTop(on) => self.set_always_on_top(on),
             HostCommand::SetDoubleSize(on) => self.set_double_size(on),
             HostCommand::SetEasyMove(on) => self.set_easy_move(on),
-            HostCommand::ToggleWindow(kind) => self.toggle_window_visible(kind),
+            HostCommand::ToggleWindow(kind) => self.toggle_window_visible(event_loop, kind),
             HostCommand::SeekRelative(seconds) => self.seek_relative(seconds),
             HostCommand::PlayOffset(offset) => self.play_offset(offset),
             HostCommand::PlayFirst => self.play_index(0),
@@ -2494,23 +2498,67 @@ impl Host {
     /// Closes the window of `window_id`.
     ///
     /// The main window's close button ends the application; the other
-    /// windows' close buttons hide them, and the main window's toggles bring
-    /// them back.
+    /// windows' close buttons take them away, and the main window's toggles
+    /// bring them back.
+    ///
+    /// The window is destroyed, not hidden: on Wayland the compositor owns
+    /// the geometry and `set_visible` does nothing, so hiding a window
+    /// would leave it on the screen.
     fn close_window(&mut self, event_loop: &ActiveEventLoop, window_id: WindowId) {
-        let Some(state) = self
+        let Some(kind) = self
             .windows
             .iter()
             .find(|state| state.window.id() == window_id)
+            .map(|state| state.kind)
         else {
             return;
         };
-        if state.kind == WindowKind::Main {
+        if kind == WindowKind::Main {
             event_loop.exit();
             return;
         }
-        let id = state.window.id();
-        self.hidden.insert(id);
-        state.window.set_visible(false);
+        self.destroy_window(kind);
+    }
+
+    /// Says which of the child windows are open.
+    ///
+    /// The main window lights the equalizer and playlist buttons while
+    /// their windows are open, the way the original lights them.
+    fn note_open_windows(&mut self) {
+        self.app.set_open_windows(
+            self.windows
+                .iter()
+                .any(|state| state.kind == WindowKind::Equalizer),
+            self.windows
+                .iter()
+                .any(|state| state.kind == WindowKind::Playlist),
+        );
+    }
+
+    /// Destroys the window of `kind`, so that it is not there.
+    ///
+    /// The window's state goes with it: the surface, the GPU canvas and
+    /// the place the application kept for it. The window comes back, where
+    /// it was moved to, when its toggle is pressed again.
+    fn destroy_window(&mut self, kind: WindowKind) {
+        let Some(index) = self.windows.iter().position(|state| state.kind == kind) else {
+            return;
+        };
+        let id = self.windows[index].window.id();
+        self.windows.remove(index);
+        self.cursor.remove(&id);
+        if self.focused == Some(id) {
+            self.focused = None;
+        }
+        if self.drag.is_some_and(|(drag_id, _)| drag_id == id) {
+            self.drag = None;
+        }
+        if self
+            .last_row_click
+            .is_some_and(|(row_id, _, _)| row_id == id)
+        {
+            self.last_row_click = None;
+        }
     }
 
     /// The level under the pointer, and the pointer's place in it.
@@ -3063,7 +3111,7 @@ impl Host {
             && let Some(action) = focus_key_action(&event.logical_key, self.modifiers)
         {
             if action == UiAction::ActivateFocus {
-                self.activate_focus();
+                self.activate_focus(event_loop);
             } else {
                 let _ = self.app.handle_action(action);
             }
@@ -3110,12 +3158,12 @@ impl Host {
     /// The application says what activating the focused widget means; the
     /// window buttons open their window, which only the host can do, and every
     /// other widget is activated by the application.
-    fn activate_focus(&mut self) {
+    fn activate_focus(&mut self, event_loop: &ActiveEventLoop) {
         let Some(action) = self.app.focus_activation() else {
             return;
         };
         match action {
-            UiAction::ToggleWindow(kind) => self.toggle_window_visible(kind),
+            UiAction::ToggleWindow(kind) => self.toggle_window_visible(event_loop, kind),
             UiAction::OpenFiles => self.open_files_dialog(),
             action => {
                 let _ = self.app.handle_action(action);
@@ -3231,19 +3279,32 @@ impl Host {
         };
     }
 
-    /// Hides or shows the window of `kind`, if it exists.
-    fn toggle_window_visible(&mut self, kind: WindowKind) {
-        let Some(state) = self.windows.iter().find(|state| state.kind == kind) else {
+    /// Takes the window of `kind` away, or brings it back.
+    ///
+    /// A window that is there is destroyed; one that is not is created at
+    /// the place the layout gives it, or where it was moved to.
+    fn toggle_window_visible(&mut self, event_loop: &ActiveEventLoop, kind: WindowKind) {
+        if kind == WindowKind::Main {
             return;
-        };
-        let id = state.window.id();
-        let visible = !self.hidden.contains(&id);
-        if visible {
-            self.hidden.remove(&id);
-        } else {
-            self.hidden.insert(id);
         }
-        state.window.set_visible(visible);
+        if self.windows.iter().any(|state| state.kind == kind) {
+            self.destroy_window(kind);
+            return;
+        }
+        let layout = docked_layout((0, 0), self.layout_scale(), MAIN_WINDOW_SIZE.1);
+        let rect = match kind {
+            WindowKind::Main => layout.main,
+            WindowKind::Equalizer => layout.eq,
+            WindowKind::Playlist => layout.playlist,
+            WindowKind::Visualization => layout.vis,
+        };
+        match self.make_window(event_loop, kind, rect) {
+            Ok(state) => {
+                state.window.request_redraw();
+                self.windows.push(state);
+            }
+            Err(err) => tracing::warn!("cannot create the window: {err}"),
+        }
     }
 
     fn toggle_shade(&mut self, window_id: WindowId) {
@@ -3455,9 +3516,7 @@ impl ApplicationHandler for Host {
         let due = self.open_pending_submenu(now);
 
         for state in &self.windows {
-            if !self.hidden.contains(&state.window.id()) {
-                state.window.request_redraw();
-            }
+            state.window.request_redraw();
         }
         // The popup is redrawn too, so the highlighted item follows the
         // pointer and the keyboard.

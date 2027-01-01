@@ -196,6 +196,91 @@ impl ActiveSkin {
             canvas.blit(&sprite, rect);
         }
     }
+
+    /// The transport button's art, in the normal or the pressed state.
+    ///
+    /// The classic draws its six transport buttons from `cbuttons.bmp`: the
+    /// first five are 23 pixels wide, the eject button is 22, and the
+    /// pressed row is under the normal one.
+    pub fn transport_button(&self, index: usize, pressed: bool) -> Option<Sprite> {
+        const X: [u32; 6] = [0, 23, 46, 69, 92, 114];
+        const WIDTH: [u32; 6] = [23, 23, 23, 23, 23, 22];
+        let x = *X.get(index)?;
+        let y = if pressed { 18 } else { 0 };
+        // The eject button is a little shorter than the others.
+        let height = if index == 5 { 16 } else { 18 };
+        self.cut("cbuttons.bmp", x, y, WIDTH[index], height)
+    }
+
+    /// The shuffle button's art.
+    ///
+    /// The classic keeps the four states of the button in `shufrep.bmp`: the
+    /// normal one, the pressed one, the lit one and the lit pressed one.
+    ///
+    /// The art is 46 pixels wide: the classic's repeat button is drawn
+    /// over the last column of the shuffle button.
+    pub fn shuffle_button(&self, on: bool, pressed: bool) -> Option<Sprite> {
+        let y = u32::from(on) * 30 + u32::from(pressed) * 15;
+        self.cut("shufrep.bmp", 28, y, 46, 15)
+    }
+
+    /// The repeat button's art.
+    pub fn repeat_button(&self, on: bool, pressed: bool) -> Option<Sprite> {
+        let y = u32::from(on) * 30 + u32::from(pressed) * 15;
+        self.cut("shufrep.bmp", 0, y, 28, 15)
+    }
+
+    /// The equalizer window's button, in the normal or the pressed state.
+    ///
+    /// The button is lit while its window is open, the way the classic
+    /// lights it.
+    pub fn equalizer_button(&self, on: bool, pressed: bool) -> Option<Sprite> {
+        let x = if pressed { 46 } else { 0 };
+        let y = 61 + u32::from(on) * 12;
+        self.cut("shufrep.bmp", x, y, 23, 12)
+    }
+
+    /// The playlist window's button, in the normal or the pressed state.
+    pub fn playlist_button(&self, on: bool, pressed: bool) -> Option<Sprite> {
+        let x = if pressed { 69 } else { 23 };
+        let y = 61 + u32::from(on) * 12;
+        self.cut("shufrep.bmp", x, y, 23, 12)
+    }
+
+    /// The volume slider's background, in the colour of `level`.
+    ///
+    /// The classic keeps 28 backgrounds in `volume.bmp`, one for each step
+    /// of the slider, and the level picks the one that is drawn.
+    pub fn volume_background(&self, level: u8) -> Option<Sprite> {
+        let frame = u32::from(level) * 27 / 255;
+        self.cut("volume.bmp", 0, frame * 15, 68, 15)
+    }
+
+    /// The volume slider's knob.
+    pub fn volume_knob(&self, pressed: bool) -> Option<Sprite> {
+        self.cut("volume.bmp", if pressed { 0 } else { 15 }, 420, 14, 11)
+    }
+
+    /// The balance slider's background, in the colour of `level`.
+    pub fn balance_background(&self, level: u8) -> Option<Sprite> {
+        let frame = u32::from(level.min(127)) * 27 / 127;
+        self.cut("balance.bmp", 9, frame * 15, 38, 15)
+    }
+
+    /// The balance slider's knob.
+    pub fn balance_knob(&self, pressed: bool) -> Option<Sprite> {
+        self.cut("balance.bmp", if pressed { 0 } else { 15 }, 422, 14, 11)
+    }
+
+    /// The position bar's background.
+    pub fn position_background(&self) -> Option<Sprite> {
+        self.cut("posbar.bmp", 0, 0, 248, 10)
+    }
+
+    /// The position bar's thumb.
+    pub fn position_thumb(&self, pressed: bool) -> Option<Sprite> {
+        self.cut("posbar.bmp", if pressed { 278 } else { 248 }, 0, 29, 10)
+    }
 }
 
 /// The classic title bar button art, when the skin has it.

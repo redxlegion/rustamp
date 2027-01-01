@@ -188,11 +188,12 @@ fn audio_properties_are_reported() {
 }
 
 #[test]
-fn unknown_bitrates_are_reported_as_absent() {
-    // The native Vorbis encoder used to build the fixture does not record a bitrate.
+fn a_container_without_a_declared_bitrate_gets_one_from_its_size() {
+    // The native Vorbis encoder used to build the fixture does not record a
+    // bitrate, so the average is the file's size over its length.
     let metadata = read(&fixture("tagged_44100_stereo.ogg")).expect("read");
 
-    assert_eq!(metadata.properties.bitrate, None);
+    assert!(metadata.properties.bitrate.is_some_and(|kbps| kbps > 0));
 }
 
 #[test]

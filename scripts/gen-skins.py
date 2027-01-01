@@ -86,6 +86,106 @@ def glyph_pixel(seed: int, px: int, py: int, gw: int, gh: int) -> bool:
     return (value & 1) == 1
 
 
+def pressed(x, y, w, h, label_index):
+    """The same button, pressed: the classic's pressed buttons are darker."""
+    r, g, b = button(x, y, w, h, label_index)
+    return (r // 2, g // 2, b // 2)
+
+
+def transport_button(x, y):
+    """The classic's six transport buttons, in two rows.
+
+    The first five buttons are 23 pixels wide, the eject button is 22, and
+    the pressed row is under the normal one.
+    """
+    if x < 114:
+        index = x // 23
+        local_x = x % 23
+        width = 23
+    else:
+        index = 5
+        local_x = x - 114
+        width = 22
+    if y < 18:
+        return button(local_x, y, width, 18, index)
+    return pressed(local_x, y - 18, width, 18, index)
+
+
+def position_bar(x, y):
+    """The position bar: the bar itself, the thumb and the pressed thumb."""
+    if x >= 248:
+        local_x = x - 248
+        if local_x >= 29:
+            return pressed(local_x - 29, y, 29, 10, 0)
+        return button(local_x, y, 29, 10, 0)
+    return gradient(x, y, 248, 10, (90, 90, 100), (20, 20, 26))
+
+
+def level_colour(frame):
+    """The colour of a slider background: green at the top, red at the bottom."""
+    t = min(1.0, max(0.0, frame / 27.0))
+    if t < 0.5:
+        return (int(60 + 195 * (t * 2.0)), 255, 0)
+    return (255, int(255 - 255 * ((t - 0.5) * 2.0)), 0)
+
+
+def slider_sprite(x, y, width, bar_x):
+    """A slider: 28 backgrounds of the bar, and the knob at the bottom."""
+    if y >= 420:
+        index = 0 if x < 15 else 1
+        return button(x % 15, y - 420, 14, 11, index)
+    colour = level_colour(y // 15)
+    dark = tuple(max(0, c - 40) for c in colour)
+    return gradient(x - bar_x, y % 15, width, 15, colour, dark)
+
+
+def volume_sprite(x, y):
+    """The volume slider's sprite."""
+    return slider_sprite(x, y, 68, 0)
+
+
+def balance_sprite(x, y):
+    """The balance slider's sprite: its bar starts 9 pixels in."""
+    return slider_sprite(x, y, 38, 9)
+
+
+def shuffle_repeat(x, y):
+    """The shuffle, repeat, equalizer and playlist buttons.
+
+    The shuffle and repeat buttons keep their four states in the first 60
+    rows, and the equalizer and playlist buttons the lower ones.
+    """
+    if y >= 61:
+        lit = y >= 73
+        if x >= 46:
+            index = (x - 46) // 23
+            local_x = (x - 46) % 23
+            is_pressed = True
+        else:
+            index = x // 23
+            local_x = x % 23
+            is_pressed = False
+        if local_x >= 23 or index > 1:
+            return (0, 0, 0)
+        colour = (60, 190, 90) if lit else (52, 52, 62)
+        if is_pressed:
+            colour = tuple(c // 2 for c in colour)
+        return gradient(local_x, y - (73 if lit else 61), 23, 12, colour, (24, 24, 30))
+    if x < 28:
+        local_x, width, index = x, 28, 0
+    elif x < 75:
+        local_x, width, index = x - 28, 47, 1
+    else:
+        return (0, 0, 0)
+    row = y // 15
+    lit = row >= 2
+    is_pressed = row % 2 == 1
+    colour = (60, 190, 90) if lit else (52, 52, 62)
+    if is_pressed:
+        colour = tuple(c // 2 for c in colour)
+    return gradient(local_x, y % 15, width, 15, colour, (24, 24, 30))
+
+
 def make_text_bmp():
     """155x18: 5x6 glyphs, 31 cells per row, 3 rows (ASCII 32-126)."""
     def pixel(x, y):
@@ -139,28 +239,23 @@ def main():
     entries["titlebar.bmp"] = bmp24(
         275, 14, lambda x, y: gradient(x, y, 275, 14, (80, 80, 96), (30, 30, 40))
     )
-    # Six 26x16 buttons in one strip.
-    entries["cbuttons.bmp"] = bmp24(
-        156, 16, lambda x, y: button(x % 26, y, 26, 16, x // 26)
-    )
+    # The classic's control buttons: six buttons of 23 pixels, the eject
+    # button 22, in two rows — the normal one and the pressed one.
+    entries["cbuttons.bmp"] = bmp24(136, 36, transport_button)
     entries["playpaus.bmp"] = bmp24(
         126, 16, lambda x, y: button(x % 21, y, 21, 16, x // 21)
     )
-    entries["posbar.bmp"] = bmp24(
-        176, 8, lambda x, y: gradient(x, y, 176, 8, (90, 90, 100), (20, 20, 26))
-    )
-    entries["volume.bmp"] = bmp24(
-        77, 12, lambda x, y: gradient(x, y, 77, 12, (110, 110, 120), (24, 24, 30))
-    )
-    entries["balance.bmp"] = bmp24(
-        77, 12, lambda x, y: gradient(x, y, 77, 12, (110, 110, 120), (24, 24, 30))
-    )
+    # The position bar: the bar itself, the thumb, and the pressed thumb.
+    entries["posbar.bmp"] = bmp24(307, 10, position_bar)
+    # The volume slider: 28 backgrounds, one for each step, and the knob.
+    entries["volume.bmp"] = bmp24(68, 433, volume_sprite)
+    # The balance slider: the same, with the bar 38 pixels wide.
+    entries["balance.bmp"] = bmp24(47, 433, balance_sprite)
     entries["monoster.bmp"] = bmp24(
         37, 14, lambda x, y: button(x, y, 37, 14, 0)
     )
-    entries["shufrep.bmp"] = bmp24(
-        37, 14, lambda x, y: button(x, y, 37, 14, 1)
-    )
+    # The shuffle, repeat, equalizer and playlist buttons.
+    entries["shufrep.bmp"] = bmp24(92, 85, shuffle_repeat)
     entries["text.bmp"] = make_text_bmp()
     entries["numbers.bmp"] = make_numbers_bmp(ex=False)
     entries["nums_ex.bmp"] = make_numbers_bmp(ex=True)

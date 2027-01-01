@@ -151,13 +151,26 @@ pub struct MainLayout {
     pub playlist_toggle: Rect,
 }
 
+/// How far the position bar's thumb travels, in pixels.
+///
+/// The classic seeks over the part of the bar that is not under the thumb,
+/// and the thumb is 29 pixels wide.
+pub const POSITION_SPAN: i32 = 218;
+/// How far the volume slider's knob travels, in pixels.
+const VOLUME_SPAN: i32 = 51;
+/// How far the balance slider's knob travels to either side, in pixels.
+const BALANCE_SPAN: i32 = 12;
+
 /// Returns the geometry of the main window.
 ///
-/// The arrangement follows the original: the time and the song title share
-/// the top of the window, the spectrum analyzer sits under the time, the
-/// bitrate and the sample rate under the song title, the sliders under
-/// them, the position bar above the transport buttons and the buttons at
-/// the bottom.
+/// The arrangement is the original's: the time is at the top left, the song
+/// title beside it, the spectrum analyzer under the time, the bitrate and
+/// the sample rate under the title, the sliders under them, the equalizer
+/// and playlist buttons beside the sliders, the position bar under them and
+/// the transport buttons at the bottom.
+///
+/// The places are the original's too, so that the art of a classic skin
+/// lands where the skin draws it.
 #[must_use]
 pub fn main_layout(skin: &Skin) -> MainLayout {
     MainLayout {
@@ -166,26 +179,65 @@ pub fn main_layout(skin: &Skin) -> MainLayout {
         minimize_button: Rect::new(244, 3, 9, 9),
         shade_button: Rect::new(254, 3, 9, 9),
         close_button: Rect::new(264, 3, 9, 9),
-        time_display: Rect::new(8, 18, 88, 20),
-        title: Rect::new(104, 18, 163, 20),
-        visualizer: Rect::new(8, 38, 88, 18),
-        info: Rect::new(104, 38, 88, 12),
-        volume: Rect::new(104, 50, 78, 12),
-        pan: Rect::new(190, 50, 77, 12),
-        shuffle: Rect::new(190, 64, 37, 12),
-        repeat: Rect::new(232, 64, 37, 12),
-        equalizer_toggle: Rect::new(190, 76, 37, 12),
-        playlist_toggle: Rect::new(232, 76, 37, 12),
+        time_display: Rect::new(36, 26, 51, 13),
+        title: Rect::new(111, 27, 154, 6),
+        visualizer: Rect::new(24, 43, 76, 16),
+        info: Rect::new(111, 43, 63, 12),
+        volume: Rect::new(107, 57, 68, 13),
+        pan: Rect::new(177, 57, 38, 13),
+        equalizer_toggle: Rect::new(219, 58, 23, 12),
+        playlist_toggle: Rect::new(242, 58, 23, 12),
+        shuffle: Rect::new(164, 89, 46, 15),
+        repeat: Rect::new(210, 89, 28, 15),
         buttons: [
-            (TransportButton::Previous, Rect::new(8, 90, 26, 16)),
-            (TransportButton::Play, Rect::new(38, 90, 26, 16)),
-            (TransportButton::Pause, Rect::new(68, 90, 26, 16)),
-            (TransportButton::Stop, Rect::new(98, 90, 26, 16)),
-            (TransportButton::Next, Rect::new(128, 90, 26, 16)),
-            (TransportButton::Eject, Rect::new(158, 90, 26, 16)),
+            (TransportButton::Previous, Rect::new(16, 88, 23, 18)),
+            (TransportButton::Play, Rect::new(39, 88, 23, 18)),
+            (TransportButton::Pause, Rect::new(62, 88, 23, 18)),
+            (TransportButton::Stop, Rect::new(85, 88, 23, 18)),
+            (TransportButton::Next, Rect::new(108, 88, 23, 18)),
+            (TransportButton::Eject, Rect::new(136, 89, 22, 16)),
         ],
-        position_bar: Rect::new(8, 78, 176, 8),
+        position_bar: Rect::new(16, 72, 248, 10),
     }
+}
+
+/// The fraction of the position bar at `x`.
+///
+/// The classic seeks over the part of the bar that is not under the thumb.
+fn position_fraction_at(rect: Rect, x: i32) -> f32 {
+    let offset = x - rect.x - 2;
+    (offset as f32 / POSITION_SPAN as f32).clamp(0.0, 1.0)
+}
+
+/// The volume at `x`.
+///
+/// The classic's knob travels 51 pixels.
+fn volume_fraction_at(rect: Rect, x: i32) -> f32 {
+    let offset = x - rect.x;
+    (offset as f32 / VOLUME_SPAN as f32).clamp(0.0, 1.0)
+}
+
+/// The balance at `x`.
+///
+/// The classic's knob travels 12 pixels to either side of the middle.
+fn pan_fraction_at(rect: Rect, x: i32) -> f32 {
+    let offset = x - rect.x - 12;
+    (offset as f32 / BALANCE_SPAN as f32).clamp(-1.0, 1.0)
+}
+
+/// The level of the volume slider, in steps of 255.
+///
+/// The classic keeps 28 backgrounds for the slider, and the level picks
+/// the one that is drawn.
+fn volume_level(volume: f32) -> u8 {
+    let level = round_to_i32(volume.clamp(0.0, 1.0) * 255.0);
+    u8::try_from(level).unwrap_or(u8::MAX)
+}
+
+/// The level of the balance slider, in steps of 127.
+fn balance_level(pan: f32) -> u8 {
+    let level = round_to_i32(pan.abs().clamp(0.0, 1.0) * 127.0);
+    u8::try_from(level).unwrap_or(u8::MAX)
 }
 
 /// Returns the rectangle of the focused widget, if it has one.
@@ -288,9 +340,11 @@ pub fn main_action(target: HitTarget, x: i32, skin: &Skin) -> Option<UiAction> {
         HitTarget::Button(TransportButton::Stop) => Some(UiAction::Stop),
         HitTarget::Button(TransportButton::Next) => Some(UiAction::Next),
         HitTarget::Button(TransportButton::Eject) => Some(UiAction::OpenFiles),
-        HitTarget::PositionBar => Some(UiAction::Seek(fraction_at(layout.position_bar, x))),
-        HitTarget::VolumeSlider => Some(UiAction::SetVolume(fraction_at(layout.volume, x))),
-        HitTarget::PanSlider => Some(UiAction::SetPan(fraction_at(layout.pan, x) * 2.0 - 1.0)),
+        HitTarget::PositionBar => {
+            Some(UiAction::Seek(position_fraction_at(layout.position_bar, x)))
+        }
+        HitTarget::VolumeSlider => Some(UiAction::SetVolume(volume_fraction_at(layout.volume, x))),
+        HitTarget::PanSlider => Some(UiAction::SetPan(pan_fraction_at(layout.pan, x))),
         HitTarget::ShuffleToggle => Some(UiAction::ToggleShuffle),
         HitTarget::RepeatToggle => Some(UiAction::CycleRepeat),
         HitTarget::TimeDisplay => Some(UiAction::ToggleTimeMode),
@@ -712,7 +766,12 @@ fn draw_main(
     }
     draw_title_bar_buttons(canvas, skin, &layout, shaded, pressed);
 
-    canvas.fill_rect(layout.time_display, skin.palette.panel);
+    // A skin's own background carries the boxes of the time display, the
+    // song title and the analyser, so the palette's boxes are only drawn
+    // when the skin has no background of its own.
+    if main.is_none() {
+        canvas.fill_rect(layout.time_display, skin.palette.panel);
+    }
     let time_text = model.time_text();
     // Long durations fall back to the small font so the text stays inside the display.
     let time_scale = if text_width(&time_text) * 2 + 8 <= layout.time_display.width {
@@ -728,7 +787,9 @@ fn draw_main(
         time_scale,
     );
 
-    canvas.fill_rect(layout.title, skin.palette.panel);
+    if main.is_none() {
+        canvas.fill_rect(layout.title, skin.palette.panel);
+    }
     draw_marquee(
         canvas,
         layout.title,
@@ -737,14 +798,16 @@ fn draw_main(
         skin.palette.text,
     );
 
-    draw_main_info(canvas, model, skin, layout.info);
+    draw_main_info(canvas, model, skin, layout.info, main.is_none());
 
-    canvas.fill_rect(layout.visualizer, skin.palette.panel);
+    if main.is_none() {
+        canvas.fill_rect(layout.visualizer, skin.palette.panel);
+    }
     // The classic groups the bands in fours and draws one bar per group.
     let bars = crate::widgets::grouped_bands(&model.bands);
     draw_visualizer_bands(canvas, layout.visualizer, &bars, skin.palette);
 
-    draw_main_controls(canvas, model, skin, &layout);
+    draw_main_controls(canvas, model, skin, &layout, pressed);
 
     if let Some(focus) = model.focus
         && let Some(rect) = focus_rect(focus, &layout)
@@ -760,9 +823,18 @@ fn draw_main(
 /// Draws the bitrate and the sample rate of the track.
 ///
 /// The original shows them under the song title, between it and the volume
-/// slider.
-fn draw_main_info(canvas: &mut impl Canvas, model: &UiModel, skin: &ActiveSkin, rect: Rect) {
-    canvas.fill_rect(rect, skin.palette.panel);
+/// slider. A skin's own background carries the boxes they sit in, so they
+/// are only filled in when the skin has no background of its own.
+fn draw_main_info(
+    canvas: &mut impl Canvas,
+    model: &UiModel,
+    skin: &ActiveSkin,
+    rect: Rect,
+    fill: bool,
+) {
+    if fill {
+        canvas.fill_rect(rect, skin.palette.panel);
+    }
     let bitrate = model
         .status
         .bitrate
@@ -804,13 +876,25 @@ fn draw_title_bar_buttons(
 }
 
 /// Draws the transport buttons, sliders, and toggles over the main window.
+///
+/// A classic skin's art is used where the skin has it: the transport
+/// buttons from `cbuttons.bmp`, the shuffle, repeat and window toggles
+/// from `shufrep.bmp`, the sliders from `volume.bmp` and `balance.bmp` and
+/// the position bar from `posbar.bmp`. A skin without the art gets the
+/// palette's buttons.
 fn draw_main_controls(
     canvas: &mut impl Canvas,
     model: &UiModel,
     skin: &ActiveSkin,
     layout: &MainLayout,
+    pressed: Option<HitTarget>,
 ) {
-    for (button, rect) in layout.buttons {
+    for (index, (button, rect)) in layout.buttons.iter().enumerate() {
+        let is_pressed = pressed == Some(HitTarget::Button(*button));
+        if let Some(sprite) = skin.transport_button(index, is_pressed) {
+            canvas.blit(&sprite, *rect);
+            continue;
+        }
         let (label, active) = match button {
             TransportButton::Previous => (current(StringId::TransportPrevious), false),
             TransportButton::Play => (
@@ -825,54 +909,121 @@ fn draw_main_controls(
             TransportButton::Next => (current(StringId::TransportNext), false),
             TransportButton::Eject => (current(StringId::TransportEject), false),
         };
-        draw_button(canvas, rect, label, active, skin.palette);
+        draw_button(canvas, *rect, label, active, skin.palette);
     }
 
-    draw_slider(
-        canvas,
-        layout.position_bar,
-        model.position_fraction().unwrap_or(0.0),
-        skin.palette,
-    );
-    draw_slider(
-        canvas,
-        layout.volume,
-        model.status.volume.get(),
-        skin.palette,
-    );
-    draw_slider(
-        canvas,
-        layout.pan,
-        f32::midpoint(model.status.pan.get(), 1.0),
-        skin.palette,
-    );
+    draw_position_bar(canvas, model, skin, layout, pressed);
+    draw_volume_slider(canvas, model, skin, layout, pressed);
+    draw_balance_slider(canvas, model, skin, layout, pressed);
 
-    draw_toggle(
-        canvas,
-        layout.shuffle,
-        current(StringId::ToggleShuffle),
-        model.status.shuffle,
-        skin.palette,
+    let shuffle = model.status.shuffle;
+    let repeat = model.status.repeat != RepeatMode::Off;
+    match skin.shuffle_button(shuffle, pressed == Some(HitTarget::ShuffleToggle)) {
+        Some(sprite) => canvas.blit(&sprite, layout.shuffle),
+        None => draw_toggle(
+            canvas,
+            layout.shuffle,
+            current(StringId::ToggleShuffle),
+            shuffle,
+            skin.palette,
+        ),
+    }
+    match skin.repeat_button(repeat, pressed == Some(HitTarget::RepeatToggle)) {
+        Some(sprite) => canvas.blit(&sprite, layout.repeat),
+        None => draw_toggle(
+            canvas,
+            layout.repeat,
+            current(StringId::ToggleRepeat),
+            repeat,
+            skin.palette,
+        ),
+    }
+    let equalizer = model.equalizer_open;
+    match skin.equalizer_button(equalizer, pressed == Some(HitTarget::EqualizerToggle)) {
+        Some(sprite) => canvas.blit(&sprite, layout.equalizer_toggle),
+        None => draw_toggle(
+            canvas,
+            layout.equalizer_toggle,
+            current(StringId::ToggleEqualizer),
+            equalizer,
+            skin.palette,
+        ),
+    }
+    let playlist = model.playlist_open;
+    match skin.playlist_button(playlist, pressed == Some(HitTarget::PlaylistToggle)) {
+        Some(sprite) => canvas.blit(&sprite, layout.playlist_toggle),
+        None => draw_toggle(
+            canvas,
+            layout.playlist_toggle,
+            current(StringId::TogglePlaylist),
+            playlist,
+            skin.palette,
+        ),
+    }
+}
+
+/// Draws the position bar, with the skin's own bar and thumb.
+fn draw_position_bar(
+    canvas: &mut impl Canvas,
+    model: &UiModel,
+    skin: &ActiveSkin,
+    layout: &MainLayout,
+    pressed: Option<HitTarget>,
+) {
+    let fraction = model.position_fraction().unwrap_or(0.0).clamp(0.0, 1.0);
+    let Some(background) = skin.position_background() else {
+        draw_slider(canvas, layout.position_bar, fraction, skin.palette);
+        return;
+    };
+    canvas.blit(&background, layout.position_bar);
+    let Some(thumb) = skin.position_thumb(pressed == Some(HitTarget::PositionBar)) else {
+        return;
+    };
+    let x = layout.position_bar.x + 2 + round_to_i32(POSITION_SPAN as f32 * fraction);
+    canvas.blit(
+        &thumb,
+        Rect::new(x, layout.position_bar.y, 29, layout.position_bar.height),
     );
-    draw_toggle(
-        canvas,
-        layout.repeat,
-        current(StringId::ToggleRepeat),
-        model.status.repeat != RepeatMode::Off,
-        skin.palette,
-    );
-    draw_toggle(
-        canvas,
-        layout.equalizer_toggle,
-        current(StringId::ToggleEqualizer),
-        model.eq.enabled,
-        skin.palette,
-    );
-    draw_toggle(
-        canvas,
-        layout.playlist_toggle,
-        current(StringId::TogglePlaylist),
-        !model.playlist.is_empty(),
-        skin.palette,
-    );
+}
+
+/// Draws the volume slider, with the skin's own bar and knob.
+fn draw_volume_slider(
+    canvas: &mut impl Canvas,
+    model: &UiModel,
+    skin: &ActiveSkin,
+    layout: &MainLayout,
+    pressed: Option<HitTarget>,
+) {
+    let volume = model.status.volume.get().clamp(0.0, 1.0);
+    let Some(background) = skin.volume_background(volume_level(volume)) else {
+        draw_slider(canvas, layout.volume, volume, skin.palette);
+        return;
+    };
+    canvas.blit(&background, layout.volume);
+    let Some(knob) = skin.volume_knob(pressed == Some(HitTarget::VolumeSlider)) else {
+        return;
+    };
+    let x = layout.volume.x + round_to_i32(VOLUME_SPAN as f32 * volume);
+    canvas.blit(&knob, Rect::new(x, layout.volume.y + 1, 14, 11));
+}
+
+/// Draws the balance slider, with the skin's own bar and knob.
+fn draw_balance_slider(
+    canvas: &mut impl Canvas,
+    model: &UiModel,
+    skin: &ActiveSkin,
+    layout: &MainLayout,
+    pressed: Option<HitTarget>,
+) {
+    let pan = model.status.pan.get().clamp(-1.0, 1.0);
+    let Some(background) = skin.balance_background(balance_level(pan)) else {
+        draw_slider(canvas, layout.pan, f32::midpoint(pan, 1.0), skin.palette);
+        return;
+    };
+    canvas.blit(&background, layout.pan);
+    let Some(knob) = skin.balance_knob(pressed == Some(HitTarget::PanSlider)) else {
+        return;
+    };
+    let x = layout.pan.x + 12 + round_to_i32(12.0 * pan);
+    canvas.blit(&knob, Rect::new(x, layout.pan.y + 1, 14, 11));
 }

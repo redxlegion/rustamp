@@ -27,6 +27,34 @@
 
 ## Completed work
 
+### 2027-01-01 — the windows close, the toggles work, and the skin's art is drawn
+
+- **The equalizer and playlist buttons take their window away and bring it back.** The
+  buttons were wired to a test that never changed anything: a window that was there
+  stayed there, and one that was not never came. They now work.
+- **The close buttons of the child windows close them.** The main window's close button
+  still ends the application; the equalizer, playlist and spectrum analyzer windows are
+  taken away, and the main window's toggles bring the equalizer and the playlist back.
+  The menu's entries do the same.
+- **The windows are destroyed, not hidden.** On Wayland the compositor owns the geometry
+  of the windows and `set_visible` does nothing at all, so hiding a window left it on the
+  screen. The window is destroyed instead, and made again when its toggle is pressed.
+  The minimising button still asks the window system to minimise the window; a
+  compositor that does not support it does nothing, and that is the platform's business.
+- **The bitrate is shown.** A container that declares no bitrate — Ogg Vorbis, for
+  example — got none, and the window showed a dash. The average is now measured from the
+  file's size over its length, the way the classic measures it.
+- **The main window is the original's.** Its parts sit where the original puts them: the
+  time at the top left, the song title beside it, the analyser under the time, the
+  bitrate and the sample rate under the title, the sliders under them, the equalizer and
+  playlist buttons beside the sliders, the position bar under them and the transport
+  buttons at the bottom.
+- **The skin's own art is drawn.** The transport buttons come from `cbuttons.bmp`, the
+  shuffle, repeat, equalizer and playlist buttons from `shufrep.bmp`, the volume and
+  balance sliders from `volume.bmp` and `balance.bmp` and the position bar from
+  `posbar.bmp`. A skin without the art keeps the built-in buttons. The equalizer and
+  playlist buttons are lit while their windows are open, the way the original lights them.
+
 ### 2027-01-01 — the GPU path does not keep the pointer waiting
 
 - **The main thread never waits for the driver.** The GPU canvas of a window is built

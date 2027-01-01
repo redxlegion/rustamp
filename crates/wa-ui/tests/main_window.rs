@@ -6,8 +6,8 @@ use std::time::Duration;
 use wa_core::{Pan, PlaybackState, StreamFormat, Volume};
 use wa_player::{PlayerStatus, RepeatMode};
 use wa_ui::{
-    ActiveSkin, Color, FocusTarget, HitTarget, MAIN_WINDOW_SIZE, Rect, Skin, SoftwareCanvas,
-    TransportButton, UiAction, UiModel, main_action, main_hit_test, main_layout,
+    ActiveSkin, Color, FocusTarget, HitTarget, MAIN_WINDOW_SIZE, POSITION_SPAN, Rect, Skin,
+    SoftwareCanvas, TransportButton, UiAction, UiModel, main_action, main_hit_test, main_layout,
     main_shade_hit_test, render_main, render_main_shaded, shade_layout,
 };
 
@@ -258,24 +258,32 @@ fn the_window_follows_the_arrangement_of_the_original() {
     let skin = Skin::builtin();
     let layout = main_layout(skin);
 
-    // The time and the song title share the top of the window.
-    assert_eq!(layout.time_display.y, layout.title.y);
-    // The spectrum analyzer sits directly under the time.
-    assert_eq!(layout.visualizer.y, layout.time_display.bottom());
-    assert_eq!(layout.visualizer.x, layout.time_display.x);
-    // The bitrate and the sample rate sit between the song title and the
-    // volume slider.
-    assert!(layout.title.bottom() <= layout.info.y);
+    // The time is at the top left of the window, and the song title is
+    // beside it.
+    assert!(layout.time_display.x < layout.title.x);
+    assert!(layout.time_display.right() <= layout.title.x);
+    // The spectrum analyzer is under the time.
+    assert!(layout.visualizer.y >= layout.time_display.bottom());
+    assert!(layout.visualizer.right() <= layout.title.x);
+    // The bitrate and the sample rate are under the song title, and the
+    // sliders are under them.
+    assert!(layout.info.y >= layout.title.bottom());
     assert!(layout.info.bottom() <= layout.volume.y);
     assert_eq!(layout.info.x, layout.title.x);
-    // The position bar sits between the buttons and the top of the window.
+    // The window toggles are beside the sliders.
+    assert!(layout.pan.right() <= layout.equalizer_toggle.x);
+    assert!(layout.equalizer_toggle.right() <= layout.playlist_toggle.x);
+    // The position bar is above the transport buttons.
     assert!(layout.position_bar.bottom() <= layout.buttons[0].1.y);
-    assert!(layout.position_bar.y >= layout.time_display.bottom());
+    // The shuffle and repeat buttons are beside the transport buttons.
+    assert!(layout.buttons[5].1.right() <= layout.shuffle.x);
     // Nothing reaches below the window.
     for (_, rect) in layout.buttons {
         assert!(rect.bottom() <= 116);
     }
     assert!(layout.position_bar.bottom() <= 116);
+    assert!(layout.shuffle.bottom() <= 116);
+    assert!(layout.repeat.bottom() <= 116);
 }
 
 #[test]
@@ -312,8 +320,10 @@ fn the_position_bar_maps_clicks_to_fractions() {
     let skin = Skin::builtin();
     let bar: Rect = main_layout(skin).position_bar;
 
+    // The classic seeks over the part of the bar that is not under the
+    // thumb.
     for (fraction, expected) in [(0.0_f32, 0.0_f32), (0.5, 0.5), (1.0, 1.0)] {
-        let x = bar.x + ((bar.width - 1) as f32 * fraction).round() as i32;
+        let x = bar.x + 2 + ((POSITION_SPAN as f32 * fraction).round() as i32);
         match main_action(HitTarget::PositionBar, x, skin) {
             Some(UiAction::Seek(value)) => assert!(
                 (value - expected).abs() <= 0.02,

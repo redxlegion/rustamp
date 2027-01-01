@@ -61,8 +61,8 @@ pub use windows::equalizer::{
     render_equalizer,
 };
 pub use windows::main::{
-    MAIN_WINDOW_SIZE, MainLayout, SHADE_WINDOW_SIZE, ShadeLayout, focus_rect, main_action,
-    main_hit_test, main_layout, main_shade_action, main_shade_hit_test, render_main,
+    MAIN_WINDOW_SIZE, MainLayout, POSITION_SPAN, SHADE_WINDOW_SIZE, ShadeLayout, focus_rect,
+    main_action, main_hit_test, main_layout, main_shade_action, main_shade_hit_test, render_main,
     render_main_shaded, shade_layout,
 };
 pub use windows::playlist::{
