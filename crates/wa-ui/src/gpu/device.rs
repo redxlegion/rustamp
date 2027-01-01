@@ -80,9 +80,19 @@ impl GpuContext {
     pub fn failed(&self) -> bool {
         self.failed.load(Ordering::Relaxed)
     }
+
+    /// Creates the surface a window presents to.
+    ///
+    /// The surface is created on the calling thread, which has to be the
+    /// main thread: some platforms only hand out the window handle there.
+    /// The surface keeps the window alive, so it outlives the call.
+    pub fn surface(&self, window: &Arc<Window>) -> Result<wgpu::Surface<'static>, UiError> {
+        self.instance
             .create_surface(wgpu::SurfaceTarget::from_window_without_display(
                 Arc::clone(window),
             ))
+            .map_err(|error| UiError::Host(format!("cannot create GPU surface: {error}")))
+    }
 }
 
 /// How long the driver may take to name an adapter.
